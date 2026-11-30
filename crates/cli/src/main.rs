@@ -15,6 +15,7 @@ use wrath_model::{LOCK_FILE, Lock, Model, Source, WRATH_SOURCE};
 mod activate;
 mod apply_record;
 mod boot_failed;
+mod boot_trial;
 mod cache;
 mod checks;
 mod config_from;
@@ -156,6 +157,10 @@ enum Command {
         /// How long to try it, such as 90s, 5m or 1h
         #[arg(long = "for", value_name = "DURATION", default_value = "5m")]
         duration: String,
+        /// Try it at the next boot instead: the boot loader starts it once, and the boot after
+        /// starts the current generation again unless you `wrath keep` it
+        #[arg(long, conflicts_with = "duration")]
+        boot: bool,
         /// Switch without asking first
         #[arg(short, long)]
         yes: bool,
@@ -692,9 +697,14 @@ fn run() -> ExitCode {
             system,
             host,
             duration,
+            boot,
             yes,
         } => generations::parse_duration(&duration).and_then(|seconds| {
-            let how = Switch::Try(seconds);
+            let how = if boot {
+                Switch::TryBoot
+            } else {
+                Switch::Try(seconds)
+            };
             match host {
                 Some(host) => on_host(root, &host, how, yes, &machine, &modules),
                 None => switch(system, how, yes, &machine, &modules),

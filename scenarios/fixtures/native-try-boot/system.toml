@@ -1,0 +1,23 @@
+# The generation tried at a boot that comes up; it differs from the installed one by a file.
+[system]
+hostname = "h-01"
+
+[disks.main]
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.system = { size = "rest" }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+
+[files."/etc/notified.sh"]
+text = "#!/bin/sh\ncat > /var/lib/notified\n"
+mode = 0o755
+
+[notify.to.log]
+kind = "command"
+command = ["/etc/notified.sh"]
+
+[files."/etc/tried"]
+text = "yes\n"

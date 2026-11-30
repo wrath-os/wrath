@@ -398,6 +398,7 @@ fn switch_steps(sent: Option<&str>, system: &StorePath, how: Switch) -> String {
         Switch::Apply | Switch::Automatic => format!("{path}/bin/wrath apply --yes {path}"),
         Switch::Boot => format!("{path}/bin/wrath apply --boot --yes {path}"),
         Switch::Try(seconds) => format!("{path}/bin/wrath try --yes --for {seconds}s {path}"),
+        Switch::TryBoot => format!("{path}/bin/wrath try --boot --yes {path}"),
     };
     let switch = match crate::config_from::get() {
         Some(from) => format!("{switch} --config-from {}", from.to_arg()),

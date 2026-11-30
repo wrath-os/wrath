@@ -213,7 +213,53 @@ pub fn add(root: &Path, system: &Path) -> Result<u32, String> {
         .map_err(|e| format!("generation {number}: {e}"))?;
     make_current(root, number)?;
     crate::boot_failed::forget_for(root, number)?;
+    // A new current generation boots next, not one waiting for a try.
+    crate::boot_trial::forget(root);
     Ok(number)
+}
+
+/// Adds `system` as a new generation, without making it current, and has the boot loader start
+/// it once, at the next boot. Needs root. Returns its number.
+pub fn try_boot(system: &Path) -> Result<u32, String> {
+    let root = Path::new(ROOT);
+    let _held = lock(root)?;
+    crate::secure_boot::check(root, system)?;
+    let (listed, current) = generations(root)?;
+    if listed.iter().any(|(number, link)| {
+        *number == current && fs::read_link(link).is_ok_and(|to| to == system)
+    }) {
+        return Err(format!(
+            "it's generation {current}, the current one, already"
+        ));
+    }
+    let number = listed.last().map_or(1, |(last, _)| last + 1);
+    symlink(system, root.join(GENERATIONS).join(number.to_string()))
+        .map_err(|e| format!("generation {number}: {e}"))?;
+    crate::config_from::keep(root, number)?;
+    crate::boot_trial::set(root, number)?;
+    switch(system, "boot")?;
+    // The boot loader names an entry without the count of tries it keeps in the file's name.
+    run(Command::new(system.join("systemd/bin/bootctl"))
+        .arg("set-oneshot")
+        .arg(format!("wrath-{number}.conf")))?;
+    Ok(number)
+}
+
+/// Makes the generation tried at this boot current. Returns its number.
+pub fn keep_boot_trial() -> Result<u32, String> {
+    let root = Path::new(ROOT);
+    let _held = lock(root)?;
+    match crate::boot_trial::state(root, &history_at(root)?) {
+        Some(crate::boot_trial::Trial::Running(number)) => {
+            make_current(root, number)?;
+            crate::boot_failed::forget_for(root, number)?;
+            crate::boot_trial::forget(root);
+            switch(&root.join(CURRENT), "boot")?;
+            Ok(number)
+        }
+        Some(other) => Err(other.to_string()),
+        None => Err("no system is being tried".into()),
+    }
 }
 
 /// Makes generation `number` the current one, in one step.
@@ -319,6 +365,7 @@ pub fn rollback(to: Option<u32>) -> Result<u32, String> {
     crate::secure_boot::check(root, &system).map_err(|e| format!("generation {number}: {e}"))?;
     let failed = crate::boot_failed::now(root, &history_at(root)?);
     make_current(root, number)?;
+    crate::boot_trial::forget(root);
     // Going back from a generation that didn't boot is when it's worth keeping a record of it.
     match failed.filter(|failed| failed.generation != number) {
         Some(failed) => crate::boot_failed::record(root, failed, number, now_utc())?,

@@ -60,6 +60,7 @@ wrath try [OPTIONS] [SYSTEM]
 - `[SYSTEM]`: A system that is already built
 - `--host <NAME>`: Build here and try it on another machine, reached with `ssh NAME`
 - `--for <DURATION>`: How long to try it, such as 90s, 5m or 1h
+- `--boot`: Try it at the next boot instead: the boot loader starts it once, and the boot after starts the current generation again unless you `wrath keep` it
 - `-y, --yes`: Switch without asking first
 
 ## `wrath keep`

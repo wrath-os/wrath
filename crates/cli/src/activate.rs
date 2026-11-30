@@ -200,6 +200,8 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
     }
 
     let mut wanted = BTreeSet::from([current]);
+    // A generation tried at a boot needs its entry as much as the current one.
+    wanted.extend(crate::boot_trial::tried(root));
     wanted.extend(running_generations(
         root,
         booting

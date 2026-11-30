@@ -15,6 +15,7 @@ don't know.
   "boot_failed": null,
   "from": { "url": "github:you/machines//laptop", "rev": "3f2a9c1", "date": "2026-11-26" },
   "trying": false,
+  "trying_boot": null,
   "running": "8f3c...",
   "upgrade": { "at": "2026-11-27 03:12:09", "kind": "done", "message": "up to date with ..." },
   "model": "8f3c...",
@@ -31,6 +32,7 @@ don't know.
 | `boot_failed` | A generation that didn't boot (below), or null |
 | `from` | Where its configuration came from: `url`, `rev` and `date`, or `dir` for a checkout |
 | `trying` | Whether a system is being tried with `wrath try` |
+| `trying_boot` | A generation tried with `wrath try --boot`, or null: its `generation`, and `state`, `waiting` for the next boot, `running`, or `over` when another runs |
 | `running` | The running system's model hash |
 | `upgrade` | The last automatic upgrade: `at`, `kind` (`done`, `waiting`, `failed`) and `message` |
 | `model` | The configuration's model hash |

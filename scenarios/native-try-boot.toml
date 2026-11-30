@@ -1,0 +1,30 @@
+title = "a generation tried at a boot runs once, and is kept, or isn't and the next boot goes back"
+
+[vm]
+config = "scenarios/fixtures/native-state-installer"
+store = "wrath"
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { prepare_build = "scenarios/fixtures/native-boot-health" },
+  { run = "cp -r /run/wrath-share/configs/native-boot-health /tmp/config && wrath install -C /tmp/config --disk /dev/vdb --name h-01 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { boot_installed = true },
+  # A generation that fails its boot check, tried at the next boot.
+  { prepare_build = "scenarios/fixtures/native-boot-health-failing" },
+  { run = "wrath try --boot -y $(cat /run/wrath-share/system) 2>&1 | tail -1", stdout_contains = "generation 2 boots once at the next boot" },
+  { run = "readlink /wrath/system/current; wrath status --json 2>/dev/null | jq -c '{boots_next, trying_boot}'", stdout_contains = "generations/1\n{\"boots_next\":2,\"trying_boot\":{\"generation\":2,\"state\":\"waiting\"}}" },
+  { reboot = true },
+  # Its check fails and it reboots; the boot after starts generation 1, still current.
+  { until = "[ \"$(wrath status --json 2>/dev/null | jq -r .trying_boot.state)\" = over ]" },
+  { run = "readlink /wrath/system/current; wrath status --json 2>/dev/null | jq -c '{generation, boots_next, boot_failed}'", stdout_contains = "generations/1\n{\"generation\":1,\"boots_next\":1,\"boot_failed\":null}" },
+  { run = "wrath keep 2>&1; journalctl -b -1 -u wrath-boot-health --no-pager | grep -o 'boot health check failed'", stdout_contains = "generation 2 was tried at a boot and isn't what runs" },
+  # One that comes up runs as a try until it's kept.
+  { prepare_build = "scenarios/fixtures/native-try-boot" },
+  { run = "wrath try --boot -y $(cat /run/wrath-share/system) 2>&1 | tail -1", stdout_contains = "generation 3 boots once at the next boot" },
+  { reboot = true },
+  { until = "[ \"$(wrath status --json 2>/dev/null | jq -r .trying_boot.state)\" = running ]" },
+  { run = "cat /etc/tried; readlink /wrath/system/current; wrath keep 2>&1; readlink /wrath/system/current; wrath status --json 2>/dev/null | jq -c '{generation, trying_boot}'", stdout_contains = "yes\ngenerations/1\nkept it as generation 3\ngenerations/3\n{\"generation\":3,\"trying_boot\":null}" },
+  { reboot = true },
+  { run = "cat /etc/tried; wrath status --json 2>/dev/null | jq -c '{generation, boots_next}'", stdout_contains = "yes\n{\"generation\":3,\"boots_next\":3}" },
+]
+timeout_secs = 1800

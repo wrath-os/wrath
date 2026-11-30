@@ -410,6 +410,8 @@ pub enum Switch {
     Apply,
     /// Run it for this many seconds, then switch back unless it's kept.
     Try(u64),
+    /// Boot it once, at the next boot, and make it current only when it's kept.
+    TryBoot,
     /// Make it the current generation, the one booted next, without switching to it now.
     Boot,
     /// What the configuration's `updates.switch` says, for an automatic upgrade: [`Self::Apply`]
@@ -425,7 +427,7 @@ impl Switch {
                 Self::Apply
             }
             Self::Automatic => Self::Boot,
-            Self::Apply | Self::Try(_) | Self::Boot => self,
+            Self::Apply | Self::Try(_) | Self::TryBoot | Self::Boot => self,
         }
     }
 }
@@ -694,6 +696,7 @@ fn machine_json(
         "boot_failed": crate::boot_failed::get(Path::new("/"), generations).map(|f| f.to_json()),
         "from": of(generations).and_then(|g| g.from.as_ref()).map(ConfigFrom::to_json),
         "trying": here::trying(),
+        "trying_boot": crate::boot_trial::state(Path::new("/"), generations).map(|t| t.to_json()),
         "running": here::running_model_hash(),
         "upgrade": crate::upgrade::last(Path::new("/")).map(|o| o.to_json()),
     }) else {
@@ -842,9 +845,14 @@ fn print_running(generations: &[Generation]) {
             println!("its configuration came from {from}");
         }
     }
-    match crate::boot_failed::get(Path::new("/"), generations) {
-        Some(failed) => println!("{failed}"),
-        None => {
+    let root = Path::new("/");
+    match (
+        crate::boot_failed::get(root, generations),
+        crate::boot_trial::state(root, generations),
+    ) {
+        (Some(failed), _) => println!("{failed}"),
+        (None, Some(trial)) => println!("{trial}"),
+        (None, None) => {
             let next = boots_next(generations);
             if let Some(next) = next.filter(|n| running.is_none_or(|r| r.number != *n)) {
                 println!("generation {next} boots next");
@@ -853,10 +861,16 @@ fn print_running(generations: &[Generation]) {
     }
 }
 
-/// The generation that boots next: the current one, unless the boot loader gave up on it and
-/// boots the one that runs instead.
+/// The generation that boots next: one waiting to be tried at that boot, or the current one,
+/// unless the boot loader gave up on it and boots the one that runs instead.
 fn boots_next(generations: &[Generation]) -> Option<u32> {
-    match crate::boot_failed::now(Path::new("/"), generations) {
+    let root = Path::new("/");
+    if let Some(crate::boot_trial::Trial::Waiting(number)) =
+        crate::boot_trial::state(root, generations)
+    {
+        return Some(number);
+    }
+    match crate::boot_failed::now(root, generations) {
         Some(failed) => Some(failed.runs),
         None => generations.iter().find(|g| g.current).map(|g| g.number),
     }
@@ -933,6 +947,14 @@ fn switch_to(system: &Path, how: Switch) -> Result<ExitCode, String> {
             println!("generation {number} boots next; what runs now stays as it is until then");
             Ok(ExitCode::SUCCESS)
         }
+        Switch::TryBoot => {
+            let number = here::try_boot(system)?;
+            println!(
+                "generation {number} boots once at the next boot; `wrath keep` makes it current \
+                 once it runs, and if it doesn't come up the boot after starts the current one"
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         Switch::Try(seconds) => {
             here::try_system(system, seconds)?;
             println!("trying {}", system.display());
@@ -946,9 +968,13 @@ fn switch_to(system: &Path, how: Switch) -> Result<ExitCode, String> {
     }
 }
 
-/// Makes the system being tried the current generation.
+/// Makes the system being tried, now or at this boot, the current generation.
 pub fn keep() -> Result<ExitCode, String> {
-    let number = here::keep_trial()?;
+    let number = if here::trying() {
+        here::keep_trial()?
+    } else {
+        here::keep_boot_trial()?
+    };
     println!("kept it as generation {number}");
     Ok(ExitCode::SUCCESS)
 }
