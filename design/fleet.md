@@ -255,8 +255,42 @@ agent, one at a time per machine under a lock, recorded as JSON and resumed by r
 again. The coordinator sequences them across machines with the same leases and guards as
 reboots.
 
-Reprovisioning: the provider sets the next boot to the network, power-cycles, the discovery
-image comes up keeping (or not) the identity, and enrolment runs from step 5.
+Reprovisioning is a wipe and reinstall, below.
+
+### Wiping and reinstalling
+
+An installed machine keeps the discovery system on a small base partition, as one more boot
+loader entry beside its generations. The data disks are separate and encrypted. Base needs no
+secret of its own and is updated like any generation, so it doesn't fall behind on kernels.
+
+1. The agent's `wipe` verb boots base once (`systemctl reboot --boot-loader-entry=base`). If
+   base fails to come up, the next boot is the current generation again, so a bad wipe doesn't
+   leave the machine unreachable.
+2. Base runs `cryptsetup erase` on the data disks, which destroys their keyslots, and
+   `blkdiscard` when asked for clean disks. It doesn't partition anything: the role's install
+   does, so a reinstall and a first install take the same path.
+3. Base joins as `tag:pending` with a new key and answers `facts`, as in enrolment.
+
+The wipe ends the install's identity, the starmole key, with its certificate and tags, since
+those shouldn't outlive the data. The hardware's identity survives: the TPM's endorsement key,
+or the DMI serial without a TPM. Asking to reinstall a machine makes the coordinator expect
+that endorsement key back with the machine's role, and when base reports it, the coordinator
+accepts and signs it without a person, then enrolment runs from step 5. An endorsement key
+nobody expects still waits for approval. Without a TPM, the coordinator hands the agent a
+single-use invite before the reboot, which it writes to the base partition; that is weaker,
+since anyone reading the disk in that window could take the place, and fine for a lab.
+
+Decommissioning is a wipe nothing expects back: the coordinator revokes the certificate and
+drops the record, and base clears the TPM (through the firmware's physical presence request
+when it must) and powers off.
+
+`wipe` gets a stricter rule than `apply`: only the coordinator's tag, and the request names
+the machine's serial, so a wrong host name can't wipe another machine. A machine whose disk
+fails loses base with it, and that one case goes back to a USB stick or the network.
+
+A desktop or laptop has no coordinator and no rule allowing `wipe`, so nothing can wipe it from
+the network. Base is still useful there: its boot menu entry reinstalls the machine without a
+USB stick, asking at the console before it erases anything.
 
 ### Debugging
 
