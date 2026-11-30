@@ -101,11 +101,11 @@ core:
   Postgres major version). Past one, `rollback`, `try` and the boot menu refuse what's below it,
   and the plan says so.
 
-The agent is a grapes package, a systemd service and a starmole node serving `wrath/agent/1`. It
-dials out, so it works behind NAT with no ports open, and needs no tun and no capabilities. It
-serves: status, facts, plan, apply, try, `--boot`, rollback, keep, reboot, soft reboot, logs
-(the journal, streamed), kernel log, file reads under policy, module commands and operations.
-Each call runs the same function the CLI does. An admin tag may also open a shell.
+The agent is `wrath agent`, started by systemd for each call that the machine's starmole daemon
+passes on as the service `wrath` (0047). starmole dials out, so it works behind NAT with no ports
+open. It serves: status, facts, plan, apply, try, `--boot`, rollback, keep, reboot, soft reboot,
+logs (the journal, streamed), kernel log, file reads under policy, module commands and
+operations. Each call runs the same function the CLI does. An admin tag may also open a shell.
 
 ### The coordinator
 
