@@ -13,6 +13,7 @@ use wrath_eval::{ConfigKind, Evaluation, OptionPath, Value};
 use wrath_model::{LOCK_FILE, Lock, Model, Source, WRATH_SOURCE};
 
 mod activate;
+mod agent;
 mod apply_record;
 mod boot_failed;
 mod boot_trial;
@@ -341,6 +342,13 @@ enum Command {
     Dev {
         #[command(subcommand)]
         command: DevCommand,
+    },
+    /// Answer requests from another machine on standard input and output, for `--host`
+    #[command(hide = true)]
+    Agent {
+        /// What opened the stream, and so who calls
+        #[arg(long, value_enum, default_value = "root")]
+        front: agent::Front,
     },
     /// Switch the machine to a built system
     #[command(hide = true)]
@@ -949,6 +957,7 @@ fn run() -> ExitCode {
                 config().and_then(|config| print_apply_record(&config, &modules))
             }
         },
+        Command::Agent { front } => agent::run(front),
         Command::Activate { system, mode, root } => {
             activate::activate(&system, mode, &root).map(|()| ExitCode::SUCCESS)
         }
@@ -1416,6 +1425,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Unlock { .. }
         | Command::Cache { .. }
         | Command::Dev { .. }
+        | Command::Agent { .. }
         | Command::Activate { .. }
         | Command::FillTemplates { .. } => false,
     }
