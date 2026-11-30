@@ -246,6 +246,19 @@ wrath keep
 If you can't get back in, just wait. After five minutes the machine switches back to what it was
 running. A reboot does the same, since the tried system was never made the default.
 
+Some changes only show at a boot: a new kernel, the initrd, network settings read early. `try
+--boot` has the next boot start the new generation once, without making it the default:
+
+```sh
+wrath try --boot
+systemctl reboot
+# came back up on it? keep it
+wrath keep
+```
+
+If it doesn't come up, or fails its boot checks, the boot after starts what was running before.
+`wrath status` says which of those happened.
+
 ## Going back
 
 ```sh
@@ -293,6 +306,10 @@ A boot that fails a check, or doesn't pass them in time, reboots and uses up one
 `no_failed_units = true` fails the boot on any failed unit, which is strict, so it's off unless
 you ask. A kernel panic reboots after 10 seconds (`boot.reboot_after_panic`), and
 `boot.watchdog = "30s"` has the hardware watchdog reset a machine that hangs.
+
+Some services can be a check by themselves, such as `services.ssh.boot_health = true`, which
+makes a boot good only once SSH runs. `services.tailscale` and each `services.nginx` instance
+take it too.
 
 To be told when a generation didn't boot, or an automatic upgrade failed:
 

@@ -196,4 +196,13 @@ with its methods.
 - `scenarios/native-boot-health.toml`: a generation whose check fails falls back, is recorded,
   notified and shown at login. The harness's `until` step waits through reboots the VM does on
   its own.
-- Not yet: `boot.tries`, `try --boot`, module options such as `services.unbound.boot_health`.
+- `boot.tries`, which each generation keeps as `boot-tries` and its entry is named with.
+  Generations from before it get three.
+- `try --boot`: a generation with an entry that isn't current, `bootctl set-oneshot`, and a
+  record in `/wrath/system/trying-boot`. `status` says whether it waits, runs or is over, and
+  `wrath keep` makes it current only while it runs. A new current generation or a rollback
+  forgets it. `scenarios/native-try-boot.toml` tries one that fails its check and one that
+  comes up.
+- `boot_health` on `services.ssh`, `services.tailscale` and `services.nginx` instances.
+- Not yet: `--keep-if-healthy`, so a machine keeps a tried generation on its own once its
+  checks pass.
