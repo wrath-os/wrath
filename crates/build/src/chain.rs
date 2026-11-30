@@ -2312,7 +2312,7 @@ pub(crate) fn content_addressed(package: &Package) -> bool {
 
 /// Fills in `package`, whose unresolved key is `key`, from the build that key was last worked out
 /// as, when that build is recorded (0041). Nothing about its dependencies is read, so it needs none
-/// of them. Its paths needn't be in the store, as with one a cache traced: what reads them brings
+/// of them. Its paths needn't be in the store when a cache traced them: what reads them brings
 /// them in. Says whether it was found.
 pub(crate) fn found_by_recipe(
     lab: &Lab,
@@ -2341,6 +2341,11 @@ pub(crate) fn found_by_recipe(
         found.paths.insert(package.id.clone(), out.clone());
     }
     let id = &package.id;
+    // A record that came with a system, for paths neither here nor traced, is no shortcut:
+    // nothing would bring them in, so the package is looked up as if unrecorded.
+    if !readable(lab, &found, id) {
+        return Ok(false);
+    }
     built.paths.insert(id.clone(), found.paths[id].clone());
     if let Some(outputs) = found.outputs.remove(id) {
         built.outputs.insert(id.clone(), outputs);
@@ -5899,16 +5904,23 @@ mod found_tests {
     }
 
     #[test]
-    fn a_recipe_last_built_is_found_without_its_dependencies_in_the_store_or_not() {
-        for stored in [true, false] {
-            let (_dir, lab) = work(true, true, stored);
-            let mut built = Built::default();
-            assert!(found_by_recipe(&lab, &jq(), KEY, &mut built).unwrap());
-            assert_eq!(built.paths["jq"], StorePath::from_hash(OUT));
-            assert_eq!(built.unresolved_or_path("jq"), KEY);
-            assert_eq!(built.records["jq"].resolved, RESOLVED);
-            assert_eq!(built.temporary["jq"], StorePath::from_hash(RESOLVED));
-        }
+    fn a_recipe_last_built_is_found_without_its_dependencies_in_the_store() {
+        let (_dir, lab) = work(true, true, true);
+        let mut built = Built::default();
+        assert!(found_by_recipe(&lab, &jq(), KEY, &mut built).unwrap());
+        assert_eq!(built.paths["jq"], StorePath::from_hash(OUT));
+        assert_eq!(built.unresolved_or_path("jq"), KEY);
+        assert_eq!(built.records["jq"].resolved, RESOLVED);
+        assert_eq!(built.temporary["jq"], StorePath::from_hash(RESOLVED));
+    }
+
+    #[test]
+    fn a_recipe_recorded_elsewhere_is_not_found_when_nothing_could_bring_its_paths_in() {
+        // Records that came with a system, for a package neither in the store nor traced.
+        let (_dir, lab) = work(true, true, false);
+        let mut built = Built::default();
+        assert!(!found_by_recipe(&lab, &jq(), KEY, &mut built).unwrap());
+        assert!(built.paths.is_empty());
     }
 
     #[test]
