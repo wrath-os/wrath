@@ -196,7 +196,7 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
         if !params.split(' ').any(|param| param.starts_with("init=")) {
             params.push_str(&format!(" init={}/init", target.display()));
         }
-        booting.push((number, link, params, files, credentials));
+        booting.push((number, link, params, files, credentials, boot.tries));
     }
 
     let mut wanted = BTreeSet::from([current]);
@@ -207,7 +207,7 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
             .map(|(number, link, ..)| (*number, link.as_path())),
     ));
     let mut sizes = Vec::new();
-    for (number, _, _, files, _) in &booting {
+    for (number, _, _, files, ..) in &booting {
         let sized = files
             .iter()
             .map(|file| Ok((file.name().to_owned(), file.size()?)))
@@ -226,19 +226,19 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
     booting.retain(|(number, ..)| chosen.contains(number));
     let kept: BTreeSet<&str> = booting
         .iter()
-        .flat_map(|(_, _, _, files, _)| files.iter().map(OnEsp::name))
+        .flat_map(|(_, _, _, files, ..)| files.iter().map(OnEsp::name))
         .collect();
     remove_others(&kernels, |name| !kept.contains(name))?;
 
     let mut written = BTreeSet::new();
-    for (number, link, params, files, _) in &booting {
+    for (number, link, params, files, _, tries) in &booting {
         for file in files {
             file.write(&kernels, params, signer.as_ref())?;
         }
         // An entry the boot loader is counting tries for keeps its name, which holds the count.
         // A new one gets its tries; a boot that comes up marks it good, and one that runs out of
         // tries is booted only when nothing else is left.
-        let fresh = format!("wrath-{number}+{BOOT_TRIES}.conf");
+        let fresh = format!("wrath-{number}+{tries}.conf");
         let entry = match counted_entry(&entries, *number)? {
             Some(name) if renew && *number == current && out_of_tries(&name) => fresh,
             Some(name) => name,
@@ -273,7 +273,7 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
     }
     let credentials: BTreeMap<String, (String, PathBuf)> = booting
         .into_iter()
-        .flat_map(|(.., credentials)| credentials)
+        .flat_map(|(.., credentials, _)| credentials)
         .collect();
     seal_credentials(root, &esp.join("loader/credentials"), &credentials)?;
     let mut loader_conf = String::from("default wrath-*\ntimeout 3\neditor no\n");
@@ -682,7 +682,8 @@ fn runs(numbers: &[u32]) -> String {
     format!("generations {} have", parts.join(", "))
 }
 
-/// How many times the boot loader tries a new generation before it falls back to another.
+/// How many times the boot loader tries a new generation before it falls back to another, when
+/// the generation doesn't say.
 const BOOT_TRIES: u32 = 3;
 
 /// Whether an entry's name says the boot loader has no tries left for it, as `wrath-4+0-3.conf`.
@@ -733,8 +734,8 @@ fn counted_entry(entries: &Path, number: u32) -> Result<Option<String>, String> 
     Ok(None)
 }
 
-/// What boots a generation, from its `kernel` and `initrd` links, its `kernel-params` and its
-/// `initrd-credentials`.
+/// What boots a generation, from its `kernel` and `initrd` links, its `kernel-params`, its
+/// `initrd-credentials` and its `boot-tries`.
 #[derive(Debug, PartialEq)]
 struct Boot {
     kernel: PathBuf,
@@ -742,6 +743,8 @@ struct Boot {
     params: Vec<String>,
     /// The credentials its initrd takes from the machine, each with the file it's made from.
     credentials: Vec<(String, String)>,
+    /// How many times the boot loader tries it before falling back to another.
+    tries: u32,
 }
 
 impl Boot {
@@ -762,6 +765,11 @@ impl Boot {
                 .filter_map(|line| line.split_once(' '))
                 .map(|(name, path)| (name.to_owned(), path.to_owned()))
                 .collect(),
+            // A generation from before generations said gets the usual count.
+            tries: fs::read_to_string(at("boot-tries"))
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+                .unwrap_or(BOOT_TRIES),
         })
     }
 }
@@ -1907,6 +1915,18 @@ mod tests {
         // Switching to it says to try again, and only it.
         boot_entries(root, true).unwrap();
         assert_eq!(entry_names(root), ["wrath-1+0-3.conf", "wrath-2+3.conf"]);
+    }
+
+    #[test]
+    fn a_generation_gets_the_tries_its_configuration_asks_for() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        store_machine(root, &[(1, "aaa"), (2, "bbb")], 2);
+        fs::create_dir_all(root.join("boot/loader/entries")).unwrap();
+        // Generation 1 is from before generations said, so it gets the usual three.
+        fs::write(root.join("wrath/store/bbb/boot-tries"), "1\n").unwrap();
+        boot_entries(root, false).unwrap();
+        assert_eq!(entry_names(root), ["wrath-1+3.conf", "wrath-2+1.conf"]);
     }
 
     #[test]

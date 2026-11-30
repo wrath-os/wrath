@@ -1,0 +1,6 @@
+error: at least one try, or the generation never boots
+ --> fixtures/bad-configs/boot-tries-zero/system.toml:5:9
+  |
+5 | tries = 0
+  |         ^ `boot.tries` is set here
+  = reported by modules/base.star

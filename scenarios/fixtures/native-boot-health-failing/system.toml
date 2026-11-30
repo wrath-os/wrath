@@ -24,6 +24,10 @@ Unit.Description = "A check that fails"
 Service.Type = "oneshot"
 Service.ExecStart = "/bin/false"
 
+# One try, so the scenario stays short.
+[boot]
+tries = 1
+
 [boot.health]
 checks = ["never-works.service"]
 within = "3min"

@@ -1312,6 +1312,17 @@ fn lower<'a>(
         )?,
     ]);
     actions.push(grapes_link(packages)?);
+    // How many times the boot loader tries this generation, which its entry is named with.
+    if let Some(tries) = model["base"]["boot"]["tries"].as_u64() {
+        actions.push(text(
+            "base.boot",
+            "boot-tries",
+            0o644,
+            format!("{tries}\n"),
+            &[],
+            packages,
+        )?);
+    }
     // A hostname filled in from the machine's name is one of the files the machine fills in.
     if !hostname.is_empty() {
         actions.push(text(
@@ -3661,6 +3672,20 @@ mod tests {
             "{}",
             read("kernel-params")
         );
+    }
+
+    #[test]
+    fn a_system_says_how_many_tries_the_boot_loader_gives_it_when_its_configuration_does() {
+        let (_dir, lab, packages) = setup();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let outcome = realised(&lab, &mut db, &packages, &model(80, false));
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        assert!(!root.join("boot-tries").exists());
+        let mut asked = model(80, false);
+        asked["base"]["boot"]["tries"] = json!(1);
+        let outcome = realised(&lab, &mut db, &packages, &asked);
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        assert_eq!(fs::read_to_string(root.join("boot-tries")).unwrap(), "1\n");
     }
 
     #[test]

@@ -266,6 +266,7 @@ Every generation also has an entry in the boot menu, so if a change breaks booti
 the previous one there. A generation that fails to boot three times stops being the default on
 its own: the machine boots the last one that worked, makes it current again, and says so in
 `wrath status` and as people log in. Applying the failed configuration again gives it fresh tries.
+`boot.tries` sets how many it gets; a router might want `tries = 1`, so one bad boot is enough.
 
 `wrath clean` removes old generations and what only they used. It keeps the current one, the
 one running and the one that booted (after a boot fell back, those differ), plus the three before

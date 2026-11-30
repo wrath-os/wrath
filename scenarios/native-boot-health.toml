@@ -10,9 +10,9 @@ steps = [
   { run = "cp -r /run/wrath-share/configs/native-boot-health /tmp/config && wrath install -C /tmp/config --disk /dev/vdb --name h-01 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   { boot_installed = true },
   { run = "ls /boot/loader/entries; grep -c motd_dir=/wrath/system/notice.d /etc/pam.d/login", stdout_contains = "wrath-1.conf\n1" },
-  # The failing generation boots next, with one try left so the scenario stays short.
+  # The failing generation boots next, with the one try its configuration gives it.
   { prepare_build = "scenarios/fixtures/native-boot-health-failing" },
-  { run = "wrath apply --boot -y $(cat /run/wrath-share/system) >/dev/null 2>&1; cd /boot/loader/entries && mv wrath-2+3.conf wrath-2+1.conf && sync && ls", stdout_contains = "wrath-1.conf\nwrath-2+1.conf" },
+  { run = "wrath apply --boot -y $(cat /run/wrath-share/system) >/dev/null 2>&1; ls /boot/loader/entries", stdout_contains = "wrath-1.conf\nwrath-2+1.conf" },
   { reboot = true },
   # Its check fails, so it reboots, out of tries; generation 1 boots, and is made current.
   { until = "test -e /wrath/system/boot-failed.json" },
