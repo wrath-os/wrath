@@ -38,11 +38,11 @@ impl Machine<'_> {
     }
 
     /// Builds `model` here and tries it on the machine for [`TRIAL`] seconds.
-    fn try_model(&self, root: &Path, model: &Model) -> Result<(), String> {
+    fn try_model(&self, model: &Model) -> Result<(), String> {
         let built = generations::build_generation(model, false)?;
         match self {
             Self::Here => here::try_system(&built, TRIAL),
-            Self::Remote(remote) => remote.switch_built(root, &built, Switch::Try(TRIAL)),
+            Self::Remote(remote) => remote.switch_built(&built, Switch::Try(TRIAL)),
         }
     }
 
@@ -65,7 +65,6 @@ impl Machine<'_> {
 
 /// What a watcher keeps between saves.
 struct Watching<'a> {
-    root: &'a Path,
     config: &'a Path,
     machine: Machine<'a>,
     /// The model the machine runs, as far as the watcher knows.
@@ -77,7 +76,6 @@ struct Watching<'a> {
 /// Watches `config`, evaluated by `evaluate` on each save, and tries what it describes on
 /// `machine` until stopped with Ctrl-C.
 pub fn watch(
-    root: &Path,
     config: &Path,
     machine: Machine<'_>,
     evaluate: impl Fn() -> Option<Model>,
@@ -87,7 +85,6 @@ pub fn watch(
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| format!("cannot watch for Ctrl-C: {e}"))?;
     let mut watching = Watching {
-        root,
         config,
         running: machine.running()?,
         machine,
@@ -142,7 +139,7 @@ impl Watching<'_> {
                 return Ok(());
             }
         }
-        self.machine.try_model(self.root, &model)?;
+        self.machine.try_model(&model)?;
         self.running = Some(model);
         self.tried = Some(Instant::now());
         if settings {
@@ -159,7 +156,7 @@ impl Watching<'_> {
         let Some(model) = &self.running else {
             return;
         };
-        match self.machine.try_model(self.root, model) {
+        match self.machine.try_model(model) {
             Ok(()) => self.tried = Some(Instant::now()),
             Err(message) => crate::style::error(&message),
         }

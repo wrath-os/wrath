@@ -1,6 +1,7 @@
-//! `--host NAME`: building a configuration here and switching another machine to it over SSH.
-//! The machine needs SSH and root, through `sudo` when the login isn't root's, and nothing to
-//! build with: what it lacks of the system is copied into its store first.
+//! `--host NAME`: building a configuration here and switching another machine to it. When the
+//! local starmole reaches `NAME` and it offers the wrath agent, that's the way; otherwise it's
+//! SSH, which needs root through `sudo` when the login isn't root's. Either way the machine
+//! needs nothing to build with: what it lacks of the system is copied into its store first.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -8,10 +9,12 @@ use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 
+use serde_json::{Value, json};
 use wrath_build::store::{Lab, STORE_DIR, StorePath, is_entry};
 use wrath_model::Model;
 
 use crate::activate::{UNFINISHED, Unfinished};
+use crate::agent::{Client, Ended, Said};
 use crate::generations::{self, Switch};
 
 /// Where a system keeps its model, on the machine it runs on.
@@ -30,21 +33,69 @@ pub struct Remote {
     /// A root shell on the machine that root commands go through, once [`Remote::hold_root`]
     /// opened it.
     held: RefCell<Option<RootShell>>,
+    /// The machine's wrath agent, when starmole reaches it; then SSH isn't used at all.
+    agent: Option<RefCell<Reached>>,
+}
+
+/// A stream to the machine's wrath agent.
+struct Reached {
+    client: Client<Box<dyn BufRead>, Box<dyn Write>>,
+    /// What opened the stream, `starmole open --stdio`, which ends when the stream does.
+    _opened: Option<Child>,
 }
 
 impl Remote {
     pub fn new(name: &str) -> Result<Self, String> {
-        let ssh = std::env::var("WRATH_SSH")
-            .ok()
-            .filter(|ssh| !ssh.trim().is_empty())
-            .unwrap_or_else(|| "ssh".to_owned());
-        Ok(Self {
+        let ssh = command_from("WRATH_SSH", "ssh");
+        let mut remote = Self {
             name: name.to_owned(),
-            ssh: ssh.split_whitespace().map(str::to_owned).collect(),
+            ssh,
             shared: tempfile::tempdir().map_err(|e| format!("cannot make a directory: {e}"))?,
             quiet: false,
             held: RefCell::new(None),
-        })
+            agent: None,
+        };
+        let starmole = command_from("WRATH_STARMOLE", "starmole");
+        if offers_agent(&starmole, name) {
+            eprintln!("reaching {name} through starmole");
+            remote.agent = Some(RefCell::new(open_agent(&starmole, name)?));
+        }
+        Ok(remote)
+    }
+
+    /// Sends `request` to the machine's agent, printing what it says unless quiet, and returns
+    /// the data it sent back.
+    fn call(&self, agent: &RefCell<Reached>, request: &Value) -> Result<Vec<Value>, String> {
+        let mut data = Vec::new();
+        let ended = agent.borrow_mut().client.call(request, |said| match said {
+            Said::Out(line) if !self.quiet => println!("{line}"),
+            Said::Err(line) if !self.quiet => eprintln!("{line}"),
+            Said::Out(_) | Said::Err(_) => {}
+            Said::Data(value) => data.push(value),
+        })?;
+        self.ended(request["verb"].as_str().unwrap_or_default(), ended)?;
+        Ok(data)
+    }
+
+    fn ended(&self, verb: &str, ended: Ended) -> Result<(), String> {
+        match (ended.exit, ended.error) {
+            (_, Some(error)) => Err(format!("{}: {error}", self.name)),
+            (0, None) => Ok(()),
+            (_, None) => Err(format!("`{verb}` on {} failed", self.name)),
+        }
+    }
+
+    /// What the machine's agent says the caller plans against.
+    fn facts(&self, agent: &RefCell<Reached>) -> Result<Value, String> {
+        let data = self.call(agent, &json!({ "verb": "facts" }))?;
+        data.into_iter()
+            .next()
+            .ok_or_else(|| format!("{}: the agent sent no facts", self.name))
+    }
+
+    /// A fact the agent sent as text, when there is one.
+    fn fact(&self, agent: &RefCell<Reached>, key: &str) -> Result<Option<String>, String> {
+        Ok(self.facts(agent)?[key].as_str().map(str::to_owned))
     }
 
     /// This machine, said less about: see [`Remote::quiet`].
@@ -91,7 +142,10 @@ impl Remote {
     /// What the machine recorded about itself when it was installed, such as its role.
     pub fn given(&self) -> Result<crate::machine::Given, String> {
         let file = crate::machine::MACHINE_FILE;
-        let text = self.output(&format!("cat {file} 2>/dev/null || true"))?;
+        let text = match &self.agent {
+            Some(agent) => self.fact(agent, "machine")?.unwrap_or_default(),
+            None => self.output(&format!("cat {file} 2>/dev/null || true"))?,
+        };
         crate::machine::Given::parse(&text, &format!("{}:{file}", self.name))
     }
 
@@ -104,7 +158,10 @@ impl Remote {
 
     /// The model the machine runs, or `None` when wrath didn't build what it runs.
     pub fn running_model(&self) -> Result<Option<Model>, String> {
-        let text = self.output(&format!("cat {RUNNING_MODEL} 2>/dev/null || true"))?;
+        let text = match &self.agent {
+            Some(agent) => self.fact(agent, "model")?.unwrap_or_default(),
+            None => self.output(&format!("cat {RUNNING_MODEL} 2>/dev/null || true"))?,
+        };
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -116,6 +173,21 @@ impl Remote {
     /// The switch to what the machine runs that failed partway, with the model it started from,
     /// when there is one.
     fn unfinished(&self) -> Result<Option<(Unfinished, Option<Model>)>, String> {
+        if let Some(agent) = &self.agent {
+            let facts = self.facts(agent)?;
+            let unfinished = &facts["unfinished"];
+            let Some(error) = unfinished["error"].as_str() else {
+                return Ok(None);
+            };
+            let from = unfinished["from_model"]
+                .as_str()
+                .and_then(|text| Model::from_json(text).ok());
+            let unfinished = Unfinished {
+                from: None,
+                error: error.to_owned(),
+            };
+            return Ok(Some((unfinished, from)));
+        }
         let text = self.output(&format!("cat /{UNFINISHED} 2>/dev/null || true"))?;
         if text.trim().is_empty() {
             return Ok(None);
@@ -142,6 +214,9 @@ impl Remote {
 
     /// What the system the machine runs says it was built from, when it says.
     pub fn running_built_from(&self) -> Result<Option<String>, String> {
+        if let Some(agent) = &self.agent {
+            return self.fact(agent, "built_from");
+        }
         let keys = wrath_build::graph::PACKAGE_KEYS;
         let text = self.output(&format!("cat /run/system/{keys} 2>/dev/null || true"))?;
         Ok((!text.trim().is_empty()).then_some(text))
@@ -150,6 +225,10 @@ impl Remote {
     /// Copies what the machine lacks of `system`, built in `lab`, into a new directory on it,
     /// and returns that directory, or `None` when it has everything already.
     fn send(&self, lab: &Lab, system: &StorePath) -> Result<Option<String>, String> {
+        if let Some(agent) = &self.agent {
+            self.send_to_agent(agent, lab, system)?;
+            return Ok(None);
+        }
         let have = self.output("ls /wrath/store 2>/dev/null || true")?;
         let closure = wrath_build::chain::runtime_closure(lab, system)?;
         let missing = missing(&have, closure.iter().map(StorePath::hash));
@@ -159,19 +238,7 @@ impl Remote {
         if !self.quiet {
             eprintln!("copying {} store paths to {}", missing.len(), self.name);
         }
-        // Laid out as the work directory is: the paths in `store`, and beside it the records of
-        // the builds that made the system, so the machine knows it has them.
-        let records = wrath_build::records::of(lab, system, &closure)?;
-        let mut tar = Command::new("tar")
-            .args(["--owner=0", "--group=0", "--numeric-owner", "-C"])
-            .arg(&lab.work)
-            .arg("-cf")
-            .arg("-")
-            .args(missing.iter().map(|hash| format!("store/{hash}")))
-            .args(&records)
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run tar: {e}"))?;
+        let mut tar = pack(lab, system, &closure, &missing)?;
         let stream = tar.stdout.take().expect("piped");
         // A directory only this user can write to, so nobody else on the machine can swap the
         // archive before root unpacks it.
@@ -192,9 +259,46 @@ impl Remote {
         sent_dir(&String::from_utf8_lossy(&sent.stdout)).map(Some)
     }
 
+    /// Sends what the machine lacks of `system` to its agent, which puts it in the store.
+    fn send_to_agent(
+        &self,
+        agent: &RefCell<Reached>,
+        lab: &Lab,
+        system: &StorePath,
+    ) -> Result<(), String> {
+        let closure = wrath_build::chain::runtime_closure(lab, system)?;
+        let names: Vec<&str> = closure.iter().map(StorePath::hash).collect();
+        let data = self.call(agent, &json!({ "verb": "have", "paths": names }))?;
+        let missing: Vec<String> = data
+            .first()
+            .and_then(|data| data["missing"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_owned))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        if !self.quiet {
+            eprintln!("copying {} store paths to {}", missing.len(), self.name);
+        }
+        let mut tar = pack(lab, system, &closure, &missing)?;
+        let mut stream = tar.stdout.take().expect("piped");
+        let sent = agent.borrow_mut().client.send(&mut stream);
+        let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
+        let sent = sent?;
+        if !packed.success() {
+            return Err(format!("copying the system to {} failed", self.name));
+        }
+        self.ended("send", sent)
+    }
+
     /// Puts what was sent into the machine's store and switches it to `system` as `how` says,
     /// with the system's own wrath. Asks for a password when sudo wants one.
     fn switch(&self, sent: Option<&str>, system: &StorePath, how: Switch) -> Result<(), String> {
+        if let Some(agent) = &self.agent {
+            return self.call(agent, &apply_request(system, how)).map(drop);
+        }
         if self.run_as_root(&switch_steps(sent, system, how))? {
             Ok(())
         } else {
@@ -203,14 +307,14 @@ impl Remote {
     }
 
     /// Copies `built`, a system built here, to the machine and switches it as `how` says.
-    pub fn switch_built(&self, root: &Path, built: &Path, how: Switch) -> Result<(), String> {
+    pub fn switch_built(&self, built: &Path, how: Switch) -> Result<(), String> {
         let name = built
             .file_name()
             .ok_or("a generation has a name")?
             .to_string_lossy()
             .into_owned();
         let system = StorePath::from_hash(&name);
-        let lab = Lab::new(root.join("build/work"));
+        let lab = Lab::new(crate::places::work());
         let sent = self.send(&lab, &system)?;
         self.switch(sent.as_deref(), &system, how)
     }
@@ -218,6 +322,9 @@ impl Remote {
     /// Runs the running system's `wrath` with `args` on the machine as root, as `keep` and
     /// `rollback`.
     pub fn wrath_as_root(&self, args: &str) -> Result<(), String> {
+        if let Some(agent) = &self.agent {
+            return self.call(agent, &json!({ "verb": args })).map(drop);
+        }
         if self.run_as_root(&format!("/run/system/bin/wrath {args}"))? {
             Ok(())
         } else {
@@ -228,6 +335,9 @@ impl Remote {
     /// Keeps a root shell open on the machine for what's run as root from now on, so sudo asks
     /// for a password once, here, rather than for each command.
     pub fn hold_root(&self) -> Result<(), String> {
+        if self.agent.is_some() {
+            return Ok(());
+        }
         let (shell, password) = if self.output("id -u")?.trim() == "0" {
             ("sh", None)
         } else if self
@@ -381,6 +491,119 @@ pub(crate) fn read_password(prompt: &str) -> Result<String, String> {
     Ok(password.trim_end_matches(['\n', '\r']).to_owned())
 }
 
+/// The command in the environment variable `variable`, with its options, or else `default`.
+fn command_from(variable: &str, default: &str) -> Vec<String> {
+    let command = std::env::var(variable)
+        .ok()
+        .filter(|command| !command.trim().is_empty())
+        .unwrap_or_else(|| default.to_owned());
+    command.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Whether the local starmole reaches `name` and it offers this machine the wrath agent. A name
+/// with a user or a port is one for SSH.
+fn offers_agent(starmole: &[String], name: &str) -> bool {
+    if name.contains(['@', ':']) {
+        return false;
+    }
+    let Ok(listed) = Command::new(&starmole[0])
+        .args(&starmole[1..])
+        .args(["services", name, "--json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    listed.status.success() && offers_wrath(&String::from_utf8_lossy(&listed.stdout))
+}
+
+/// Whether `starmole services NAME --json` printed a list with the wrath agent in it.
+fn offers_wrath(printed: &str) -> bool {
+    serde_json::from_str::<Value>(printed).is_ok_and(|listed| {
+        listed["services"]
+            .as_array()
+            .is_some_and(|services| services.iter().any(|service| service == "wrath"))
+    })
+}
+
+/// Opens a stream to the wrath agent on `name` through starmole, and checks it speaks the
+/// protocol this wrath does.
+fn open_agent(starmole: &[String], name: &str) -> Result<Reached, String> {
+    let mut opened = Command::new(&starmole[0])
+        .args(&starmole[1..])
+        .args(["open", "--stdio", &format!("{name}/wrath")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run starmole: {e}"))?;
+    let input = BufReader::new(opened.stdout.take().expect("piped"));
+    let output = opened.stdin.take().expect("piped");
+    let mut reached = Reached {
+        client: Client::new(Box::new(input), Box::new(output)),
+        _opened: Some(opened),
+    };
+    let mut protocol = None;
+    let ended = reached.client.call(&json!({ "verb": "hello" }), |said| {
+        if let Said::Data(data) = said {
+            protocol = data["protocol"].as_str().map(str::to_owned);
+        }
+    });
+    match (ended, protocol) {
+        (Ok(ended), Some(protocol)) if ended.exit == 0 && protocol == crate::agent::PROTOCOL => {
+            Ok(reached)
+        }
+        (Ok(_), Some(protocol)) => Err(format!(
+            "{name}'s wrath agent speaks {protocol}, and this wrath {}",
+            crate::agent::PROTOCOL
+        )),
+        (Ok(ended), None) => Err(format!(
+            "{name}'s wrath agent didn't say hello: {}",
+            ended.error.unwrap_or_default()
+        )),
+        (Err(e), _) => Err(format!("reaching {name}'s wrath agent: {e}")),
+    }
+}
+
+/// `tar` writing an archive of the store paths of `closure` that are `missing`, laid out as the
+/// work directory is: the paths in `store`, and beside it the records of the builds that made the
+/// system, so the machine knows it has them.
+fn pack(
+    lab: &Lab,
+    system: &StorePath,
+    closure: &BTreeSet<StorePath>,
+    missing: &[String],
+) -> Result<Child, String> {
+    let records = wrath_build::records::of(lab, system, closure)?;
+    Command::new("tar")
+        .args(["--owner=0", "--group=0", "--numeric-owner", "-C"])
+        .arg(&lab.work)
+        .arg("-cf")
+        .arg("-")
+        .args(missing.iter().map(|hash| format!("store/{hash}")))
+        .args(&records)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run tar: {e}"))
+}
+
+/// The agent's request to switch to `system`, already in its store, as `how` says.
+fn apply_request(system: &StorePath, how: Switch) -> Value {
+    let mut request = match how {
+        // `--automatic` runs on the machine itself, never through `--host`.
+        Switch::Apply | Switch::Automatic => json!({ "how": "now" }),
+        Switch::Boot => json!({ "how": "boot" }),
+        Switch::Try(seconds) => json!({ "how": "try", "seconds": seconds }),
+        Switch::TryBoot => json!({ "how": "try-boot" }),
+    };
+    request["verb"] = json!("apply");
+    request["system"] = json!(system.hash());
+    if let Some(from) = crate::config_from::get() {
+        request["config_from"] = json!(from.to_arg());
+    }
+    request
+}
+
 /// The store paths of `closure` that aren't in `have`, as `ls /wrath/store` lists it.
 fn missing<'a>(have: &str, closure: impl Iterator<Item = &'a str>) -> Vec<String> {
     let have: BTreeSet<&str> = have.lines().collect();
@@ -447,7 +670,6 @@ fn sent_dir(printed: &str) -> Result<String, String> {
 /// machine runs and asking first. The machine's requirements and its own values are checked
 /// and filled in on it, by the system's own wrath.
 pub fn apply(
-    root: &Path,
     config: &Path,
     model: Model,
     remote: &Remote,
@@ -488,7 +710,7 @@ pub fn apply(
     // sudo asks now, while someone's there to answer, rather than after the build and the copy.
     remote.hold_root()?;
     let built = generations::build_generation(&model, false)?;
-    remote.switch_built(root, &built, how)?;
+    remote.switch_built(&built, how)?;
     if let Some(note) = running.and(plan.tier()).and_then(generations::full_effect) {
         println!("{note}");
     }
@@ -498,6 +720,102 @@ pub fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+
+    /// A machine at a temporary root, running a system whose wrath says its arguments and exits
+    /// with `exit`, and `remote` reaching its agent.
+    fn reached(exit: i32) -> (tempfile::TempDir, Remote) {
+        let root = tempfile::tempdir().unwrap();
+        let system = root.path().join("wrath/store").join("1".repeat(40));
+        fs::create_dir_all(system.join("bin")).unwrap();
+        fs::create_dir_all(system.join("etc/wrath")).unwrap();
+        fs::write(
+            system.join("etc/wrath/model.json"),
+            Model::default().canonical(),
+        )
+        .unwrap();
+        let wrath = system.join("bin/wrath");
+        fs::write(&wrath, format!("#!/bin/sh\necho \"did $1\"\nexit {exit}\n")).unwrap();
+        fs::set_permissions(&wrath, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(root.path().join("run")).unwrap();
+        std::os::unix::fs::symlink(&system, root.path().join("run/system")).unwrap();
+        let machine_file = root.path().join(&crate::machine::MACHINE_FILE[1..]);
+        fs::create_dir_all(machine_file.parent().unwrap()).unwrap();
+        fs::write(machine_file, "role = \"server\"\n").unwrap();
+
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let served = root.path().to_owned();
+        let output = theirs.try_clone().unwrap();
+        std::thread::spawn(move || {
+            crate::agent::serve(
+                &served,
+                crate::agent::Front::Root,
+                BufReader::new(theirs),
+                output,
+            )
+        });
+        let mut remote = Remote::new("w-01@here").unwrap().quietly();
+        let client = Client::new(
+            Box::new(BufReader::new(ours.try_clone().unwrap())) as Box<dyn BufRead>,
+            Box::new(ours) as Box<dyn Write>,
+        );
+        remote.agent = Some(RefCell::new(Reached {
+            client,
+            _opened: None,
+        }));
+        (root, remote)
+    }
+
+    #[test]
+    fn through_the_agent_the_machine_says_what_it_runs_and_its_role_without_ssh() {
+        let (_root, remote) = reached(0);
+        assert_eq!(remote.running_model().unwrap(), Some(Model::default()));
+        assert_eq!(remote.given().unwrap().role.as_deref(), Some("server"));
+        assert_eq!(remote.running_built_from().unwrap(), None);
+        assert!(remote.unfinished().unwrap().is_none());
+        remote.hold_root().unwrap();
+        remote.wrath_as_root("keep").unwrap();
+    }
+
+    #[test]
+    fn what_fails_through_the_agent_says_which_machine_it_failed_on() {
+        let (_root, remote) = reached(1);
+        assert_eq!(
+            remote.wrath_as_root("rollback"),
+            Err("`rollback` on w-01@here failed".into())
+        );
+        assert_eq!(
+            remote.wrath_as_root("shell"),
+            Err("w-01@here: there's no verb `shell`".into())
+        );
+    }
+
+    #[test]
+    fn the_agent_is_used_when_starmole_lists_it_for_a_plain_name() {
+        assert!(offers_wrath(
+            r#"{"peer":"w-01","services":["ssh","wrath"]}"#
+        ));
+        assert!(!offers_wrath(r#"{"peer":"w-01","services":["ssh"]}"#));
+        assert!(!offers_wrath("not json"));
+        // Never asked: a user or a port means SSH.
+        let missing = ["/nonexistent/starmole".to_owned()];
+        assert!(!offers_agent(&missing, "root@w-01"));
+        assert!(!offers_agent(&missing, "w-01"));
+    }
+
+    #[test]
+    fn the_agent_is_asked_to_switch_as_the_command_says() {
+        let system = StorePath::from_hash(&"a".repeat(40));
+        assert_eq!(
+            apply_request(&system, Switch::Try(60)),
+            json!({ "verb": "apply", "system": "a".repeat(40), "how": "try", "seconds": 60 })
+        );
+        assert_eq!(apply_request(&system, Switch::TryBoot)["how"], "try-boot");
+        assert_eq!(apply_request(&system, Switch::Boot)["how"], "boot");
+        assert_eq!(apply_request(&system, Switch::Apply)["how"], "now");
+    }
 
     #[test]
     fn a_machine_is_named_without_its_user_or_port() {

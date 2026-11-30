@@ -123,7 +123,7 @@ enum Command {
         /// Compare against nothing, so everything is new
         #[arg(long)]
         fresh: bool,
-        /// Compare against what another machine runs, reached with `ssh NAME`
+        /// Compare against what another machine runs, reached through starmole or `ssh NAME`
         #[arg(long, value_name = "NAME", conflicts_with_all = ["against", "fresh"])]
         host: Option<String>,
     },
@@ -131,7 +131,7 @@ enum Command {
     Apply {
         /// A system that is already built, such as one `build` made for this machine elsewhere
         system: Option<PathBuf>,
-        /// Build here and switch another machine, reached with `ssh NAME`
+        /// Build here and switch another machine, reached through starmole or `ssh NAME`
         #[arg(long, value_name = "NAME", conflicts_with = "system")]
         host: Option<String>,
         /// Switch without asking first
@@ -152,7 +152,7 @@ enum Command {
     Try {
         /// A system that is already built
         system: Option<PathBuf>,
-        /// Build here and try it on another machine, reached with `ssh NAME`
+        /// Build here and try it on another machine, reached through starmole or `ssh NAME`
         #[arg(long, value_name = "NAME", conflicts_with = "system")]
         host: Option<String>,
         /// How long to try it, such as 90s, 5m or 1h
@@ -673,7 +673,7 @@ fn run() -> ExitCode {
         }
         Command::Apply {
             watch: true, host, ..
-        } => watching(root, host.as_deref(), &machine, &modules),
+        } => watching(host.as_deref(), &machine, &modules),
         Command::Apply {
             automatic: true, ..
         } => {
@@ -690,7 +690,7 @@ fn run() -> ExitCode {
         } => {
             let how = if boot { Switch::Boot } else { Switch::Apply };
             match host {
-                Some(host) => on_host(root, &host, how, yes, &machine, &modules),
+                Some(host) => on_host(&host, how, yes, &machine, &modules),
                 None => {
                     let result = switch(system, how, yes, &machine, &modules);
                     if let (Some(follows), Ok(ExitCode::SUCCESS)) = (&follows, &result) {
@@ -714,7 +714,7 @@ fn run() -> ExitCode {
                 Switch::Try(seconds)
             };
             match host {
-                Some(host) => on_host(root, &host, how, yes, &machine, &modules),
+                Some(host) => on_host(&host, how, yes, &machine, &modules),
                 None => switch(system, how, yes, &machine, &modules),
             }
         }),
@@ -1893,7 +1893,6 @@ fn switch(
 
 /// Builds the configuration here and switches the machine `host` to it, as `how` says.
 fn on_host(
-    root: &Path,
     host: &str,
     how: Switch,
     yes: bool,
@@ -1906,12 +1905,11 @@ fn on_host(
     let Some(model) = model_as(&config, modules, role.as_deref()) else {
         return Ok(ExitCode::FAILURE);
     };
-    host::apply(root, &config, model, &remote, how, yes)
+    host::apply(&config, model, &remote, how, yes)
 }
 
 /// Watches the configuration and tries each save on this machine, or `host`.
 fn watching(
-    root: &Path,
     host: Option<&str>,
     config: &impl Fn() -> Result<PathBuf, String>,
     modules: &Path,
@@ -1924,11 +1922,11 @@ fn watching(
             remote.hold_root()?;
             let role = remote_role(&config, &remote)?;
             let evaluate = || model_as(&config, modules, role.as_deref());
-            watch::watch(root, &config, watch::Machine::Remote(&remote), evaluate)
+            watch::watch(&config, watch::Machine::Remote(&remote), evaluate)
         }
         None => {
             let evaluate = || model_as(&config, modules, role(&config));
-            watch::watch(root, &config, watch::Machine::Here, evaluate)
+            watch::watch(&config, watch::Machine::Here, evaluate)
         }
     }
 }

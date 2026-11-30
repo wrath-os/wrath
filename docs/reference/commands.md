@@ -32,7 +32,7 @@ wrath plan [OPTIONS]
 
 - `--against <AGAINST>`: A configuration, or a `model.json`, to compare against instead of the running system
 - `--fresh`: Compare against nothing, so everything is new
-- `--host <NAME>`: Compare against what another machine runs, reached with `ssh NAME`
+- `--host <NAME>`: Compare against what another machine runs, reached through starmole or `ssh NAME`
 
 ## `wrath apply`
 
@@ -43,7 +43,7 @@ wrath apply [OPTIONS] [SYSTEM]
 ```
 
 - `[SYSTEM]`: A system that is already built, such as one `build` made for this machine elsewhere
-- `--host <NAME>`: Build here and switch another machine, reached with `ssh NAME`
+- `--host <NAME>`: Build here and switch another machine, reached through starmole or `ssh NAME`
 - `-y, --yes`: Switch without asking first
 - `--watch`: Keep watching: try each save, by itself when it only changes settings, until Ctrl-C
 - `--boot`: Make it the system booted next, without switching to it now
@@ -58,7 +58,7 @@ wrath try [OPTIONS] [SYSTEM]
 ```
 
 - `[SYSTEM]`: A system that is already built
-- `--host <NAME>`: Build here and try it on another machine, reached with `ssh NAME`
+- `--host <NAME>`: Build here and try it on another machine, reached through starmole or `ssh NAME`
 - `--for <DURATION>`: How long to try it, such as 90s, 5m or 1h
 - `--boot`: Try it at the next boot instead: the boot loader starts it once, and the boot after starts the current generation again unless you `wrath keep` it
 - `-y, --yes`: Switch without asking first

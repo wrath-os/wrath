@@ -643,7 +643,6 @@ impl Drop for Out {
 
 /// A line the agent sends back before the request's end.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "--host calls agents next"))]
 pub enum Said {
     Out(String),
     Err(String),
@@ -652,20 +651,17 @@ pub enum Said {
 
 /// How a request ended.
 #[derive(Debug, PartialEq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "--host calls agents next"))]
 pub struct Ended {
     pub exit: i32,
     pub error: Option<String>,
 }
 
 /// The calling end: requests to an agent over a stream, as `--host` sends them.
-#[cfg_attr(not(test), expect(dead_code, reason = "--host calls agents next"))]
 pub struct Client<R, W> {
     input: R,
     output: W,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "--host calls agents next"))]
 impl<R: BufRead, W: Write> Client<R, W> {
     pub fn new(input: R, output: W) -> Self {
         Self { input, output }
@@ -727,7 +723,6 @@ impl<R: BufRead, W: Write> Client<R, W> {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "--host calls agents next"))]
 fn gone(e: io::Error) -> String {
     format!("the connection to the agent: {e}")
 }
