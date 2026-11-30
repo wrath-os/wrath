@@ -1,0 +1,28 @@
+title = "a laptop applies to a server through starmole, reaching the server's wrath agent"
+notes = "Two VMs on a link of their own, a starmole network with no relay or address lookup. The keys in the fixtures were made for tests only. The server holds the network key and certifies itself; the laptop certifies itself with a copy, as an admin, and builds from the scenario's cache."
+
+[vm]
+config = "scenarios/fixtures/native-starmole-laptop"
+store = "wrath"
+cache = true
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peer = { name = "server", config = "scenarios/fixtures/native-starmole-server" }
+steps = [
+  # The server takes the test keys, so its node id is the one the laptop's config names.
+  { on = "server", run = "k=/run/wrath-share/configs/native-starmole-server/test-keys && install -m 600 $k/identity.key $k/network.key /etc/starmole/ && systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done && starmole net sign --name server --tags server | starmole cert install - && starmole id", stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
+  { on = "server", run = "systemctl is-active wrath-agent.socket", stdout_contains = "active" },
+  # config.toml is the configuration's: the daemon's own files go beside it.
+  { on = "server", run = "test -L /etc/starmole/config.toml && test -f /etc/starmole/cert && echo managed", stdout_contains = "managed" },
+  { run = "timeout 30 starmole status 2>&1; echo status $?", stdout_contains = "status 0" },
+  { run = "timeout 30 starmole id 2>&1; echo id $?", stdout_contains = "id 0" },
+  { run = "mkdir -p /tmp/net && cp /run/wrath-share/configs/native-starmole-laptop/test-keys/network.key /tmp/net/ && timeout 30 starmole net sign --config-dir /tmp/net --name laptop --tags admin $(starmole id | awk '/^node/ {print $2}') > /tmp/cert && echo signed", stdout_contains = "signed" },
+  { run = "timeout 60 starmole cert install - < /tmp/cert 2>&1; echo installed $?", stdout_contains = "installed 0" },
+  { until = "timeout 20 starmole services server --json | grep -q wrath" },
+  { cache_build = "scenarios/fixtures/native-starmole-server-changed" },
+  { run = "wrath --source grapes=/run/system/grapes -C /run/wrath-share/configs/native-starmole-server-changed apply --host server -y > /tmp/apply.log 2>&1 && grep -q 'reaching server through starmole' /tmp/apply.log && echo applied; grep -v fetch /tmp/apply.log | tail -c 400", stdout_contains = "applied" },
+  { on = "server", run = "cat /etc/hello", stdout_contains = "from the laptop" },
+  # The agent logs who called, by the identity starmole passed.
+  { on = "server", run = "journalctl -b -t wrath --no-pager | grep -o 'laptop asked for apply'", stdout_contains = "laptop asked for apply" },
+  { run = "wrath --source grapes=/run/system/grapes -C /run/wrath-share/configs/native-starmole-server-changed plan --host server 2>&1", stdout_contains = "no changes" },
+]
+timeout_secs = 900

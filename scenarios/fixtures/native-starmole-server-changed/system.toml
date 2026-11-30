@@ -1,0 +1,27 @@
+# native-starmole-server with a file, applied from the laptop through starmole.
+[system]
+hostname = "server"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.77.0.2/24"]
+
+[services.starmole]
+enable = true
+allow = [{ from = ["tag:admin"], caps = ["service:wrath"] }]
+
+# The two machines reach nothing but each other.
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777
+
+[agent]
+enable = true
+allow = [{ from = "tag:admin", verbs = ["*"] }]
+
+[files."/etc/hello"]
+text = "from the laptop\n"

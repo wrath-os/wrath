@@ -1,0 +1,30 @@
+# A laptop on the server's starmole network, which applies to the server through it. It
+# reaches the scenario's cache for what it builds, and the server at its address on their link.
+# The network key in test-keys, a copy of the server's, was made for tests only.
+[system]
+hostname = "laptop"
+
+[networking]
+dhcp = true
+
+[networking.networks.lan]
+match = ["eth1"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.77.0.1/24"]
+
+[services.starmole]
+enable = true
+
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+issuer = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+relays = []
+address_lookup = false
+port = 7777
+
+[[services.starmole.peers]]
+name = "server"
+node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+caps = []
+addrs = ["10.77.0.2:7777"]
