@@ -50,25 +50,45 @@ const GRACE: Duration = Duration::from_secs(3600);
 /// The timer that switches back from a system being tried.
 const TRY_TIMER: &str = "wrath-try";
 
-/// Waits for any other change to the generations of the machine at `root`, then holds them until
-/// the returned file is dropped.
+/// Who asked for a change, when the agent runs wrath for another machine's caller.
+pub(crate) const CALLER: &str = "WRATH_CALLER";
+
+/// Waits for any other change to the generations of the machine at `root`, saying whose it is,
+/// then holds them until the returned file is dropped.
 fn lock(root: &Path) -> Result<fs::File, String> {
     let path = root.join(LOCK);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let file = fs::OpenOptions::new()
+    let mut file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(&path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     if file.try_lock().is_err() {
-        eprintln!("waiting for another change to this machine's generations to finish");
+        let held_by = fs::read_to_string(&path).unwrap_or_default();
+        let held_by = held_by.trim();
+        if held_by.is_empty() {
+            eprintln!("waiting for another change to this machine's generations to finish");
+        } else {
+            eprintln!("waiting for {held_by} to finish changing this machine's generations");
+        }
         file.lock()
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
+    let _ = file
+        .set_len(0)
+        .and_then(|()| writeln!(file, "{}", holder()));
     Ok(file)
+}
+
+/// Who's changing the machine, as a wait for it says.
+fn holder() -> String {
+    let who = std::env::var(CALLER)
+        .or_else(|_| std::env::var("SUDO_USER"))
+        .unwrap_or_else(|_| "root".into());
+    format!("{who} (wrath, pid {})", std::process::id())
 }
 
 /// One of the machine's generations.
@@ -700,6 +720,21 @@ mod tests {
 
     fn hash(tag: char) -> String {
         tag.to_string().repeat(40)
+    }
+
+    #[test]
+    fn whoever_holds_the_generations_is_written_down_for_whoever_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock(dir.path()).unwrap();
+        let holder = fs::read_to_string(dir.path().join(LOCK)).unwrap();
+        assert!(
+            holder.ends_with(&format!(" (wrath, pid {})\n", std::process::id())),
+            "{holder}"
+        );
+        drop(held);
+        // The next one replaces it, rather than adding to it.
+        let _held = lock(dir.path()).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join(LOCK)).unwrap(), holder);
     }
 
     #[test]

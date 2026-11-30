@@ -11,7 +11,8 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
 use serde_json::{Value, json};
 use wrath_build::store::{STORE_DIR, is_entry};
@@ -82,7 +83,11 @@ impl Caller {
 
     fn describe(&self) -> String {
         if self.root {
-            return "root".into();
+            return if self.name.is_empty() {
+                "root".into()
+            } else {
+                self.name.clone()
+            };
         }
         let name = if self.name.is_empty() {
             &self.node
@@ -146,8 +151,10 @@ pub fn serve(
     output: impl Write + Send + 'static,
 ) -> Result<(), String> {
     let caller = match front {
+        // Over SSH, sudo says whose login it was.
         Front::Root => Caller {
             root: true,
+            name: std::env::var("SUDO_USER").unwrap_or_default(),
             ..Caller::default()
         },
         Front::Starmole => {
@@ -244,7 +251,10 @@ impl Agent {
                 }
                 Ok(out.run(&mut command))
             }
-            "logs" => self.logs(request).map(|mut command| out.run(&mut command)),
+            // Followed logs never end by themselves, so they end when the caller goes.
+            "logs" => self
+                .logs(request)
+                .map(|mut command| out.run_while_heard(&mut command)),
             "reboot" => {
                 let how = if request["soft"].as_bool() == Some(true) {
                     "soft-reboot"
@@ -303,7 +313,14 @@ impl Agent {
 
     /// The running system's wrath.
     fn wrath(&self) -> Command {
-        Command::new(self.path("/run/system/bin/wrath"))
+        self.wrath_at(self.path("/run/system/bin/wrath"))
+    }
+
+    /// The wrath at `program`, told who asked for what it does.
+    fn wrath_at(&self, program: PathBuf) -> Command {
+        let mut command = Command::new(program);
+        command.env(crate::switching::CALLER, self.caller.describe());
+        command
     }
 
     /// One of the running system's systemd tools.
@@ -403,7 +420,7 @@ impl Agent {
                 "{name} isn't a system in the store here; send it first"
             ));
         }
-        let mut command = Command::new(wrath);
+        let mut command = self.wrath_at(wrath);
         match request["how"].as_str().unwrap_or("now") {
             "now" => command.args(["apply", "--yes"]),
             "boot" => command.args(["apply", "--boot", "--yes"]),
@@ -444,6 +461,9 @@ impl Agent {
         }
         let lines = request["lines"].as_u64().unwrap_or(200);
         command.arg(format!("--lines={lines}"));
+        if request["follow"].as_bool() == Some(true) {
+            command.arg("--follow");
+        }
         Ok(command)
     }
 }
@@ -516,26 +536,34 @@ impl<R: BufRead> Read for Chunks<'_, R> {
 struct Out {
     lines: mpsc::Sender<Value>,
     writer: Option<std::thread::JoinHandle<()>>,
+    /// Set once writing to the caller failed.
+    gone: Arc<AtomicBool>,
 }
 
 impl Out {
     fn new(output: impl Write + Send + 'static) -> Self {
         let (lines, received) = mpsc::channel::<Value>();
+        let gone = Arc::new(AtomicBool::new(false));
+        let noticed = Arc::clone(&gone);
         let writer = std::thread::spawn(move || {
             let mut output = io::BufWriter::new(output);
-            let mut gone = false;
             for line in received {
-                if gone {
+                if noticed.load(Ordering::Relaxed) {
                     continue;
                 }
-                let flush = line.get("exit").is_some();
-                gone = writeln!(output, "{line}").is_err() || (flush && output.flush().is_err());
+                // Each line goes out as it comes: logs that are followed come slowly.
+                if writeln!(output, "{line}")
+                    .and_then(|()| output.flush())
+                    .is_err()
+                {
+                    noticed.store(true, Ordering::Relaxed);
+                }
             }
-            let _ = output.flush();
         });
         Self {
             lines,
             writer: Some(writer),
+            gone,
         }
     }
 
@@ -556,6 +584,15 @@ impl Out {
 
     /// Runs `command`, passing on what it prints as it prints it, and returns its exit status.
     fn run(&self, command: &mut Command) -> i32 {
+        self.run_and(command, false)
+    }
+
+    /// As [`Out::run`], but stops `command` once the caller is gone.
+    fn run_while_heard(&self, command: &mut Command) -> i32 {
+        self.run_and(command, true)
+    }
+
+    fn run_and(&self, command: &mut Command, while_heard: bool) -> i32 {
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -579,6 +616,15 @@ impl Out {
         };
         let stdout = pass(Box::new(child.stdout.take().expect("piped")), "out");
         let stderr = pass(Box::new(child.stderr.take().expect("piped")), "err");
+        if while_heard {
+            while matches!(child.try_wait(), Ok(None)) {
+                if self.gone.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        }
         let _ = stdout.join();
         let _ = stderr.join();
         child.wait().map_or(1, |status| status.code().unwrap_or(1))
@@ -971,11 +1017,44 @@ mod tests {
                 "--lines=200"
             ]
         );
+        let followed = agent.logs(&json!({ "follow": true })).unwrap();
+        assert_eq!(followed.get_args().last().unwrap(), "--follow");
         assert!(
             agent
                 .logs(&json!({ "unit": "--file=/etc/shadow" }))
                 .is_err()
         );
         assert!(agent.logs(&json!({ "unit": "a b" })).is_err());
+    }
+
+    #[test]
+    fn what_never_ends_by_itself_is_stopped_once_the_caller_is_gone() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let out = Out::new(theirs);
+        drop(ours);
+        let mut endless = Command::new("sh");
+        endless.args(["-c", "while :; do echo more; sleep 0.05; done"]);
+        let started = std::time::Instant::now();
+        assert_ne!(out.run_while_heard(&mut endless), 0);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn what_the_agent_runs_says_who_asked_for_it() {
+        let root = machine();
+        let agent = Agent {
+            root: root.path().to_owned(),
+            caller: Caller::from_identity(&laptop(&[], &[]).unwrap().to_string()).unwrap(),
+            rules: Vec::new(),
+        };
+        let command = agent.wrath();
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [(
+                std::ffi::OsStr::new(crate::switching::CALLER),
+                Some(std::ffi::OsStr::new("laptop (mr9k)"))
+            )]
+        );
     }
 }
