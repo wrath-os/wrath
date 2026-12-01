@@ -47,7 +47,7 @@ directions, and the products the core has to allow, are in `vision.md`.
   rehashes store paths against their names, which works on every platform, and lists files in
   `/etc` that nothing manages. To find out: what a hand-run `systemctl enable` does against the
   managed `/etc`. Which machine runs which commit is `status`'s job (0040).
-- fs-verity on store paths for Linux machines, opt-in beside Secure Boot: the kernel checks each
+- fs-verity on store paths for Linux machines (0048), beside Secure Boot: the kernel checks each
   page as it's read, carrying the verified chain from the UKI into the store. Needs a filesystem
   that has it (btrfs, ext4); never something the design depends on, since macOS lacks it.
 - macOS stores: a read-only APFS volume through `synthetic.conf`. arm64 macOS kills unsigned or

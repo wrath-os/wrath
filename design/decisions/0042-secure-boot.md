@@ -47,7 +47,7 @@ own builds (0040, 0041). Whatever signs them has to be there.
 - **Signed on the machine.** Switching to a generation signs its UKI and the boot loader with the
   machine's db key, and the UKI carries a PCR 11 policy signed with its PCR key. root on a running
   machine can therefore sign something that unlocks its disks: the tradeoff of signing on the
-  machine, which the PIN closes where it matters.
+  machine, which the PIN closes where it matters. Servers in a fleet sign in CI instead (0048).
 - **Enrollment through systemd-boot**: install puts the machine's certificates in
   `/loader/keys/`, and systemd-boot enrolls them when the firmware is in setup mode, which is the
   one manual step per machine, spelled out by the plan. The firmware trusts our certificate only:
@@ -173,4 +173,4 @@ own builds (0040, 0041). Whatever signs them has to be there.
 - Rotating the PCR key as a verb, revoking everything signed before.
 - Signing off the machine for `apply --host`, and keys on a YubiKey.
 - systemd-pcrlock, for policies that can be revoked without a new key.
-- Sealing the root's contents to the UKI (dm-verity or composefs), as bootc does.
+- Sealing the root's contents to the UKI with composefs and fs-verity (0048).

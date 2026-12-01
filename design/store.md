@@ -180,7 +180,8 @@ and `why` and `status` answer about what's running and say when the TOML has mov
 Decisions the store model still needs:
 
 - Which `/etc` files are state (`passwd`, `group`, `shadow`, `machine-id`) and how they're owned.
-- Verifying what's installed, including whether fs-verity can work with filled-in references.
+- Verifying what's installed, including whether fs-verity can work with filled-in references
+  (0048).
 - Garbage collection of objects and packages.
 
 - Where a store can live. Current thinking: `/wrath/store` (0039) stays the fixed path inside
