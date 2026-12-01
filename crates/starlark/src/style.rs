@@ -88,11 +88,20 @@ struct Running<'a> {
     reads: RefCell<Vec<String>>,
 }
 
+/// The machine a recipe builds for, as recipes name it (0032): `x86_64` and `linux`.
+#[derive(Debug, Clone, Copy)]
+pub struct Target<'a> {
+    pub arch: &'a str,
+    pub os: &'a str,
+}
+
 /// The recipe a style runs for.
 #[derive(Debug, ProvidesStaticType, NoSerialize, StarlarkPagablePanic, Allocative)]
 struct Recipe {
     id: String,
     version: String,
+    arch: String,
+    os: String,
 }
 
 starlark_simple_value!(Recipe);
@@ -123,6 +132,18 @@ fn recipe_methods(builder: &mut MethodsBuilder) {
     #[starlark(attribute)]
     fn id(#[starlark(this)] this: &Recipe) -> anyhow::Result<String> {
         Ok(this.id.clone())
+    }
+
+    /// The architecture it builds for, such as `x86_64`.
+    #[starlark(attribute)]
+    fn arch(#[starlark(this)] this: &Recipe) -> anyhow::Result<String> {
+        Ok(this.arch.clone())
+    }
+
+    /// The operating system it builds for, such as `linux`.
+    #[starlark(attribute)]
+    fn os(#[starlark(this)] this: &Recipe) -> anyhow::Result<String> {
+        Ok(this.os.clone())
     }
 
     /// The recipe's version, or "" when it has none.
@@ -365,12 +386,13 @@ impl Style {
         self.options.iter().any(|(declared, _)| declared == name)
     }
 
-    /// Runs the style for the recipe `id`, with the options it sets and `read` for files of its
-    /// first source.
+    /// Runs the style for the recipe `id` building for `target`, with the options it sets and
+    /// `read` for files of its first source.
     pub fn run(
         &self,
         id: &str,
         version: &str,
+        target: Target<'_>,
         set: &BTreeMap<String, Value>,
         read: &dyn Fn(&str) -> Result<String, String>,
     ) -> Result<Record, String> {
@@ -388,6 +410,8 @@ impl Style {
             let recipe = module.heap().alloc(Recipe {
                 id: id.to_owned(),
                 version: version.to_owned(),
+                arch: target.arch.to_owned(),
+                os: target.os.to_owned(),
             });
             let options = convert::to_starlark(module.heap(), &Value::Table(options));
             let mut eval = Evaluator::new(&module);
@@ -494,6 +518,11 @@ fn source(value: Value) -> Result<Source, String> {
 mod tests {
     use super::*;
 
+    const TARGET: Target<'static> = Target {
+        arch: "x86_64",
+        os: "linux",
+    };
+
     const LOCKED: &str = r#"
 def build(recipe: Recipe, options: dict[str, typing.Any]) -> dict[str, typing.Any]:
     lock = decode.toml(recipe.read("Cargo.lock"))
@@ -544,7 +573,7 @@ style(
             ("cargo", &["Cargo.lock".to_owned()][..])
         );
         let record = style
-            .run("app", "1.0.0", &features(&["pcre2"]), &read)
+            .run("app", "1.0.0", TARGET, &features(&["pcre2"]), &read)
             .unwrap();
         assert_eq!(
             record,
@@ -566,7 +595,9 @@ style(
     #[test]
     fn an_option_left_out_takes_its_default() {
         let style = load("cargo.star", LOCKED).unwrap();
-        let record = style.run("app", "1.0.0", &BTreeMap::new(), &read).unwrap();
+        let record = style
+            .run("app", "1.0.0", TARGET, &BTreeMap::new(), &read)
+            .unwrap();
         assert_eq!(record.script, "cargo build # app 1.0.0 \n");
     }
 
@@ -574,7 +605,7 @@ style(
     fn an_option_the_style_doesnt_declare_is_refused_with_those_it_does() {
         let style = load("cargo.star", LOCKED).unwrap();
         let set = BTreeMap::from([("feature".to_owned(), Value::Bool(true))]);
-        let error = style.run("app", "1.0.0", &set, &read).unwrap_err();
+        let error = style.run("app", "1.0.0", TARGET, &set, &read).unwrap_err();
         assert_eq!(
             error,
             "`app`: the cargo style has no option `feature`; it has `features`"
@@ -585,7 +616,7 @@ style(
     fn a_value_of_the_wrong_type_is_refused() {
         let style = load("cargo.star", LOCKED).unwrap();
         let set = BTreeMap::from([("features".to_owned(), Value::Str("pcre2".to_owned()))]);
-        let error = style.run("app", "1.0.0", &set, &read).unwrap_err();
+        let error = style.run("app", "1.0.0", TARGET, &set, &read).unwrap_err();
         assert!(
             error.starts_with("`app`'s cargo option `features`: "),
             "{error}"
@@ -596,9 +627,22 @@ style(
     fn reading_what_the_source_doesnt_have_fails_the_recipe() {
         let style = load("s.star", &LOCKED.replace("Cargo.lock\"))", "go.sum\"))")).unwrap();
         let error = style
-            .run("app", "1.0.0", &BTreeMap::new(), &read)
+            .run("app", "1.0.0", TARGET, &BTreeMap::new(), &read)
             .unwrap_err();
         assert!(error.contains("go.sum isn't in the source"), "{error}");
+    }
+
+    #[test]
+    fn a_style_sees_the_target_it_builds_for() {
+        let text = "def build(recipe: Recipe, options: dict[str, typing.Any]) -> \
+                    dict[str, typing.Any]:\n    return {\"script\": recipe.os + \"/\" + \
+                    recipe.arch, \"deps\": [], \"sources\": []}\n\
+                    style(name = \"x\", build = build)\n";
+        let record = load("x.star", text)
+            .unwrap()
+            .run("app", "", TARGET, &BTreeMap::new(), &read)
+            .unwrap();
+        assert_eq!(record.script, "linux/x86_64");
     }
 
     #[test]
@@ -608,7 +652,7 @@ style(
                     style(name = \"x\", build = build)\n";
         let error = load("x.star", text)
             .unwrap()
-            .run("app", "", &BTreeMap::new(), &read)
+            .run("app", "", TARGET, &BTreeMap::new(), &read)
             .unwrap_err();
         assert_eq!(
             error,
@@ -631,7 +675,7 @@ style(
                     return {\"script\": '%s %s' % (a, b)}\n\
                     style(name = \"x\", build = build)\n";
         let record = load("x.star", text)
-            .and_then(|style| style.run("app", "", &BTreeMap::new(), &read))
+            .and_then(|style| style.run("app", "", TARGET, &BTreeMap::new(), &read))
             .err();
         // `null` inside a list has no value to stand for.
         assert!(record.unwrap().contains("`null` has no value here"));

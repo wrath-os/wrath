@@ -1998,7 +1998,8 @@ impl Package {
             }
         }
         let version = self.version.clone().unwrap_or_default();
-        let record = style.run(&self.id, &version, &set, read)?;
+        let target = wrath_starlark::style::Target { arch: ARCH, os: OS };
+        let record = style.run(&self.id, &version, target, &set, read)?;
         self.script.push_str(&record.script);
         let listed = self.dep_ids()?;
         for dep in record.deps {
