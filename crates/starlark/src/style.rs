@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use allocative::Allocative;
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use starlark::any::ProvidesStaticType;
 use starlark::collections::SmallMap;
@@ -229,6 +230,23 @@ fn decode_functions(builder: &mut GlobalsBuilder) {
     ) -> anyhow::Result<StarValue<'v>> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| anyhow::anyhow!("JSON: {e}"))?;
+        Ok(convert::to_starlark(heap, &from_json(value)?))
+    }
+
+    /// A YAML document as dictionaries and lists; a list of them when the text holds several,
+    /// as a pnpm lock does.
+    fn yaml<'v>(
+        #[starlark(require = pos)] text: &str,
+        heap: Heap<'v>,
+    ) -> anyhow::Result<StarValue<'v>> {
+        let mut documents = serde_norway::Deserializer::from_str(text)
+            .map(serde_json::Value::deserialize)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| anyhow::anyhow!("YAML: {e}"))?;
+        let value = match documents.len() {
+            1 => documents.remove(0),
+            _ => serde_json::Value::Array(documents),
+        };
         Ok(convert::to_starlark(heap, &from_json(value)?))
     }
 }
@@ -679,5 +697,33 @@ style(
             .err();
         // `null` inside a list has no value to stand for.
         assert!(record.unwrap().contains("`null` has no value here"));
+    }
+
+    #[test]
+    fn yaml_is_one_document_or_a_list_of_them() {
+        let text = "def build(recipe: Recipe, options: dict[str, typing.Any]) -> \
+                    dict[str, typing.Any]:\n    \
+                    one = decode.yaml(\"a: {b: [1, 'x']}\")\n    \
+                    two = decode.yaml('---\\nn: 1\\n---\\nn: 2\\n')\n    \
+                    return {\"script\": '%s %s' % (one['a']['b'], [d['n'] for d in two])}\n\
+                    style(name = \"x\", build = build)\n";
+        let record = load("x.star", text)
+            .and_then(|style| style.run("app", "", TARGET, &BTreeMap::new(), &read))
+            .unwrap();
+        assert_eq!(record.script, "[1, \"x\"] [1, 2]");
+    }
+
+    #[test]
+    fn bad_yaml_says_where() {
+        let text = "def build(recipe: Recipe, options: dict[str, typing.Any]) -> \
+                    dict[str, typing.Any]:\n    \
+                    return decode.yaml('a: [1')\n\
+                    style(name = \"x\", build = build)\n";
+        let error = load("x.star", text)
+            .and_then(|style| style.run("app", "", TARGET, &BTreeMap::new(), &read))
+            .err()
+            .unwrap();
+        assert!(error.contains("YAML: "), "{error}");
+        assert!(error.contains("line 1"), "{error}");
     }
 }

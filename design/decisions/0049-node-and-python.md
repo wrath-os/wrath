@@ -70,8 +70,8 @@ The python style reads `uv.lock`, and later `pylock.toml` (PEP 751) when project
 - The build runs `uv pip install --offline --no-index --find-links <dir>` into the prefix and
   writes launchers that start the package's python.
 
-Both styles are Starlark (0025): the locks are decoded in Rust as JSON, YAML and TOML already are,
-and the style says what an entry means.
+Both styles are Starlark (0025): the locks are decoded in Rust (`decode.json`, `decode.toml`, and
+`decode.yaml`, added for pnpm), and the style says what an entry means.
 
 ## Order
 
