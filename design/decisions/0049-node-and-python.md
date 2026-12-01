@@ -108,3 +108,7 @@ and the style says what an entry means.
 - The npm style for `package-lock.json` 2 and 3: each package unpacked at the path the lock
   installs it at, `npm rebuild` offline, the scripts npm runs before publishing, then dev
   packages removed. dockerfile-language-server builds with it and answers a client.
+- The python style for `uv.lock`: wheels picked by tag for the target, else the sdist; the
+  project and any sdists built with `python-build-backends` (setuptools, hatchling, flit,
+  poetry-core, pdm-backend), a package pinned by a lock of its own. yt-dlp builds with it,
+  loading its native wheels. posting waits for python3 with sqlite3.
