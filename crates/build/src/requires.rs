@@ -253,6 +253,13 @@ pub fn unbrought_headers(lab: &Lab, built: &mut Built, id: &str) -> Result<Vec<S
         return Ok(Vec::new());
     }
     let own = header_dirs(lab, built, id)?;
+    // A dependent finds these without asking, before anything a `.pc` file adds.
+    let everywhere: Vec<PathBuf> = crate::chain::seen_by_every_build()
+        .filter(|dep| built.paths.contains_key(*dep))
+        .flat_map(|dep| built.output_paths(dep))
+        .map(|path| lab.on_host(&path).join("include"))
+        .filter(|include| include.is_dir())
+        .collect();
     let mut from: BTreeMap<String, Option<String>> = BTreeMap::new();
     let mut found = BTreeSet::new();
     for root in built.output_paths(id).iter().map(|path| lab.on_host(path)) {
@@ -271,7 +278,11 @@ pub fn unbrought_headers(lab: &Lab, built: &mut Built, id: &str) -> Result<Vec<S
                 .to_string();
             for name in included(&text) {
                 let dep = from.entry(name.to_owned()).or_insert_with(|| {
-                    if own.iter().any(|dir| dir.join(name).is_file()) {
+                    if own
+                        .iter()
+                        .chain(&everywhere)
+                        .any(|dir| dir.join(name).is_file())
+                    {
                         return None;
                     }
                     candidates
@@ -526,6 +537,32 @@ mod tests {
             );
         let lines = unbrought_headers(&fixture.lab, &mut fixture.built, "app").unwrap();
         assert_eq!(lines, ["include/app.h includes <glib.h> from `glib`"]);
+    }
+
+    /// bash's `.pc` file adds `include/bash/builtins`, which has its own `getopt.h`; glibc's is
+    /// the one every build finds first.
+    #[test]
+    fn a_header_every_build_sees_is_not_taken_from_a_dependency() {
+        let mut fixture = Fixture::new();
+        fixture
+            .package("glibc", &[], &[])
+            .file("glibc", "include/getopt.h", "")
+            .package("bash", &[], &[("bash", "", "")])
+            .file(
+                "bash",
+                "lib/pkgconfig/bash.pc",
+                "prefix=/wrath/store/b\nincludedir=${prefix}/include\n\
+                 Cflags: -I${includedir}/bash/builtins\n",
+            )
+            .file("bash", "include/bash/builtins/getopt.h", "")
+            .package("postgresql", &["glibc", "bash"], &[("libpq", "", "")])
+            .file(
+                "postgresql",
+                "include/server/pg_getopt.h",
+                "#include <getopt.h>\n",
+            );
+        let lines = unbrought_headers(&fixture.lab, &mut fixture.built, "postgresql").unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
     }
 
     #[test]

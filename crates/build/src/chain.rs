@@ -407,6 +407,9 @@ pub(crate) struct Package {
     pub(crate) check_deps: Vec<String>,
 }
 
+/// The compilers and the C library a package builds on, after the seed.
+const COMPILERS: [&str; 4] = ["gcc", "binutils", "glibc", "linux-headers"];
+
 /// The tools that replace the seed's, for the packages built after them.
 const CORE_TOOLS: [&str; 11] = [
     "coreutils",
@@ -421,6 +424,11 @@ const CORE_TOOLS: [&str; 11] = [
     "gzip",
     "bash",
 ];
+
+/// The packages every build after the toolchain sees, whatever its recipe lists.
+pub(crate) fn seen_by_every_build() -> impl Iterator<Item = &'static str> {
+    COMPILERS.into_iter().chain(CORE_TOOLS)
+}
 
 impl Package {
     /// Whether its style ran as it loaded, its lock beside it not recording what the style makes.
@@ -536,21 +544,18 @@ impl Package {
     /// All the dependencies, the toolchain's first when the package builds on it, and last what
     /// it needs only at run time, which isn't in its view.
     fn all_deps(&self) -> Result<Vec<Dep>, String> {
-        let toolset = [
-            DepSpec::Id("wrapper".to_owned()),
-            DepSpec::Full {
-                id: "seed".to_owned(),
-                view: true,
-                rpath: true,
-                skip: Some("compilers".to_owned()),
-                propagate: Propagate::All,
-                exclude: Vec::new(),
-            },
-            DepSpec::Id("gcc".to_owned()),
-            DepSpec::Id("binutils".to_owned()),
-            DepSpec::Id("glibc".to_owned()),
-            DepSpec::Id("linux-headers".to_owned()),
-        ];
+        let seed = DepSpec::Full {
+            id: "seed".to_owned(),
+            view: true,
+            rpath: true,
+            skip: Some("compilers".to_owned()),
+            propagate: Propagate::All,
+            exclude: Vec::new(),
+        };
+        let toolset: Vec<DepSpec> = [DepSpec::Id("wrapper".to_owned()), seed]
+            .into_iter()
+            .chain(COMPILERS.map(|id| DepSpec::Id(id.to_owned())))
+            .collect();
         let base: &[DepSpec] = match self.toolchain {
             Toolchain::Full | Toolchain::Compilers => &toolset,
             Toolchain::Seed => &[],
