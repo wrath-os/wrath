@@ -155,6 +155,10 @@ wrath cache key home-1 ~/.config/wrath/cache-key --url http://builder:8080
 wrath cache push /srv/wrath-cache --key ~/.config/wrath/cache-key
 ```
 
+`push` sends every build the machine still keeps, older versions included. A builder that fills
+a shared cache adds `--current`, which pushes only what grapes builds today and its seed.
+Running `cache key` again on the same file prints the table again.
+
 `cache key` prints the table a machine trusts the key with. Paste it into the machine's
 configuration, and its builds fetch what they would otherwise build, from the directory or from
 whatever serves it over HTTP, such as wrath itself:

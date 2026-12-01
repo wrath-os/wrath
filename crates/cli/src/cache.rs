@@ -31,6 +31,10 @@ pub enum CacheCommand {
         /// The key to sign with, as `wrath cache key` made it
         #[arg(long)]
         key: PathBuf,
+        /// Only what grapes builds today, as `build --all` would, and its seed; a cache's builder
+        /// pushes this, leaving out older builds still kept here
+        #[arg(long)]
+        current: bool,
     },
     /// Serve a cache in a directory over HTTP, for machines on the network to fetch from
     Serve {
@@ -72,9 +76,22 @@ pub fn run(command: CacheCommand, work: &Path) -> Result<ExitCode, String> {
             print!("{}", paste_ready(&name, url.as_deref(), &key.public()));
             Ok(ExitCode::SUCCESS)
         }
-        CacheCommand::Push { cache, key } => {
+        CacheCommand::Push {
+            cache,
+            key,
+            current,
+        } => {
             let key = SigningKeyFile::read(&key)?;
-            let pushed = wrath_build::cache::push(&Lab::new(work), &Location::parse(&cache), &key)?;
+            let only = if current {
+                Some(wrath_build::graph::every_key(
+                    &crate::places::grapes()?,
+                    work,
+                )?)
+            } else {
+                None
+            };
+            let cache = Location::parse(&cache);
+            let pushed = wrath_build::cache::push(&Lab::new(work), &cache, &key, only.as_ref())?;
             let seeds = match pushed.seeds {
                 0 => String::new(),
                 n => format!(", and {}", crate::counted(n, "seed")),

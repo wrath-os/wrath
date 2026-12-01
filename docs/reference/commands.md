@@ -322,7 +322,7 @@ wrath cache key [OPTIONS] <NAME> <FILE>
 ```
 
 - `<NAME>`: The key's name, which a cache files what it signs under, such as `home-1`
-- `<FILE>`: Where to keep the key, which only whoever pushes should be able to read
+- `<FILE>`: Where to keep the key, which only whoever pushes should be able to read; a key already there is kept, and its table printed again
 - `--url <URL>`: Where machines will fetch from, for the configuration this prints
 
 ## `wrath cache push`
@@ -335,6 +335,7 @@ wrath cache push [OPTIONS] <CACHE>
 
 - `<CACHE>`: The cache: a directory
 - `--key <KEY>`: The key to sign with, as `wrath cache key` made it
+- `--current`: Only what grapes builds today, as `build --all` would, and its seed; a cache's builder pushes this, leaving out older builds still kept here
 
 ## `wrath cache serve`
 

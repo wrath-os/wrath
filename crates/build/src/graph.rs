@@ -2681,6 +2681,21 @@ pub fn package_keys(
     chain::keys_of(&lab, repository, packages)
 }
 
+/// The resolved key of every package grapes has a recipe for, and of what builds them, as `build
+/// --all` would build them today: each as this store last worked it out, so what was never built
+/// here isn't among them.
+pub fn every_key(repository: &Path, work: &Path) -> Result<BTreeSet<String>, String> {
+    let lab = Lab::new(work);
+    let mut wanted = chain::TOOLCHAIN.map(str::to_owned).to_vec();
+    wanted.extend(recipe_ids(repository)?);
+    let files = recipe_files(repository)?;
+    let packages = chain::load_reached(&lab, repository, &names_of(&files), &names_of(&wanted))?;
+    Ok(chain::keys_of(&lab, repository, packages)?
+        .values()
+        .filter_map(|unresolved| crate::records::hinted(&lab, unresolved))
+        .collect())
+}
+
 /// What of the system `model` describes is found by its recipe (0041), and whether that's all it
 /// uses. A package found that something not found builds with isn't kept: that build reads it,
 /// so it's worked out as before, with what it's built with.

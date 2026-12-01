@@ -902,7 +902,13 @@ pub struct Pushed {
 
 /// Pushes to the directory `cache` every build `lab` keeps under the current fix-up rules whose
 /// paths are all in the store, signed by `signer`. Paths go up before the trace naming them.
-pub fn push(lab: &Lab, cache: &Location, signer: &SigningKeyFile) -> Result<Pushed, String> {
+/// With `only`, just the builds under those keys, and only the pinned seed.
+pub fn push(
+    lab: &Lab,
+    cache: &Location,
+    signer: &SigningKeyFile,
+    only: Option<&BTreeSet<String>>,
+) -> Result<Pushed, String> {
     let dir = cache.dir()?;
     let current = &crate::fixup::rules()[..16];
     let records = lab.work.join("fixed");
@@ -918,7 +924,8 @@ pub fn push(lab: &Lab, cache: &Location, signer: &SigningKeyFile) -> Result<Push
         let Some((key, rules)) = name.rsplit_once('-') else {
             continue;
         };
-        if rules != current && rules != "built" {
+        let wanted = only.is_none_or(|keys| keys.contains(key));
+        if !wanted || (rules != current && rules != "built") {
             continue;
         }
         let record = fs::read_to_string(entry.path()).map_err(with_path(&entry.path()))?;
@@ -980,7 +987,12 @@ pub fn push(lab: &Lab, cache: &Location, signer: &SigningKeyFile) -> Result<Push
         write_whole(&file, &signed)?;
         pushed.traces += 1;
     }
-    pushed.seeds = push_seeds(lab, dir)?;
+    let pinned = if only.is_some() {
+        Some(crate::seed::pin(lab)?.0)
+    } else {
+        None
+    };
+    pushed.seeds = push_seeds(lab, dir, pinned.as_deref())?;
     Ok(pushed)
 }
 
@@ -994,8 +1006,9 @@ fn seed_name(sha256: &str) -> String {
 const SEED_LIMIT: u64 = 1 << 30;
 
 /// Copies the seed tarballs `lab` has into the cache at `dir`, each only when it's what its name
-/// says, so a machine without the seed can fetch it there and build. How many went up.
-fn push_seeds(lab: &Lab, dir: &Path) -> Result<usize, String> {
+/// says, so a machine without the seed can fetch it there and build; with `only`, just that one.
+/// How many went up.
+fn push_seeds(lab: &Lab, dir: &Path, only: Option<&str>) -> Result<usize, String> {
     let seeds = lab.work.join("seed");
     let Ok(entries) = fs::read_dir(&seeds) else {
         return Ok(0);
@@ -1008,7 +1021,8 @@ fn push_seeds(lab: &Lab, dir: &Path) -> Result<usize, String> {
         };
         let target = dir.join(seed_name(sha256));
         let hashed = sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit());
-        if !hashed || target.exists() || sha256_of(&entry.path())? != sha256 {
+        let wanted = only.is_none_or(|pinned| pinned == sha256);
+        if !hashed || !wanted || target.exists() || sha256_of(&entry.path())? != sha256 {
             continue;
         }
         let parent = target.parent().expect("a seed is in a directory");
@@ -1198,15 +1212,41 @@ mod tests {
     }
 
     #[test]
+    fn a_push_of_some_keys_leaves_the_other_builds_and_seeds_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        let seeds = built.work.join("seed");
+        fs::create_dir_all(&seeds).unwrap();
+        let mut hashes = Vec::new();
+        for text in ["compilers", "older compilers"] {
+            let tarball = seeds.join("seed.tar.xz");
+            fs::write(&tarball, text).unwrap();
+            let sha256 = sha256_of(&tarball).unwrap();
+            fs::rename(&tarball, seeds.join(format!("{sha256}.tar.xz"))).unwrap();
+            hashes.push(sha256);
+        }
+        fs::write(built.work.with_file_name("seed.pin"), &hashes[0]).unwrap();
+
+        let others = BTreeSet::from(["0".repeat(40)]);
+        let pushed = push(&built, &cache, &key, Some(&others)).unwrap();
+        assert_eq!((pushed.traces, pushed.seeds), (0, 1));
+        let wanted = BTreeSet::from([KEY.to_owned()]);
+        let pushed = push(&built, &cache, &key, Some(&wanted)).unwrap();
+        assert_eq!((pushed.traces, pushed.archives, pushed.seeds), (1, 1, 0));
+    }
+
+    #[test]
     fn what_one_lab_pushes_another_fetches_by_its_key() {
         let dir = tempfile::tempdir().unwrap();
         let built = lab_with(&dir.path().join("built"), PATH);
         let cache = Location::Dir(dir.path().join("cache"));
         let key = SigningKeyFile::generate("home").unwrap();
-        let pushed = push(&built, &cache, &key).unwrap();
+        let pushed = push(&built, &cache, &key, None).unwrap();
         assert_eq!((pushed.traces, pushed.archives), (1, 1));
         // Pushing again changes nothing.
-        assert_eq!(push(&built, &cache, &key).unwrap(), Pushed::default());
+        assert_eq!(push(&built, &cache, &key, None).unwrap(), Pushed::default());
 
         let fresh = Lab::new(dir.path().join("fresh"));
         let rules = &crate::fixup::rules()[..16];
@@ -1244,7 +1284,7 @@ mod tests {
         fs::write(&record, format!("out={PATH} lib={LIB}")).unwrap();
         let cache = Location::Dir(dir.path().join("cache"));
         let key = SigningKeyFile::generate("home").unwrap();
-        push(&built, &cache, &key).unwrap();
+        push(&built, &cache, &key, None).unwrap();
 
         let fresh = Lab::new(dir.path().join("fresh"));
         let fixed = fresh.work.join("fixed").join(format!("{KEY}-{rules}"));
@@ -1275,8 +1315,8 @@ mod tests {
         fs::write(seeds.join(format!("{wrong}.tar.xz")), "something else").unwrap();
         let cache = Location::Dir(dir.path().join("cache"));
         let key = SigningKeyFile::generate("home").unwrap();
-        assert_eq!(push(&built, &cache, &key).unwrap().seeds, 1);
-        assert_eq!(push(&built, &cache, &key).unwrap().seeds, 0);
+        assert_eq!(push(&built, &cache, &key, None).unwrap().seeds, 1);
+        assert_eq!(push(&built, &cache, &key, None).unwrap().seeds, 0);
 
         let file = dir.path().join("fetched");
         assert!(fetch_seed_from(std::slice::from_ref(&cache), &sha256, &file).unwrap());
@@ -1333,7 +1373,7 @@ mod tests {
         let built = lab_with(&dir.path().join("built"), PATH);
         let cache = Location::Dir(dir.path().join("cache"));
         let key = SigningKeyFile::generate("home").unwrap();
-        push(&built, &cache, &key).unwrap();
+        push(&built, &cache, &key, None).unwrap();
         let fresh = Lab::new(dir.path().join("fresh"));
         let rules = &crate::fixup::rules()[..16];
         let fixed = fresh.work.join("fixed").join(format!("{KEY}-{rules}"));
@@ -1415,7 +1455,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let built = lab_with(&dir.path().join("built"), PATH);
         let key = SigningKeyFile::generate("home").unwrap();
-        push(&built, &Location::Dir(dir.path().join("cache")), &key).unwrap();
+        push(&built, &Location::Dir(dir.path().join("cache")), &key, None).unwrap();
         let trusted = vec![TrustedKey::parse(&key.public()).unwrap()];
         let rules = &crate::fixup::rules()[..16];
         let fresh = Lab::new(dir.path().join("fresh"));
@@ -1463,7 +1503,7 @@ mod tests {
         mode(&store.join("lib"), 0o555).unwrap();
         let key = SigningKeyFile::generate("home").unwrap();
         let cache = Location::Dir(dir.path().join("cache"));
-        push(&built, &cache, &key).unwrap();
+        push(&built, &cache, &key, None).unwrap();
 
         let fresh = Lab::new(dir.path().join("fresh"));
         let rules = &crate::fixup::rules()[..16];
