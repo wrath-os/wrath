@@ -2696,6 +2696,20 @@ pub fn every_key(repository: &Path, work: &Path) -> Result<BTreeSet<String>, Str
         .collect())
 }
 
+/// The resolved key of every package the system `model` describes builds, as [`every_key`] has
+/// them for grapes: the toolchain, its packages and the builds it asks for.
+pub fn configured_keys(
+    repository: &Path,
+    work: &Path,
+    model: &Value,
+) -> Result<BTreeSet<String>, String> {
+    let lab = Lab::new(work);
+    Ok(package_keys(repository, work, model)?
+        .values()
+        .filter_map(|unresolved| crate::records::hinted(&lab, unresolved))
+        .collect())
+}
+
 /// What of the system `model` describes is found by its recipe (0041), and whether that's all it
 /// uses. A package found that something not found builds with isn't kept: that build reads it,
 /// so it's worked out as before, with what it's built with.

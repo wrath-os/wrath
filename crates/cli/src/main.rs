@@ -915,7 +915,20 @@ fn run() -> ExitCode {
             config().and_then(|config| secret::run(command, &config, &modules))
         }
         Command::Unlock { command } => unlock::run(command),
-        Command::Cache { command } => cache::run(command, &places::work()),
+        Command::Cache { command } => {
+            // A builder for a configuration pushes what it builds too, such as wrath at its pin.
+            let current = matches!(command, cache::CacheCommand::Push { current: true, .. });
+            let configured = if cli.config.is_some() && current {
+                config().and_then(|config| {
+                    model(&config, &modules)
+                        .map(Some)
+                        .ok_or_else(|| "the configuration doesn't evaluate".to_owned())
+                })
+            } else {
+                Ok(None)
+            };
+            configured.and_then(|model| cache::run(command, &places::work(), model.as_ref()))
+        }
         Command::Dev { command } => match command {
             DevCommand::Test { files, test } => dev_test(root, &files, test, &modules),
             DevCommand::Lint {

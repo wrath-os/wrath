@@ -46,7 +46,12 @@ pub enum CacheCommand {
     },
 }
 
-pub fn run(command: CacheCommand, work: &Path) -> Result<ExitCode, String> {
+/// `configured` is the model of a configuration `-C` named, whose builds `push --current` adds.
+pub fn run(
+    command: CacheCommand,
+    work: &Path,
+    configured: Option<&wrath_model::Model>,
+) -> Result<ExitCode, String> {
     match command {
         CacheCommand::Key { name, file, url } => {
             if file.exists() {
@@ -83,10 +88,14 @@ pub fn run(command: CacheCommand, work: &Path) -> Result<ExitCode, String> {
         } => {
             let key = SigningKeyFile::read(&key)?;
             let only = if current {
-                Some(wrath_build::graph::every_key(
-                    &crate::places::grapes()?,
-                    work,
-                )?)
+                let grapes = crate::places::grapes()?;
+                let mut keys = wrath_build::graph::every_key(&grapes, work)?;
+                if let Some(model) = configured {
+                    let value = serde_json::from_str(&model.canonical())
+                        .map_err(|e| format!("the configuration's model: {e}"))?;
+                    keys.extend(wrath_build::graph::configured_keys(&grapes, work, &value)?);
+                }
+                Some(keys)
             } else {
                 None
             };
