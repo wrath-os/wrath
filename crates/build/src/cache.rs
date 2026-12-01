@@ -1063,6 +1063,9 @@ fn pack(lab: &Lab, path: &str, archive: &Path) -> Result<(), String> {
     let partial = archive.with_extension(format!("partial{}", std::process::id()));
     let output = Command::new("tar")
         .args(["--zstd", "--create", "--sort=name", "--numeric-owner"])
+        // Whoever built it and whenever, it archives the same.
+        .args(["--owner=0", "--group=0"])
+        .arg(format!("--mtime=@{}", crate::store::STORE_TIME))
         .arg("--file")
         .arg(&partial)
         .arg("--directory")
@@ -1097,6 +1100,25 @@ mod tests {
         let rules = &crate::fixup::rules()[..16];
         fs::write(fixed.join(format!("{KEY}-{rules}")), format!("out={path}")).unwrap();
         lab
+    }
+
+    #[test]
+    fn a_package_archives_the_same_whenever_it_was_built() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path());
+        let archive = |time: i64| {
+            let store = lab.work.join("store").join(PATH);
+            fs::create_dir_all(store.join("bin")).unwrap();
+            fs::write(store.join("bin/hello"), "#!/bin/sh\necho hello\n").unwrap();
+            let when = filetime::FileTime::from_unix_time(time, 0);
+            for path in [store.join("bin/hello"), store.join("bin"), store.clone()] {
+                filetime::set_file_mtime(&path, when).unwrap();
+            }
+            let out = dir.path().join(format!("{time}.tar.zst"));
+            pack(&lab, PATH, &out).unwrap();
+            fs::read(out).unwrap()
+        };
+        assert_eq!(archive(1_700_000_000), archive(1_800_000_000));
     }
 
     #[test]

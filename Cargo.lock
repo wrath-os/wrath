@@ -3272,6 +3272,7 @@ name = "wrath-build"
 version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
+ "filetime",
  "flate2",
  "lzma-rs",
  "memchr",

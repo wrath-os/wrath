@@ -141,9 +141,56 @@ impl Lab {
     }
 }
 
+/// The time every file in the store has, whenever it was built: `SOURCE_DATE_EPOCH`'s, so what's
+/// copied, archived or put in an image from the store is the same on any builder.
+pub const STORE_TIME: i64 = 1;
+
+/// Gives everything under `dir`, and `dir`, [`STORE_TIME`] as its time, links included.
+pub fn settle_times(dir: &Path) -> Result<(), String> {
+    let time = filetime::FileTime::from_unix_time(STORE_TIME, 0);
+    let entries = std::fs::read_dir(dir).map_err(with_path(dir))?;
+    for entry in entries {
+        let entry = entry.map_err(with_path(dir))?;
+        let path = entry.path();
+        if entry.file_type().map_err(with_path(&path))?.is_dir() {
+            settle_times(&path)?;
+        } else {
+            filetime::set_symlink_file_times(&path, time, time).map_err(with_path(&path))?;
+        }
+    }
+    // A directory's own time changes as its entries do, so it's set after them.
+    filetime::set_symlink_file_times(dir, time, time).map_err(with_path(dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everything_in_a_package_gets_the_store_time() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("package");
+        fs::create_dir_all(root.join("lib/deep")).unwrap();
+        fs::write(root.join("lib/deep/file"), "x").unwrap();
+        std::os::unix::fs::symlink("deep/file", root.join("lib/link")).unwrap();
+        std::os::unix::fs::symlink("missing", root.join("dangling")).unwrap();
+
+        settle_times(&root).unwrap();
+
+        for path in [
+            "",
+            "lib",
+            "lib/deep",
+            "lib/deep/file",
+            "lib/link",
+            "dangling",
+        ] {
+            let meta = fs::symlink_metadata(root.join(path)).unwrap();
+            let time = filetime::FileTime::from_last_modification_time(&meta);
+            assert_eq!(time.unix_seconds(), STORE_TIME, "{path}");
+        }
+    }
 
     #[test]
     fn a_build_sees_itself_at_a_path_named_by_the_package_alone() {
