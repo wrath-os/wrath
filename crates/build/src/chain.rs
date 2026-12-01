@@ -921,6 +921,14 @@ pub(crate) fn fresh(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(with_path(path))
 }
 
+/// Copies a source file into a build with the store's time. An unpacked archive's files keep the
+/// archive's times, so this gives a tool that records when its inputs were made the same answer.
+fn copy_settled(from: &Path, to: &Path) -> Result<(), String> {
+    fs::copy(from, to).map_err(with_path(from))?;
+    let time = filetime::FileTime::from_unix_time(crate::store::STORE_TIME, 0);
+    filetime::set_file_mtime(to, time).map_err(with_path(to))
+}
+
 /// `names` in `from`, packed into `to` the same way whenever their files are the same: sorted, with
 /// no times, owners or version control, under one top directory as a downloaded source is. `skip`
 /// names directories to leave out wherever they are.
@@ -2895,7 +2903,7 @@ pub(crate) fn begin(
             if source.file {
                 let parent = target.parent().unwrap_or(&src);
                 fs::create_dir_all(parent).map_err(with_path(parent))?;
-                fs::copy(path, &target).map_err(with_path(path))?;
+                copy_settled(path, &target)?;
                 continue;
             }
             unpack(path, &target)?;
@@ -2906,7 +2914,7 @@ pub(crate) fn begin(
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent).map_err(with_path(parent))?;
             }
-            fs::copy(&from, &to).map_err(with_path(&from))?;
+            copy_settled(&from, &to)?;
         }
     }
 

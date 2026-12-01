@@ -253,6 +253,11 @@ fn bwrap_args(lab: &Lab, step: &Step, etc: &Path) -> Vec<String> {
         );
         arg(&mut args, &["--setenv", "LD_PRELOAD", &library]);
         arg(&mut args, &["--setenv", "FAKETIME", SHIFTED_CLOCK]);
+        // Only the wall clock moves: timeouts and waits keep to real time.
+        arg(
+            &mut args,
+            &["--setenv", "FAKETIME_DONT_FAKE_MONOTONIC", "1"],
+        );
     }
     args.push("--".to_owned());
     args.extend(step.argv.iter().cloned());

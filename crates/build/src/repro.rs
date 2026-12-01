@@ -101,6 +101,9 @@ impl Reproduction {
 /// The package whose library runs a build with its clock shifted.
 const FAKETIME: &str = "libfaketime";
 
+/// The toolchain whose builds run with the real clock: its rustc hangs with libfaketime loaded.
+const UNSHIFTED: &str = "rust-bin";
+
 /// Runs `build` with another uid, hostname and number of jobs, and with `clock`, libfaketime,
 /// a year ahead.
 fn elsewhere<T>(clock: Option<StorePath>, build: impl FnOnce() -> T) -> T {
@@ -159,8 +162,10 @@ fn compare_rebuild(
     if done.exists() {
         fs::remove_file(&done).map_err(with_path(&done))?;
     }
-    // A build on the seed's C library can't load libfaketime, which is built on ours.
-    let clock = if package.fixed_up() && built.paths.contains_key(FAKETIME) {
+    // A build on the seed's C library can't load libfaketime, which is built on ours, and rustc
+    // deadlocks as libfaketime loads, so neither runs with the clock shifted.
+    let shifted = package.fixed_up() && !package.dep_ids()?.iter().any(|id| id == UNSHIFTED);
+    let clock = if shifted && built.paths.contains_key(FAKETIME) {
         built
             .output_paths(FAKETIME)
             .into_iter()
