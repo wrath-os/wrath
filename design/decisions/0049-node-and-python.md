@@ -112,3 +112,7 @@ Both styles are Starlark (0025): the locks are decoded in Rust (`decode.json`, `
   project and any sdists built with `python-build-backends` (setuptools, hatchling, flit,
   poetry-core, pdm-backend), a package pinned by a lock of its own. yt-dlp builds with it,
   loading its native wheels. posting waits for python3 with sqlite3.
+- `pnpm-lock.yaml` 9 in the npm style: the lock's tarballs are served to pnpm on loopback inside
+  the build, at the registry's paths, and `pnpm install --frozen-lockfile` installs from them.
+  Only what package.json's `files` lists is installed. typescript-language-server builds with
+  it; it uses the project's own TypeScript, so a `typescript` package comes later.
