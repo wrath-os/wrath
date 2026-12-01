@@ -7,12 +7,19 @@ use wrath_eval::{
 
 use super::load;
 
-const MODULES: [&str; 8] = [
+// nginx and pam-base read and write what base and ssh declare, and base needs disks, kernel
+// and state.
+const MODULES: [&str; 13] = [
+    "base",
+    "disks",
     "firewall",
     "fprintd",
+    "kernel",
     "nginx",
     "pam",
     "pam-base",
+    "ssh",
+    "state",
     "syncthing",
     "system",
     "users",
@@ -96,7 +103,7 @@ fn the_built_in_modules_render_the_fixture() {
     insta::assert_snapshot!(why("security.pam.services.sudo.auth"), @r#"
     security.pam.services.sudo.auth = [{ args = ["conffile=/etc/pam/environment", "readenv=0"], control = "required", module = "pam_env.so", name = "env" }, { control = "sufficient", module = "pam_fprintd.so", name = "fprintd" }, { args = ["likeauth", "try_first_pass"], control = "sufficient", module = "pam_unix.so", name = "unix" }]
       set by module `fprintd` at modules/fprintd.star:14:9: [{ after = "env", before = "unix", control = "sufficient", module = "pam_fprintd.so", name = "fprintd" }]
-      set by module `pam-base` at modules/pam-base.star:10:9: [{ args = ["conffile=/etc/pam/environment", "readenv=0"], control = "required", module = "pam_env.so", name = "env" }, { after = "env", args = ["likeauth", "try_first_pass"], control = "sufficient", module = "pam_unix.so", name = "unix" }, { after = "unix", control = "required", module = "pam_deny.so", name = "deny" }]
+      set by module `pam-base` at modules/pam-base.star:14:9: [{ args = ["conffile=/etc/pam/environment", "readenv=0"], control = "required", module = "pam_env.so", name = "env" }, { after = "env", args = ["likeauth", "try_first_pass"], control = "sufficient", module = "pam_unix.so", name = "unix" }, { after = "unix", control = "required", module = "pam_deny.so", name = "deny" }]
       overrides [], default
       removes ["deny"], set at ../../fixtures/configs/s4/system.toml:9:8
     "#);
@@ -110,7 +117,7 @@ fn settings_point_at_the_exact_call() {
         explain(&evaluation, Some(&OptionPath::parse("networking.firewall.allowed_tcp_ports").unwrap())).unwrap(),
         @"
     networking.firewall.allowed_tcp_ports = [80, 22000]
-      set by module `nginx` at modules/nginx.star:60:9: [80]
+      set by module `nginx` at modules/nginx.star:64:9: [80]
       set by module `syncthing` at modules/syncthing.star:213:9: [22000]
       overrides [], default
     "

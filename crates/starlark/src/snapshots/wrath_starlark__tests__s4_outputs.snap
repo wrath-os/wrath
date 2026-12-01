@@ -4,6 +4,10 @@ expression: describe_outputs(&evaluation)
 ---
 packages: curl fprintd helix (for john) jq nftables nginx ripgrep (for john) syncthing tzdata
 
+file /etc/grow-root/50-root.conf (mode 644, from disks)
+[Partition]
+Type=linux-generic
+
 file /etc/nftables.conf (mode 644, from firewall)
 table inet wrath
 flush table inet wrath
@@ -46,6 +50,7 @@ password sufficient pam_unix.so nullok yescrypt
 session required pam_env.so conffile=/etc/pam/environment readenv=0
 session required pam_unix.so
 session optional /run/system/lib/security/pam_systemd.so
+session optional pam_motd.so motd_dir=/wrath/system/notice.d
 
 file /etc/pam.d/other (mode 644, from pam)
 account required pam_deny.so
@@ -144,6 +149,19 @@ BusName=net.reactivated.Fprint
 ExecStart=fprintd
 Type=dbus
 
+unit grow-root.service (from disks)
+[Unit]
+ConditionVirtualization=!container
+Description=Grow the root to fill its disk
+
+[Service]
+ExecStart=-/run/system/systemd/bin/systemd-repart --dry-run=no --definitions=/etc/grow-root
+ExecStart=/run/system/systemd/lib/systemd/systemd-growfs /
+Type=oneshot
+
+[Install]
+WantedBy=multi-user.target
+
 unit linger.service (from users)
 [Unit]
 After=systemd-logind.service systemd-user-sessions.service
@@ -238,6 +256,14 @@ User=syncthing
 WantedBy=multi-user.target
 
 reload nftables.service (from firewall) on /etc/nftables.conf
+
+base audio (from base): { enable = false }
+
+base boot (from base): { kernel_params = ["root=LABEL=wrath-root", "rw", "panic=10"], loader = "systemd-boot", secure_boot = false }
+
+base kernel (from kernel): { firmware = [], initrd_modules = [], modprobe = "", package = "linux" }
+
+base networking (from base): { dhcp = true, resolved = true }
 
 base system (from system): { hostname = "box", timezone = "UTC" }
 
