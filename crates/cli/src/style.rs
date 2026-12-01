@@ -55,6 +55,7 @@ pub fn report(text: &str, color: bool) -> String {
 
 /// Prints `text`, an error or another report, to stderr.
 pub fn print_report(text: &str) {
+    wrath_build::progress::clear();
     eprint!("{}", report(text, stderr()));
 }
 

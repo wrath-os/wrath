@@ -14,6 +14,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
@@ -338,6 +339,9 @@ pub fn use_caches(caches: Vec<Location>, trusted: Vec<TrustedKey>) {
     }
 }
 
+/// How many builds this command has asked the caches about, for the line that says so.
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+
 /// Fetches the build at `out` under fix-up `rules` from the caches in use, writing its fix-up
 /// record at `fixed` once every path it made is in the store. Says whether it did. A cache that
 /// can't be read, or holds something that doesn't match its trace, is warned about and skipped.
@@ -352,6 +356,7 @@ pub(crate) fn fetch(lab: &Lab, out: &StorePath, rules: &str, fixed: &Path) -> Re
     if trusted.is_empty() {
         static SAID: OnceLock<()> = OnceLock::new();
         SAID.get_or_init(|| {
+            crate::progress::clear();
             eprintln!(
                 "warning: no cache key is trusted, so nothing is fetched from {}; a system's \
                  configuration trusts one with `keys` under `[caches.NAME]`",
@@ -364,11 +369,18 @@ pub(crate) fn fetch(lab: &Lab, out: &StorePath, rules: &str, fixed: &Path) -> Re
         });
         return Ok(false);
     }
+    // A plan may ask about hundreds of builds, one after another, before it has anything to say.
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    let name = out.name().unwrap_or(out.hash());
+    crate::progress::show(&format!("  asking caches  {name}  ({asked} so far)"));
     for cache in caches.iter().filter(|cache| !is_down(cache)) {
         match fetch_from(lab, cache, &trusted, out.hash(), rules, fixed) {
             Ok(true) => return Ok(true),
             Ok(false) => {}
-            Err(message) => eprintln!("warning: cache {}: {message}", cache.shown()),
+            Err(message) => {
+                crate::progress::clear();
+                eprintln!("warning: cache {}: {message}", cache.shown());
+            }
         }
     }
     Ok(false)
@@ -640,6 +652,7 @@ fn warn_once(cache: &Location, what: &str) {
         .expect("the warnings are writable")
         .insert(cache.shown())
     {
+        crate::progress::clear();
         eprintln!("warning: cache {}: {what}", cache.shown());
     }
 }
@@ -677,6 +690,7 @@ fn mark_down(cache: &Location, why: &str) {
         .expect("the caches down are readable")
         .insert(shown.clone())
     {
+        crate::progress::clear();
         eprintln!(
             "warning: cache {shown} can't be reached ({why}); \
              what it has is built instead this time"
@@ -756,7 +770,9 @@ fn materialize_from(
     let name = path.name().unwrap_or(path.hash());
     let (count, _) = *FETCHED.lock().expect("what was fetched is readable");
     match crate::progress::mode() {
-        crate::progress::Mode::Live => eprint!("\r\x1b[2K  fetch  {name}  ({count} so far)"),
+        crate::progress::Mode::Live => {
+            crate::progress::show(&format!("  fetch  {name}  ({count} so far)"))
+        }
         crate::progress::Mode::Verbose => eprintln!("  fetch  {name}"),
         crate::progress::Mode::Lines => {}
     }
@@ -872,11 +888,8 @@ fn fetch_path(
 /// How many paths, and how many bytes, were fetched since this was last asked, clearing the line
 /// that said what was being fetched.
 pub fn fetched() -> (usize, u64) {
-    let mut fetched = FETCHED.lock().expect("what was fetched is writable");
-    if fetched.0 > 0 && crate::progress::mode() == crate::progress::Mode::Live {
-        eprint!("\r\x1b[2K");
-    }
-    std::mem::take(&mut *fetched)
+    crate::progress::clear();
+    std::mem::take(&mut *FETCHED.lock().expect("what was fetched is writable"))
 }
 
 /// What a store path holds that its dependents' keys read, so a key can be worked out from a

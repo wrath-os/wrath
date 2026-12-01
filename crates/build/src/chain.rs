@@ -3132,6 +3132,7 @@ thread_local! {
 pub(crate) fn dry_run<T>(f: impl FnOnce() -> T) -> T {
     DRY.with(|dry| dry.set(true));
     let result = f();
+    crate::progress::clear();
     DRY.with(|dry| dry.set(false));
     result
 }

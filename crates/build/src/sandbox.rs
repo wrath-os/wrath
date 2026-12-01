@@ -302,6 +302,7 @@ pub fn run(lab: &Lab, step: &Step) -> Result<Outcome, String> {
 /// while it runs and once it has, the way the progress mode says: a line as it starts, a status
 /// line kept up to date, or all it prints.
 pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<Outcome, String> {
+    progress::clear();
     let mode = progress::mode();
     let live = verbs.filter(|_| mode == Mode::Live);
     if let Some((verb, _)) = verbs.filter(|_| mode != Mode::Live) {
@@ -383,7 +384,7 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
         {
             let tail = output.tail.lock().unwrap().line().to_owned();
             let line = progress::status(verb, &step.name, start.elapsed(), &tail, width);
-            eprint!("\r\x1b[K{line}");
+            progress::show(&line);
             drawn = Some(Instant::now());
         }
         thread::sleep(Duration::from_millis(50));
@@ -396,9 +397,9 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
             Status::Passed => String::new(),
             other => format!("  {other:?}").to_lowercase(),
         };
-        let clear = if live.is_some() { "\r\x1b[K" } else { "" };
         let time = progress::clock(start.elapsed());
-        eprintln!("{clear}  {done}  {}  {time}{how}", step.name);
+        progress::clear();
+        eprintln!("  {done}  {}  {time}{how}", step.name);
     }
 
     let outcome = Outcome {

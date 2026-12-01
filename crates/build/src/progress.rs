@@ -2,7 +2,7 @@
 //! on a terminal, or everything each build prints with `--verbose`.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,24 @@ pub fn mode() -> Mode {
     match MODE.get().copied().unwrap_or(Mode::Lines) {
         Mode::Live if RUNNING.load(Ordering::Relaxed) > 1 => Mode::Lines,
         mode => mode,
+    }
+}
+
+/// Whether a status line is on the terminal now, which anything printed clears first.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Shows `line` as the status line on a terminal, in place of the one before.
+pub(crate) fn show(line: &str) {
+    if mode() == Mode::Live {
+        eprint!("\r\x1b[2K{line}");
+        SHOWN.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Clears the status line, if one is shown, so what's printed next starts a line of its own.
+pub fn clear() {
+    if SHOWN.swap(false, Ordering::Relaxed) {
+        eprint!("\r\x1b[2K");
     }
 }
 
