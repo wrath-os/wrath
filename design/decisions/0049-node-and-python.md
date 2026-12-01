@@ -97,3 +97,14 @@ and the style says what an entry means.
   such as a browser for a test runner.
 - Whether bun's own lock (`bun.lock`) gets a style, once something people want ships with only
   that.
+
+## Built so far
+
+- `node` 26, `pnpm` 12 and `bun` (2026-12-01). node 22 and 24 wait for building from source:
+  patchelf breaks their large-page segment.
+- SHA-512 integrity in the fetcher: a source's `integrity` is checked on its first fetch, and
+  its lock pins SHA-256 as for any source.
+- Styles see the target (`recipe.arch`, `recipe.os`), for packages that only install on some.
+- The npm style for `package-lock.json` 2 and 3: each package unpacked at the path the lock
+  installs it at, `npm rebuild` offline, the scripts npm runs before publishing, then dev
+  packages removed. dockerfile-language-server builds with it and answers a client.
