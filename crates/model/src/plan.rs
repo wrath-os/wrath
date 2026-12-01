@@ -5,7 +5,7 @@ use std::fmt;
 
 use wrath_eval::{Template, Unit, UnitAction, Value, Wrapper, home_path};
 
-use crate::{File, Model, Secret, Source};
+use crate::{Cache, File, Model, Secret, Source};
 
 /// How much applying a change disrupts the running system, least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -463,6 +463,14 @@ pub fn plan(before: &Model, after: &Model) -> Plan {
                 name: format!("source {}", change.name),
                 ..change
             })
+            .chain(
+                diff(&before.caches, &after.caches, cache_change)
+                    .into_iter()
+                    .map(|change| Change {
+                        name: format!("cache {}", change.name),
+                        ..change
+                    }),
+            )
             .chain(builds(before, after))
             .chain(diff(&packages(before), &packages(after), |_, _| {
                 (Vec::new(), Some(Tier::Live))
@@ -728,6 +736,34 @@ fn source_change(before: Option<&Source>, after: Option<&Source>) -> (Vec<String
         (None, None) => String::new(),
     };
     (vec![detail], Some(Tier::Live))
+}
+
+/// A cache's change as a plan shows it: where it is, and each key it starts or stops trusting,
+/// since a key decides what the machine runs without building it.
+fn cache_change(before: Option<&Cache>, after: Option<&Cache>) -> (Vec<String>, Option<Tier>) {
+    let mut details = Vec::new();
+    match (before, after) {
+        (Some(old), Some(new)) if old.url != new.url => {
+            details.push(format!("{} -> {}", old.url, new.url));
+        }
+        (None, Some(cache)) | (Some(cache), None) => details.push(cache.url.clone()),
+        _ => {}
+    }
+    let was = before
+        .map(|cache| cache.keys.as_slice())
+        .unwrap_or_default();
+    let is = after.map(|cache| cache.keys.as_slice()).unwrap_or_default();
+    details.extend(
+        is.iter()
+            .filter(|key| !was.contains(key))
+            .map(|key| format!("trusts {key}")),
+    );
+    details.extend(
+        was.iter()
+            .filter(|key| !is.contains(key))
+            .map(|key| format!("no longer trusts {key}")),
+    );
+    (details, Some(Tier::Live))
 }
 
 /// The system's units, and each user's as `name (for user)`.

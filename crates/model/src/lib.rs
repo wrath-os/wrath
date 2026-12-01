@@ -40,6 +40,9 @@ pub struct Model {
     pub homes: BTreeMap<String, Home>,
     /// Where packages come from, by name. A source the lock doesn't pin has no hash.
     pub sources: BTreeMap<String, Source>,
+    /// The binary caches builds are fetched from, by name, with the keys trusted to sign what
+    /// each holds. Which caches and keys a machine trusts is part of what it runs.
+    pub caches: BTreeMap<String, Cache>,
     /// Files with secrets in them, by path, filled in on the machine.
     pub templates: BTreeMap<String, Template>,
     /// Files only read when a user logs in, by path as plans show them.
@@ -60,6 +63,15 @@ pub struct Model {
     pub builds: BTreeMap<String, Build>,
     /// The source of the platform the system builds on, or `None` for wrath's own modules.
     pub platform: Option<String>,
+}
+
+/// A binary cache a system fetches builds from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cache {
+    /// A directory, or an `http(s)://` URL.
+    pub url: String,
+    /// The keys trusted to sign what it holds, as `name:hex`.
+    pub keys: Vec<String>,
 }
 
 /// A package built with other options or patches than its source's.
@@ -157,6 +169,17 @@ impl Model {
                 .declared_sources()
                 .iter()
                 .map(|(name, source)| (name.clone(), Source::follow(&source.url)))
+                .collect(),
+            caches: evaluation
+                .declared_caches()
+                .iter()
+                .map(|(name, cache)| {
+                    let cache = Cache {
+                        url: cache.url.clone(),
+                        keys: cache.keys.clone(),
+                    };
+                    (name.clone(), cache)
+                })
                 .collect(),
             platform: match evaluation.platform() {
                 wrath_eval::Platform::Grapes => None,
@@ -419,13 +442,26 @@ impl Model {
                 Value::List(self.machine.iter().cloned().map(Value::Str).collect()),
             ),
         ]);
-        // Settings, and a platform other than wrath's, are only written when there are any, so
-        // models built before them keep their hash.
+        // Settings, caches, and a platform other than wrath's, are only written when there are
+        // any, so models built before them keep their hash.
         if !self.setting_files.is_empty()
             && let Value::Table(fields) = &mut model
         {
             let settings = self.setting_files.iter().cloned().map(Value::Str).collect();
             fields.insert("setting_files".to_owned(), Value::List(settings));
+        }
+        if !self.caches.is_empty()
+            && let Value::Table(fields) = &mut model
+        {
+            let caches = self.caches.iter().map(|(name, cache)| {
+                let keys = cache.keys.iter().cloned().map(Value::Str).collect();
+                let entry = table([
+                    ("url", Value::Str(cache.url.clone())),
+                    ("keys", Value::List(keys)),
+                ]);
+                (name.clone(), entry)
+            });
+            fields.insert("caches".to_owned(), Value::Table(caches.collect()));
         }
         if let (Value::Table(fields), Some(platform)) = (&mut model, &self.platform) {
             fields.insert("platform".to_owned(), Value::Str(platform.clone()));

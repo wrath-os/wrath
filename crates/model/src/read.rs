@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wrath_eval::{RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
 
-use crate::{Build, File, Home, Model, Secret, Source, VERSION};
+use crate::{Build, Cache, File, Home, Model, Secret, Source, VERSION};
 
 impl Model {
     /// The model in `json`, written by [`Model::canonical`] by this version of the format.
@@ -53,6 +53,10 @@ impl Model {
             enabled_user: read_enabled(field("enabled_user")?)?,
             wrappers: read_wrappers(field("wrappers")?)?,
             builds: read_builds(field("builds")?)?,
+            caches: match fields.get("caches") {
+                None => BTreeMap::new(),
+                Some(value) => read_caches(value)?,
+            },
             platform: match fields.get("platform") {
                 None => None,
                 Some(Value::Str(name)) => Some(name.clone()),
@@ -307,6 +311,15 @@ fn read_sources(value: &Value) -> Result<BTreeMap<String, Source>, String> {
             rev: optional_string(fields, "rev", name)?,
             hash: string_at(fields, "hash", name)?,
             date: optional_string(fields, "date", name)?,
+        })
+    })
+}
+
+fn read_caches(value: &Value) -> Result<BTreeMap<String, Cache>, String> {
+    read_tables(value, "caches", |fields, name| {
+        Ok(Cache {
+            url: string_at(fields, "url", name)?,
+            keys: strings(get(fields, "keys", name)?)?,
         })
     })
 }

@@ -43,15 +43,44 @@ pub fn builds(model: &Model) -> bool {
     )
 }
 
-/// Why this automatic upgrade waited instead of building, which [`finish`] keeps.
-static WAITED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Why this automatic upgrade waited or was held, which [`finish`] keeps.
+static WAITED: std::sync::OnceLock<(Kind, String)> = std::sync::OnceLock::new();
 
 /// Leaves this automatic upgrade for a later run, as it would build `builds`, such as
 /// `build 2 (jq; 1 built with it)`, and building is left to a cache.
 pub fn wait(builds: &str) -> ExitCode {
     let why = format!("it would {builds}, and `updates.build` is off, so it waits for a cache");
     println!("not upgrading yet: {why}");
-    let _ = WAITED.set(why);
+    let _ = WAITED.set((Kind::Waiting, why));
+    ExitCode::SUCCESS
+}
+
+/// What `model` trusts that `running` doesn't: each cache that's new or moved, and each key it
+/// starts trusting, as `cache wrath (https://...)` and `key wrath-1:... for wrath`. A key
+/// decides what the machine runs without building it, so a new one waits for a person.
+pub fn new_trust(running: &Model, model: &Model) -> Vec<String> {
+    let mut trusts = Vec::new();
+    for (name, cache) in &model.caches {
+        let before = running.caches.get(name);
+        if before.is_none_or(|before| before.url != cache.url) {
+            trusts.push(format!("cache {name} ({})", cache.url));
+        }
+        let known = |key: &String| before.is_some_and(|before| before.keys.contains(key));
+        let keys = cache.keys.iter().filter(|key| !known(key));
+        trusts.extend(keys.map(|key| format!("key {key} for {name}")));
+    }
+    trusts
+}
+
+/// Holds this automatic upgrade until someone applies it, as it would trust `trusts`, which
+/// [`new_trust`] gives; logins show why.
+pub fn hold(trusts: &[String]) -> ExitCode {
+    let why = format!(
+        "it would trust {}; `wrath apply` by hand shows the plan and asks",
+        trusts.join(", ")
+    );
+    println!("not upgrading: {why}");
+    let _ = WAITED.set((Kind::Held, why));
     ExitCode::SUCCESS
 }
 
@@ -79,6 +108,8 @@ pub enum Kind {
     Done,
     /// Not upgraded yet: it would build, which `updates.build = false` leaves to a cache.
     Waiting,
+    /// Not upgraded: it would trust a cache or key, which someone applies by hand.
+    Held,
     Failed,
 }
 
@@ -87,12 +118,13 @@ impl Kind {
         match self {
             Self::Done => "done",
             Self::Waiting => "waiting",
+            Self::Held => "held",
             Self::Failed => "failed",
         }
     }
 
     fn from_name(name: &str) -> Option<Self> {
-        [Self::Done, Self::Waiting, Self::Failed]
+        [Self::Done, Self::Waiting, Self::Held, Self::Failed]
             .into_iter()
             .find(|kind| kind.name() == name)
     }
@@ -115,6 +147,11 @@ impl std::fmt::Display for Outcome {
             Kind::Waiting => write!(
                 f,
                 "the last automatic upgrade waited, {}: {}",
+                self.at, self.message
+            ),
+            Kind::Held => write!(
+                f,
+                "the last automatic upgrade is held, {}: {}",
                 self.at, self.message
             ),
             Kind::Failed => write!(
@@ -155,8 +192,12 @@ pub fn applied_by_hand(
 }
 
 fn write_notice(root: &Path, outcome: Option<&Outcome>) -> Result<(), String> {
-    let failed = outcome.filter(|outcome| outcome.kind == Kind::Failed);
-    crate::notice::set(root, NOTICE, failed.map(Outcome::to_string).as_deref())
+    let needs_someone = outcome.filter(|outcome| matches!(outcome.kind, Kind::Failed | Kind::Held));
+    crate::notice::set(
+        root,
+        NOTICE,
+        needs_someone.map(Outcome::to_string).as_deref(),
+    )
 }
 
 /// How the last automatic upgrade on the machine at `root` went, when one ran.
@@ -181,7 +222,7 @@ pub fn finish(
             Kind::Failed,
             "it stopped with errors; `journalctl -u wrath-upgrade` has them".to_owned(),
         ),
-        Ok(_) if let Some(why) = WAITED.get() => (Kind::Waiting, why.clone()),
+        Ok(_) if let Some((kind, why)) = WAITED.get() => (*kind, why.clone()),
         Ok(_) => (
             Kind::Done,
             match crate::config_from::get() {
@@ -261,6 +302,48 @@ mod tests {
             last.to_string()
                 .starts_with("the last automatic upgrade waited, ")
         );
+    }
+
+    #[test]
+    fn a_new_cache_or_key_holds_an_upgrade_and_logins_say_so() {
+        let cache = |url: &str, keys: &[&str]| wrath_model::Cache {
+            url: url.to_owned(),
+            keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+        };
+        let with = |caches: &[(&str, wrath_model::Cache)]| Model {
+            caches: caches
+                .iter()
+                .map(|(name, cache)| ((*name).to_owned(), cache.clone()))
+                .collect(),
+            ..Model::default()
+        };
+        let one = with(&[("wrath", cache("https://c", &["wrath-1:aa"]))]);
+        assert_eq!(
+            new_trust(&Model::default(), &one),
+            ["cache wrath (https://c)", "key wrath-1:aa for wrath"]
+        );
+        assert!(new_trust(&one, &one).is_empty());
+        // Trusting less is no reason to wait.
+        assert!(new_trust(&one, &with(&[("wrath", cache("https://c", &[]))])).is_empty());
+        let rekeyed = with(&[("wrath", cache("https://c", &["wrath-1:aa", "wrath-2:bb"]))]);
+        assert_eq!(new_trust(&one, &rekeyed), ["key wrath-2:bb for wrath"]);
+        let moved = with(&[("wrath", cache("https://d", &["wrath-1:aa"]))]);
+        assert_eq!(new_trust(&one, &moved), ["cache wrath (https://d)"]);
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("wrath/system")).unwrap();
+        keep(
+            root.path(),
+            Kind::Held,
+            "it would trust key wrath-2:bb for wrath",
+        )
+        .unwrap();
+        let notice = crate::notice::get(root.path(), NOTICE).unwrap();
+        assert!(
+            notice.contains("the last automatic upgrade is held, "),
+            "{notice}"
+        );
+        assert_eq!(last(root.path()).unwrap().kind, Kind::Held);
     }
 
     #[test]

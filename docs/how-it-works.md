@@ -156,7 +156,8 @@ wrath cache push /srv/wrath-cache --key ~/.config/wrath/cache-key
 ```
 
 `push` sends every build the machine still keeps, older versions included. A builder that fills
-a shared cache adds `--current`, which pushes only what grapes builds today and its seed.
+a shared cache adds `--current`, which pushes only what grapes builds today and its seed, and
+with `-C` what that configuration builds too, such as wrath at its pin.
 Running `cache key` again on the same file prints the table again.
 
 `cache key` prints the table a machine trusts the key with. Paste it into the machine's
@@ -200,6 +201,11 @@ fetch from where or what it builds with that no cache has, and which caches were
 
 On a machine wrath installed, fetched paths go straight into `/wrath/store`, beside the system
 that runs them, and the builder keeps its records in `/wrath/work`.
+
+A key decides what a machine runs without building it, so the caches and keys a system trusts
+are part of it: a plan shows each cache added or moved and each key it starts or stops trusting,
+and `apply` asks before switching, as for any change. An automatic upgrade that would trust a new
+cache or key is held instead, and logins say so until someone runs `wrath apply`.
 
 Only a system's configuration trusts keys. A project can list a cache by its `url`, and what it
 holds is fetched when a key the command trusts signed it. For one command, `--cache URL` and

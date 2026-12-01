@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use wrath_eval::{RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
 
-use crate::{Change, ChangeKind, File, Lock, Model, Plan, Secret, Source, WRATH_SOURCE, plan};
+use crate::{
+    Cache, Change, ChangeKind, File, Lock, Model, Plan, Secret, Source, WRATH_SOURCE, plan,
+};
 
 fn model(port: i64) -> Model {
     let mut model = Model::default();
@@ -1262,4 +1264,39 @@ fn a_system_from_nothing_counts_its_options_and_no_plan_shows_a_password_hash() 
     assert!(changed.contains("initial_hashed_password"), "{changed}");
     assert!(changed.contains("a password hash"), "{changed}");
     assert!(!changed.contains(hash), "{changed}");
+}
+
+#[test]
+fn a_cache_and_each_key_it_trusts_are_planned_and_a_system_without_caches_keeps_its_hash() {
+    let none = Model::default();
+    let cache = |url: &str, keys: &[&str]| Cache {
+        url: url.to_owned(),
+        keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+    };
+    let one = Model {
+        caches: BTreeMap::from([("wrath".to_owned(), cache("https://c", &["wrath-1:aa"]))]),
+        ..Model::default()
+    };
+    let rekeyed = Model {
+        caches: BTreeMap::from([("wrath".to_owned(), cache("https://d", &["wrath-2:bb"]))]),
+        ..Model::default()
+    };
+    assert!(!none.canonical().contains("caches"));
+    assert_eq!(Model::from_json(&one.canonical()).unwrap(), one);
+    insta::assert_snapshot!(plan(&none, &one).to_string(), @"
+    packages
+      + cache wrath (tier: live)
+          https://c
+          trusts wrath-1:aa
+    1 change, tier: live
+    ");
+    insta::assert_snapshot!(plan(&one, &rekeyed).to_string(), @"
+    packages
+      ~ cache wrath (tier: live)
+          https://c -> https://d
+          trusts wrath-2:bb
+          no longer trusts wrath-1:aa
+    1 change, tier: live
+    ");
+    assert!(plan(&one, &one).is_empty());
 }

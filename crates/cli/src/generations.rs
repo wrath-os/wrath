@@ -482,6 +482,13 @@ pub fn apply(
         println!("nothing changed");
         return Ok(ExitCode::SUCCESS);
     };
+    if how == Switch::Automatic {
+        let running = here::switching_from_model().and_then(|path| crate::read_model(&path).ok());
+        let trusts = crate::upgrade::new_trust(&running.unwrap_or_default(), &model);
+        if !trusts.is_empty() {
+            return Ok(crate::upgrade::hold(&trusts));
+        }
+    }
     if how == Switch::Automatic
         && !crate::upgrade::builds(&model)
         && let Some(builds) = builds(&system_takes(&model)?)
