@@ -1,0 +1,160 @@
+# What modules and styles can call in this version of wrath's host API. A test holds the code to it:
+# when the code changes it, raise HOST_API, and grapes' `api` with it.
+api = 2
+ctx.base(key: str, value: typing.Any) -> None
+ctx.build(name: str, *, package = None: None | str, options = ...: typing.Any, patches = ...: typing.Any) -> None
+ctx.default(path: str, value: typing.Any) -> None
+ctx.enable(unit: str, *, user = False: bool, wanted_by = ...: typing.Any) -> None
+ctx.error(path: typing.Any, message: str) -> None
+ctx.file(path: str, text: typing.Any, mode = None: None | int, *, user = ...: str, owner = None: None | str, group = None: None | str, next_login = False: bool, setting = False: bool) -> None
+ctx.locked_ids() -> typing.Any
+ctx.package(name: str, *, user = ...: str) -> None
+ctx.read(path: str) -> typing.Any
+ctx.reload(unit: str, *, on: typing.Any) -> None
+ctx.remove(path: str, items: typing.Any) -> None
+ctx.restart(unit: str, *, on: typing.Any) -> None
+ctx.secret(name: str, *, file: str, owner = "root": str, group = None: None | str, mode = ...: int, path = None: None | str) -> None
+ctx.service_package(name: str) -> None
+ctx.set(path: str, value: typing.Any) -> None
+ctx.unit(name: str, sections: typing.Any, *, restart_on = ...: typing.Any, user = ...: str) -> None
+ctx.wrapper(name: str, *, source: str, owner = ...: str, group = ...: str, mode = ...: int) -> None
+module: Context: type Context
+module: False: bool
+module: None: None
+module: Option: type option
+module: True: bool
+module: abs(x: float | int) -> float | int
+module: all(x: typing.Iterable) -> bool
+module: any(x: typing.Iterable) -> bool
+module: bool: type bool
+module: bytes: type bytes
+module: chr(i: int) -> str
+module: dict: type dict
+module: dir(x: typing.Any) -> list[str]
+module: enumerate(it: typing.Iterable, start = 0: int) -> list[(int, typing.Any)]
+module: eval_type(ty: type) -> type
+module: fail(*args: typing.Any) -> typing.Never
+module: float: type float
+module: formats.json(value: typing.Any) -> typing.Any
+module: formats.kdl(value: typing.Any) -> typing.Any
+module: formats.systemd(sections: typing.Any) -> typing.Any
+module: formats.toml(value: typing.Any) -> typing.Any
+module: getattr(a: typing.Any, attr: str, default = ...: typing.Any) -> typing.Any
+module: hasattr(a: typing.Any, attr: str) -> bool
+module: hash(a: str) -> int
+module: int: type int
+module: isinstance(value: typing.Any, ty: type) -> bool
+module: json.decode(x: str) -> typing.Any
+module: json.encode(x: typing.Any) -> str
+module: len(a: typing.Any) -> int
+module: lines(items: list[str]) -> str
+module: list: type list
+module: machine_value(name: str) -> typing.Any
+module: max(*args: typing.Any, key = ...: typing.Any) -> typing.Any
+module: min(*args: typing.Any, key = ...: typing.Any) -> typing.Any
+module: module(*, name: str, options: dict[str, typing.Any], user_options = ...: dict[str, typing.Any], render: typing.Any, configurations = ...: typing.Any, enable = ...: bool) -> None
+module: option(type: typing.Any, *, default = ...: typing.Any, optional = False: bool, required = False: bool, runtime = False: bool, account = False: bool, doc = "": str) -> option
+module: ord(a: typing.Any) -> int
+module: range: type range
+module: repr(a: typing.Any) -> str
+module: reversed(a: typing.Iterable) -> list
+module: sorted(x: typing.Iterable, *, key = ...: typing.Any, reverse = False: bool) -> list
+module: str: type str
+module: struct: type struct(..)
+module: tuple: type tuple
+module: type: type type
+module: types.bool: type
+module: types.file: type
+module: types.float: type
+module: types.freeform: type
+module: types.int: type
+module: types.list(item: typing.Any) -> type
+module: types.map(item: typing.Any) -> type
+module: types.one_of(choices: typing.Any) -> type
+module: types.ordered(item: typing.Any) -> type
+module: types.path: type
+module: types.port: type
+module: types.range(min: int, max: int) -> type
+module: types.record(**fields: typing.Any) -> type
+module: types.set(item: typing.Any) -> type
+module: types.str: type
+module: typing.Any: typing.Any
+module: typing.Callable: typing.Callable
+module: typing.Iterable: typing.Iterable
+module: typing.Never: typing.Never
+module: zip(*args: typing.Iterable) -> list
+recipe.arch: str
+recipe.id: str
+recipe.os: str
+recipe.read(path: str, *, default = ...: typing.Any) -> typing.Any
+recipe.version: str
+style: Context: type Context
+style: False: bool
+style: None: None
+style: Option: type option
+style: Recipe: type Recipe
+style: True: bool
+style: abs(x: float | int) -> float | int
+style: all(x: typing.Iterable) -> bool
+style: any(x: typing.Iterable) -> bool
+style: bool: type bool
+style: bytes: type bytes
+style: chr(i: int) -> str
+style: decode.json(text: str) -> typing.Any
+style: decode.toml(text: str) -> typing.Any
+style: decode.yaml(text: str) -> typing.Any
+style: dict: type dict
+style: dir(x: typing.Any) -> list[str]
+style: enumerate(it: typing.Iterable, start = 0: int) -> list[(int, typing.Any)]
+style: eval_type(ty: type) -> type
+style: fail(*args: typing.Any) -> typing.Never
+style: float: type float
+style: formats.json(value: typing.Any) -> typing.Any
+style: formats.kdl(value: typing.Any) -> typing.Any
+style: formats.systemd(sections: typing.Any) -> typing.Any
+style: formats.toml(value: typing.Any) -> typing.Any
+style: getattr(a: typing.Any, attr: str, default = ...: typing.Any) -> typing.Any
+style: hasattr(a: typing.Any, attr: str) -> bool
+style: hash(a: str) -> int
+style: int: type int
+style: isinstance(value: typing.Any, ty: type) -> bool
+style: json.decode(x: str) -> typing.Any
+style: json.encode(x: typing.Any) -> str
+style: len(a: typing.Any) -> int
+style: lines(items: list[str]) -> str
+style: list: type list
+style: machine_value(name: str) -> typing.Any
+style: max(*args: typing.Any, key = ...: typing.Any) -> typing.Any
+style: min(*args: typing.Any, key = ...: typing.Any) -> typing.Any
+style: module(*, name: str, options: dict[str, typing.Any], user_options = ...: dict[str, typing.Any], render: typing.Any, configurations = ...: typing.Any, enable = ...: bool) -> None
+style: option(type: typing.Any, *, default = ...: typing.Any, optional = False: bool, required = False: bool, runtime = False: bool, account = False: bool, doc = "": str) -> option
+style: ord(a: typing.Any) -> int
+style: range: type range
+style: repr(a: typing.Any) -> str
+style: reversed(a: typing.Iterable) -> list
+style: sorted(x: typing.Iterable, *, key = ...: typing.Any, reverse = False: bool) -> list
+style: str: type str
+style: struct: type struct(..)
+style: style(*, name: str, locks = ...: typing.Any, files = ...: typing.Any, options = ...: dict[str, typing.Any], build: typing.Any) -> None
+style: tuple: type tuple
+style: type: type type
+style: types.bool: type
+style: types.file: type
+style: types.float: type
+style: types.freeform: type
+style: types.int: type
+style: types.list(item: typing.Any) -> type
+style: types.map(item: typing.Any) -> type
+style: types.one_of(choices: typing.Any) -> type
+style: types.ordered(item: typing.Any) -> type
+style: types.path: type
+style: types.port: type
+style: types.range(min: int, max: int) -> type
+style: types.record(**fields: typing.Any) -> type
+style: types.set(item: typing.Any) -> type
+style: types.str: type
+style: typing.Any: typing.Any
+style: typing.Callable: typing.Callable
+style: typing.Iterable: typing.Iterable
+style: typing.Never: typing.Never
+style: zip(*args: typing.Iterable) -> list

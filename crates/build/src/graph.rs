@@ -3040,6 +3040,30 @@ pub fn package_check(
     Ok((key, found))
 }
 
+/// The key and fix-up rules `id` was built or fetched under here, as a cache files its trace;
+/// `None` when it's neither.
+pub fn traced_as(
+    repository: &Path,
+    work: &Path,
+    id: &str,
+) -> Result<Option<(String, String)>, String> {
+    let lab = Lab::new(work);
+    let dry = building::Dry::of(&lab, repository, &[id])?;
+    let Some(key) = dry.built.temporary.get(id) else {
+        return Ok(None);
+    };
+    let moved = &crate::fixup::rules()[..16];
+    Ok([moved, "built"].into_iter().find_map(|rules| {
+        let record = lab
+            .work
+            .join("fixed")
+            .join(format!("{}-{rules}", key.hash()));
+        record
+            .exists()
+            .then(|| (key.hash().to_owned(), rules.to_owned()))
+    }))
+}
+
 /// The key every recipe in `repository` has before anything is built, by id.
 pub fn all_keys(repository: &Path, work: &Path) -> Result<BTreeMap<String, String>, String> {
     let lab = Lab::new(work);

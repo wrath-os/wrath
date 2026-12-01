@@ -8,9 +8,7 @@ use std::sync::OnceLock;
 
 use wrath_model::{Lock, Source};
 
-/// The version of the host API, what modules and styles call, that this wrath provides. A set
-/// says the one it needs in its `set.toml`.
-pub const HOST_API: u32 = 1;
+pub use wrath_starlark::HOST_API;
 
 /// The file a set says what it is in.
 const SET_FILE: &str = "set.toml";
@@ -441,7 +439,7 @@ mod tests {
     fn without_a_configuration_grapes_is_the_checkout_the_command_runs_in() {
         assert_eq!(origin(None, None), Origin::Here);
         let dir = tempfile::tempdir().unwrap();
-        set(dir.path(), "api = 1\n");
+        set(dir.path(), &format!("api = {HOST_API}\n"));
         assert_eq!(here(dir.path()).unwrap(), dir.path());
         let elsewhere = tempfile::tempdir().unwrap();
         let error = here(elsewhere.path()).unwrap_err();
@@ -525,7 +523,7 @@ mod tests {
     #[test]
     fn a_grapes_checkout_the_command_runs_in_wins_unless_a_configuration_is_named() {
         let checkout = tempfile::tempdir().unwrap();
-        set(checkout.path(), "api = 1\n");
+        set(checkout.path(), &format!("api = {HOST_API}\n"));
         let elsewhere = tempfile::tempdir().unwrap();
         let config = Path::new("/etc/wrath");
         assert_eq!(building_for(Some(config), false, checkout.path()), None);
@@ -554,7 +552,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, model.canonical()).unwrap();
         let copy = running.path().join(GRAPES_LINK);
-        set(&copy, "api = 1\n");
+        set(&copy, &format!("api = {HOST_API}\n"));
         for sub in ["styles", "modules"] {
             std::fs::create_dir_all(copy.join(sub)).unwrap();
         }

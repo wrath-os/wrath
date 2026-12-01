@@ -5,6 +5,9 @@
 //! path once, as `paths/<path>.tar.zst`. A trace says what the build's fix-up record is and, for
 //! each path it made, the digest of its archive and the paths it refers to. A fetched archive
 //! must match the digest a trusted signer gave, so the cache itself needs no trust.
+//!
+//! Under `wraths/<source>/<signer>`, a signer says which build is wrath from a source, so a
+//! machine on an older wrath can fetch the one its lock pins without reading recipes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -59,14 +62,61 @@ const SIGNED_AS: &[u8] = b"wrath-trace-v1\0";
 /// The most a trace may be, in bytes.
 const TRACE_LIMIT: u64 = 16_000_000;
 
-impl Signed {
+/// What a key signs and a trusted key verifies: the bytes the signature covers, and it in hex.
+trait SignedRecord {
+    fn bytes(&self) -> Vec<u8>;
+    fn signature(&self) -> &str;
+}
+
+impl SignedRecord for Signed {
     fn bytes(&self) -> Vec<u8> {
         [SIGNED_AS, self.trace.as_bytes()].concat()
     }
 
+    fn signature(&self) -> &str {
+        &self.signature
+    }
+}
+
+impl Signed {
     fn trace(&self) -> Result<Trace, String> {
         serde_json::from_str(&self.trace).map_err(|e| format!("a trace wrath can't read: {e}"))
     }
+}
+
+/// Which build of wrath, by its trace's key and rules, a cache's builder made from wrath's source
+/// with the hash `source`. A machine on an older wrath fetches it to run the wrath its lock pins
+/// without reading recipes, which may call what only that newer wrath has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WrathBuild {
+    source: String,
+    key: String,
+    rules: String,
+}
+
+/// A [`WrathBuild`] as a cache holds it under `wraths/<source>/<signer>`: its JSON as signed, and
+/// the signature.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SignedWrath {
+    build: String,
+    signature: String,
+}
+
+/// What a signature covers before a [`WrathBuild`], so it can't pass for a trace or the reverse.
+const WRATH_SIGNED_AS: &[u8] = b"wrath-build-v1\0";
+
+impl SignedRecord for SignedWrath {
+    fn bytes(&self) -> Vec<u8> {
+        [WRATH_SIGNED_AS, self.build.as_bytes()].concat()
+    }
+
+    fn signature(&self) -> &str {
+        &self.signature
+    }
+}
+
+fn wrath_name(source: &str, signer: &str) -> String {
+    format!("wraths/{source}/{signer}")
 }
 
 /// A key that signs traces, as `name:hex` of its secret.
@@ -157,6 +207,15 @@ impl SigningKeyFile {
         signed.signature = hex(&self.key.sign(&signed.bytes()).to_bytes());
         signed
     }
+
+    fn sign_wrath(&self, build: &WrathBuild) -> SignedWrath {
+        let mut signed = SignedWrath {
+            build: serde_json::to_string(build).expect("a wrath build serializes"),
+            signature: String::new(),
+        };
+        signed.signature = hex(&self.key.sign(&signed.bytes()).to_bytes());
+        signed
+    }
 }
 
 impl TrustedKey {
@@ -167,8 +226,8 @@ impl TrustedKey {
         Ok(Self { name, key })
     }
 
-    fn verifies(&self, signed: &Signed) -> bool {
-        from_hex::<64>(&signed.signature)
+    fn verifies(&self, signed: &impl SignedRecord) -> bool {
+        from_hex::<64>(signed.signature())
             .map(|bytes| Signature::from_bytes(&bytes))
             .is_some_and(|signature| self.key.verify_strict(&signed.bytes(), &signature).is_ok())
     }
@@ -389,6 +448,78 @@ fn fetch_from(
     Ok(false)
 }
 
+/// Puts into the store the build of wrath from the source whose hash is `source` that a trusted
+/// key says a cache in use holds, with everything it runs with, and returns where it is; `None`
+/// when no cache says so. Nothing is evaluated, so a wrath older than the one fetched can run it.
+pub fn fetch_wrath(lab: &Lab, source: &str) -> Result<Option<StorePath>, String> {
+    let (caches, trusted) = CACHES
+        .lock()
+        .expect("the caches in use are readable")
+        .clone();
+    fetch_wrath_from(lab, &caches, &trusted, source)
+}
+
+fn fetch_wrath_from(
+    lab: &Lab,
+    caches: &[Location],
+    trusted: &[TrustedKey],
+    source: &str,
+) -> Result<Option<StorePath>, String> {
+    if source.is_empty() || source.contains('/') {
+        return Ok(None);
+    }
+    let scratch = lab.work.join("fetching");
+    fs::create_dir_all(&scratch).map_err(with_path(&scratch))?;
+    let partial = scratch.join(format!("wrath.{}", std::process::id()));
+    let names: BTreeSet<&str> = trusted.iter().map(|key| key.name.as_str()).collect();
+    for cache in caches.iter().filter(|cache| !is_down(cache)) {
+        for name in &names {
+            let bytes = match cache.read(&wrath_name(source, name), &partial) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(e) => {
+                    mark_down(cache, &e);
+                    break;
+                }
+            };
+            let build = serde_json::from_slice::<SignedWrath>(&bytes)
+                .ok()
+                .filter(|signed| signed_by(trusted, name, signed))
+                .and_then(|signed| serde_json::from_str::<WrathBuild>(&signed.build).ok())
+                .filter(|build| build.source == source);
+            let Some(build) = build else {
+                warn_once(
+                    cache,
+                    &format!("it says which build is wrath {source} without a trusted signature"),
+                );
+                continue;
+            };
+            let fixed = lab
+                .work
+                .join("fixed")
+                .join(format!("{}-{}", build.key, build.rules));
+            let traced = fixed.exists()
+                || fetch_from(lab, cache, trusted, &build.key, &build.rules, &fixed)?;
+            if !traced {
+                continue;
+            }
+            let record = fs::read_to_string(&fixed).map_err(with_path(&fixed))?;
+            let out = record
+                .split(' ')
+                .find_map(|part| part.strip_prefix("out="))
+                .unwrap_or(&build.key);
+            let out = StorePath::from_hash(out);
+            crate::chain::closure_with(lab, &out, |path| {
+                materialize_from(lab, path, caches, trusted)
+            })?;
+            if lab.on_host(&out).is_dir() {
+                return Ok(Some(out));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A trace a trusted key signed, kept in the work directory while what it names isn't all in the
 /// store: where it came from, who signed it, the trace as it came, and the fix-up record it led to.
 #[derive(Serialize, Deserialize)]
@@ -494,7 +625,7 @@ fn names_store_paths(trace: &Trace) -> bool {
         .all(|(path, archived)| shaped(path) && archived.refs.iter().all(|r| shaped(r)))
 }
 
-fn signed_by(trusted: &[TrustedKey], name: &str, signed: &Signed) -> bool {
+fn signed_by(trusted: &[TrustedKey], name: &str, signed: &impl SignedRecord) -> bool {
     trusted
         .iter()
         .filter(|key| key.name == name)
@@ -996,6 +1127,34 @@ pub fn push(
     Ok(pushed)
 }
 
+/// Says in the directory `cache`, signed by `signer`, that the build under `key` and `rules` is
+/// wrath from the source whose hash is `source`, once the cache has that build's trace from
+/// `signer`. Whether it said so now.
+pub fn push_wrath(
+    cache: &Location,
+    signer: &SigningKeyFile,
+    source: &str,
+    key: &str,
+    rules: &str,
+) -> Result<bool, String> {
+    let dir = cache.dir()?;
+    if !dir.join(trace_name(key, rules, &signer.name)).is_file() {
+        return Ok(false);
+    }
+    let build = WrathBuild {
+        source: source.to_owned(),
+        key: key.to_owned(),
+        rules: rules.to_owned(),
+    };
+    let signed = serde_json::to_vec(&signer.sign_wrath(&build)).expect("a wrath build serializes");
+    let file = dir.join(wrath_name(source, &signer.name));
+    if fs::read(&file).is_ok_and(|there| there == signed) {
+        return Ok(false);
+    }
+    write_whole(&file, &signed)?;
+    Ok(true)
+}
+
 /// Where a cache keeps the seed tarball whose SHA-256 is `sha256`. The name is the hash, so what's
 /// fetched is checked against it and the cache needs no trust.
 fn seed_name(sha256: &str) -> String {
@@ -1269,6 +1428,50 @@ mod tests {
         assert_eq!(fs::read_to_string(file).unwrap(), "#!/bin/sh\necho hello\n");
         assert!(!fetchable_record(&fresh, PATH).exists());
         assert_eq!(traced(&fresh, &path), None);
+    }
+
+    #[test]
+    fn a_wrath_named_by_its_source_is_fetched_without_recipes_when_a_trusted_key_says_so() {
+        const SOURCE: &str = "sha256-0123";
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        let rules = &crate::fixup::rules()[..16];
+        // Not before the cache has the build's trace.
+        assert!(!push_wrath(&cache, &key, SOURCE, KEY, rules).unwrap());
+        push(&built, &cache, &key, None).unwrap();
+        assert!(push_wrath(&cache, &key, SOURCE, KEY, rules).unwrap());
+        assert!(!push_wrath(&cache, &key, SOURCE, KEY, rules).unwrap());
+
+        let caches = std::slice::from_ref(&cache);
+        let trust = |key: &SigningKeyFile| vec![TrustedKey::parse(&key.public()).unwrap()];
+        let fresh = Lab::new(dir.path().join("fresh"));
+        // Another key of the same name, another source, or none at all, gives nothing.
+        let impostor = SigningKeyFile::generate("home").unwrap();
+        assert_eq!(
+            fetch_wrath_from(&fresh, caches, &trust(&impostor), SOURCE).unwrap(),
+            None
+        );
+        assert_eq!(
+            fetch_wrath_from(&fresh, caches, &trust(&key), "sha256-4567").unwrap(),
+            None
+        );
+        let moved = dir.path().join("cache/wraths/sha256-4567/home");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::copy(dir.path().join("cache/wraths/sha256-0123/home"), &moved).unwrap();
+        assert_eq!(
+            fetch_wrath_from(&fresh, caches, &trust(&key), "sha256-4567").unwrap(),
+            None
+        );
+
+        let found = fetch_wrath_from(&fresh, caches, &trust(&key), SOURCE).unwrap();
+        assert_eq!(found, Some(StorePath::from_hash(PATH)));
+        let program = fresh.work.join("store").join(PATH).join("bin/hello");
+        assert_eq!(
+            fs::read_to_string(program).unwrap(),
+            "#!/bin/sh\necho hello\n"
+        );
     }
 
     #[test]

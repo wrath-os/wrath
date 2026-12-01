@@ -294,7 +294,13 @@ pub fn from_json(value: serde_json::Value) -> anyhow::Result<Value> {
     })
 }
 
-fn globals() -> Globals {
+#[cfg(test)]
+/// The recipe a style's `build` is given, as the host API lists it.
+pub(crate) fn recipe_type() -> starlark::docs::DocType {
+    starlark::docs::DocType::from_starlark_value::<Recipe>()
+}
+
+pub(crate) fn globals() -> Globals {
     base_globals()
         .with(style_globals)
         .with_namespace("decode", decode_functions)

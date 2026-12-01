@@ -157,7 +157,9 @@ wrath cache push /srv/wrath-cache --key ~/.config/wrath/cache-key
 
 `push` sends every build the machine still keeps, older versions included. A builder that fills
 a shared cache adds `--current`, which pushes only what grapes builds today and its seed, and
-with `-C` what that configuration builds too, such as wrath at its pin.
+with `-C` what that configuration builds too, such as wrath at its pin. The cache then also says,
+signed, which build is that wrath, so a machine running an older wrath fetches the pinned one and
+hands over to it without reading recipes it may not understand.
 Running `cache key` again on the same file prints the table again.
 
 `cache key` prints the table a machine trusts the key with. Paste it into the machine's

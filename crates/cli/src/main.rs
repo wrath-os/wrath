@@ -1457,13 +1457,27 @@ fn hand_over(config: &Path, pin: &Source) -> ExitCode {
     // ones it declares are read first: a machine that can't build gets that wrath from them.
     let declared = wrath_eval::declared_caches(&wrath_eval::DirFs::new(config), None);
     cache::use_configured(&declared, Some(config));
-    let program = places::grapes()
-        .and_then(|grapes| {
-            let work = places::work();
+    let work = places::work();
+    // A cache that says which build is that wrath gives it without reading recipes, which may
+    // call what only it has. Otherwise this wrath builds it from grapes, if it can read them.
+    let fetched = wrath_build::cache::fetch_wrath(&Lab::new(&work), &pin.hash)
+        .inspect_err(|e| style::warning(&format!("fetching the lock's wrath: {e}")))
+        .ok()
+        .flatten();
+    let wrath = match fetched {
+        Some(wrath) => Ok(wrath),
+        None => places::grapes().and_then(|grapes| {
             let built = wrath_build::graph::packages(&grapes, &work, &["wrath"])?;
+            built
+                .into_iter()
+                .next()
+                .ok_or_else(|| "building wrath made nothing".to_owned())
+        }),
+    };
+    let program = wrath
+        .map(|wrath| {
             cache::say_fetched();
-            let wrath = built.first().ok_or("building wrath made nothing")?;
-            Ok(work.join("store").join(wrath.hash()).join("bin/wrath"))
+            work.join("store").join(wrath.hash()).join("bin/wrath")
         })
         .map(|program| {
             let error = std::process::Command::new(&program)

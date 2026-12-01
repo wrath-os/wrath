@@ -3499,7 +3499,7 @@ pub(crate) fn fetch_closures<'a>(
     crate::cache::materialize_all(lab, &traced)
 }
 
-fn closure_with(
+pub(crate) fn closure_with(
     lab: &Lab,
     start: &StorePath,
     visit: impl Fn(&StorePath) -> Result<(), String>,

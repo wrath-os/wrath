@@ -87,6 +87,8 @@ pub fn run(
             current,
         } => {
             let key = SigningKeyFile::read(&key)?;
+            // The wrath the configuration pins, which machines on an older one fetch by its source.
+            let mut wrath = None;
             let only = if current {
                 let grapes = crate::places::grapes()?;
                 let mut keys = wrath_build::graph::every_key(&grapes, work)?;
@@ -94,6 +96,19 @@ pub fn run(
                     let value = serde_json::from_str(&model.canonical())
                         .map_err(|e| format!("the configuration's model: {e}"))?;
                     keys.extend(wrath_build::graph::configured_keys(&grapes, work, &value)?);
+                    let source = model.sources.get(wrath_model::WRATH_SOURCE);
+                    if let Some(source) = source.filter(|source| source.is_locked()) {
+                        wrath = wrath_build::graph::traced_as(&grapes, work, "wrath")?
+                            .map(|traced| (source.hash.clone(), traced));
+                    }
+                    if wrath.is_none() {
+                        crate::style::warning(
+                            "the wrath the lock pins isn't built here, so machines on an older \
+                             wrath can't fetch it without reading recipes; `wrath build wrath` \
+                             with this configuration builds it",
+                        );
+                    }
+                    keys.extend(wrath.iter().map(|(_, (key, _))| key.clone()));
                 }
                 Some(keys)
             } else {
@@ -101,6 +116,11 @@ pub fn run(
             };
             let cache = Location::parse(&cache);
             let pushed = wrath_build::cache::push(&Lab::new(work), &cache, &key, only.as_ref())?;
+            if let Some((source, (built, rules))) = &wrath
+                && wrath_build::cache::push_wrath(&cache, &key, source, built, rules)?
+            {
+                println!("the cache says which build is wrath {source}");
+            }
             let seeds = match pushed.seeds {
                 0 => String::new(),
                 n => format!(", and {}", crate::counted(n, "seed")),
