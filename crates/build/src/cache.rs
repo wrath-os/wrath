@@ -130,6 +130,11 @@ impl SigningKeyFile {
             .map_err(|e| format!("{}: {e}", file.display()))
     }
 
+    /// What the cache files what this key signs under, such as `home-1`.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// The key as its file holds it.
     pub fn secret(&self) -> String {
         format!("{}:{}\n", self.name, hex(&self.key.to_bytes()))

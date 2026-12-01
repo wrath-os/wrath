@@ -17,7 +17,8 @@ pub enum CacheCommand {
     Key {
         /// The key's name, which a cache files what it signs under, such as `home-1`
         name: String,
-        /// Where to keep the key, which only whoever pushes should be able to read
+        /// Where to keep the key, which only whoever pushes should be able to read; a key
+        /// already there is kept, and its table printed again
         file: PathBuf,
         /// Where machines will fetch from, for the configuration this prints
         #[arg(long)]
@@ -45,7 +46,21 @@ pub fn run(command: CacheCommand, work: &Path) -> Result<ExitCode, String> {
     match command {
         CacheCommand::Key { name, file, url } => {
             if file.exists() {
-                return Err(format!("{} is there already", file.display()));
+                // Asked again, for the table it printed then, which holds nothing secret.
+                let key = SigningKeyFile::read(&file)?;
+                if key.name() != name {
+                    return Err(format!(
+                        "{} holds the key {}, so it can't be {name}",
+                        file.display(),
+                        key.name()
+                    ));
+                }
+                eprintln!(
+                    "{} has this key already; machines trust it with:\n",
+                    file.display()
+                );
+                print!("{}", paste_ready(&name, url.as_deref(), &key.public()));
+                return Ok(ExitCode::SUCCESS);
             }
             let key = SigningKeyFile::generate(&name)?;
             write_private(&file, &key.secret())?;
