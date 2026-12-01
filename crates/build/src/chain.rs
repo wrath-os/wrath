@@ -299,6 +299,9 @@ pub(crate) struct Source {
     /// The hash the file must have, when the recipe knows it, such as a crate's from a
     /// `Cargo.lock`. Otherwise its recipe's lock pins it.
     sha256: Option<String>,
+    /// A hash in subresource integrity form, `sha512-<base64>`, as npm's locks give one. The
+    /// first fetch checks it, and the recipe's lock then pins the file's SHA-256.
+    integrity: Option<String>,
     /// Put the file in place at `into` as it is, instead of unpacking it.
     #[serde(default)]
     file: bool,
@@ -1317,7 +1320,7 @@ impl Sources {
         let (path, hash) = if source.url.starts_with("git+") {
             self.fetch_git(lab, &source.url)?
         } else {
-            self.fetch(lab, &source.url, source.sha256.as_deref())?
+            self.fetch(lab, source)?
         };
         if unpinned_here {
             self.pin(&source.url, &hash, lock)?;
@@ -1445,15 +1448,12 @@ impl Sources {
         Ok((path, hash))
     }
 
-    /// Where the source at `url` is on the host, with its hash. Downloads are kept by their hash,
-    /// so a source pinned in a lock or by `expected` that's kept already isn't fetched
-    /// again, and two URLs ending alike never share a file.
-    fn fetch(
-        &mut self,
-        lab: &Lab,
-        url: &str,
-        expected: Option<&str>,
-    ) -> Result<(PathBuf, String), String> {
+    /// Where `source` is on the host, with its hash. Downloads are kept by their hash, so a
+    /// source pinned in a lock or by its recipe that's kept already isn't fetched again, and two
+    /// URLs ending alike never share a file.
+    fn fetch(&mut self, lab: &Lab, source: &Source) -> Result<(PathBuf, String), String> {
+        let url = source.url.as_str();
+        let expected = source.sha256.as_deref();
         let dir = lab.work.join("sources");
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
         let known = expected.or_else(|| self.pins.get(url).map(String::as_str));
@@ -1477,6 +1477,13 @@ impl Sources {
             return Err(format!(
                 "{url} gave a web page, such as a sign-in or missing-release page"
             ));
+        }
+        if known.is_none()
+            && let Some(sri) = &source.integrity
+            && let Err(e) = crate::integrity::check(&partial, url, sri)
+        {
+            fs::remove_file(&partial).map_err(with_path(&partial))?;
+            return Err(e);
         }
         let hash = sha256_of(&partial)?;
         if let Some(known) = known
@@ -2005,6 +2012,7 @@ impl Package {
                 into: source.into,
                 include: Vec::new(),
                 sha256: source.sha256,
+                integrity: source.integrity,
                 file: source.file,
             }));
         self.style = Some(style.name().to_owned());
@@ -2562,6 +2570,7 @@ fn source_part(source: &Source) -> Vec<u8> {
         url: _,
         include: _,
         sha256: _,
+        integrity: _,
     } = source;
     format!("source {into:?} {file}").into_bytes()
 }
@@ -4148,6 +4157,7 @@ mod crate_tests {
             into: None,
             include: Vec::new(),
             sha256: Some("00".repeat(32)),
+            integrity: None,
             file: false,
         };
         let error = sources
@@ -4177,6 +4187,7 @@ mod crate_tests {
             into: None,
             include: Vec::new(),
             sha256: None,
+            integrity: None,
             file: false,
         };
         let carried = Source {
@@ -4312,6 +4323,7 @@ mod crate_tests {
             into: None,
             include: Vec::new(),
             sha256: None,
+            integrity: None,
             file: false,
         }
     }
@@ -5351,6 +5363,7 @@ mod layout_tests {
             into: None,
             include: Vec::new(),
             sha256: None,
+            integrity: None,
             file: false,
         }
     }

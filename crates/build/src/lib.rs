@@ -10,6 +10,7 @@ pub mod graph;
 pub mod http;
 pub mod image;
 pub mod initrd;
+pub(crate) mod integrity;
 pub mod progress;
 pub mod records;
 pub mod repro;

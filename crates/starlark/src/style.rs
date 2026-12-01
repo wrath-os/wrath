@@ -64,6 +64,8 @@ pub struct Source {
     pub url: String,
     pub into: Option<String>,
     pub sha256: Option<String>,
+    /// A hash in subresource integrity form, `sha512-<base64>`, as npm's locks give one.
+    pub integrity: Option<String>,
     pub file: bool,
 }
 
@@ -468,6 +470,7 @@ fn source(value: Value) -> Result<Source, String> {
     let url = text("url")?.ok_or("a source has a `url`")?;
     let into = text("into")?;
     let sha256 = text("sha256")?;
+    let integrity = text("integrity")?;
     let file = match fields.remove("file") {
         None => false,
         Some(Value::Bool(file)) => file,
@@ -475,13 +478,14 @@ fn source(value: Value) -> Result<Source, String> {
     };
     if let Some(unknown) = fields.keys().next() {
         return Err(format!(
-            "a source has `url`, `into`, `sha256` and `file`, not `{unknown}`"
+            "a source has `url`, `into`, `sha256`, `integrity` and `file`, not `{unknown}`"
         ));
     }
     Ok(Source {
         url,
         into,
         sha256,
+        integrity,
         file,
     })
 }
@@ -551,6 +555,7 @@ style(
                     url: "https://static.crates.io/crates/itoa/itoa-1.0.15.crate".to_owned(),
                     into: Some("vendor/itoa-1.0.15".to_owned()),
                     sha256: Some("abc".to_owned()),
+                    integrity: None,
                     file: false,
                 }],
                 reads: vec!["Cargo.lock".to_owned()],
