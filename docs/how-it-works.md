@@ -101,6 +101,11 @@ from exactly the dependencies the recipe lists. So a build can't quietly pick up
 happens to be installed, which is the most common way builds stop being reproducible. If a
 dependency is missing, the build fails and the hint says which recipe has it.
 
+Every build sees the same host name, user and environment, with `SOURCE_DATE_EPOCH` set, and
+every file in the store has the same time, so a package copied, cached or put in an image is the
+same bytes on any machine. `wrath dev repro` builds a package a second time as another user with
+fewer cores and the clock a year ahead, and lists the files that came out different.
+
 Builds start from a seed: a small, pinned set of prebuilt compilers. From there wrath builds its
 own gcc, glibc and binutils, and everything else builds with those. Rust and Go are still
 prebuilt for now, which I'd like to fix at some point.

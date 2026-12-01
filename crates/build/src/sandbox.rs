@@ -93,7 +93,13 @@ pub struct Identity {
     pub uid: u32,
     pub hostname: String,
     pub jobs: u32,
+    /// libfaketime, preloaded to run the build a year ahead, so one that writes the time in
+    /// doesn't reproduce.
+    pub clock: Option<StorePath>,
 }
+
+/// How far ahead a build's clock runs when shifted, in libfaketime's words.
+const SHIFTED_CLOCK: &str = "+365d";
 
 static IDENTITY: Mutex<Option<Identity>> = Mutex::new(None);
 
@@ -103,6 +109,7 @@ impl Identity {
             uid: 1000,
             hostname: "build".to_owned(),
             jobs: 32,
+            clock: None,
         }
     }
 
@@ -236,6 +243,16 @@ fn bwrap_args(lab: &Lab, step: &Step, etc: &Path) -> Vec<String> {
     }
     for (name, value) in &step.env {
         arg(&mut args, &["--setenv", name, value]);
+    }
+    if let Some(faketime) = &identity.clock {
+        let inside = faketime.inside();
+        let library = format!("{inside}/lib/faketime/libfaketime.so.1");
+        arg(
+            &mut args,
+            &["--ro-bind", &host(&lab.on_host(faketime)), &inside],
+        );
+        arg(&mut args, &["--setenv", "LD_PRELOAD", &library]);
+        arg(&mut args, &["--setenv", "FAKETIME", SHIFTED_CLOCK]);
     }
     args.push("--".to_owned());
     args.extend(step.argv.iter().cloned());

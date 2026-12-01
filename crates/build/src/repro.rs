@@ -98,16 +98,35 @@ impl Reproduction {
     }
 }
 
-/// Runs `build` with another uid, hostname and number of jobs.
-fn elsewhere<T>(build: impl FnOnce() -> T) -> T {
+/// The package whose library runs a build with its clock shifted.
+const FAKETIME: &str = "libfaketime";
+
+/// Runs `build` with another uid, hostname and number of jobs, and with `clock`, libfaketime,
+/// a year ahead.
+fn elsewhere<T>(clock: Option<StorePath>, build: impl FnOnce() -> T) -> T {
     Identity::set(Identity {
         uid: 1234,
         hostname: "elsewhere".to_owned(),
         jobs: 5,
+        clock,
     });
     let result = build();
     Identity::set(Identity::standard());
     result
+}
+
+/// Moves the item named `which` in `items`, an order where each comes after what it needs, to
+/// just after the last of `needs`, so it's ready before what comes later.
+fn soonest<T>(items: &mut Vec<T>, id: impl Fn(&T) -> &str, which: &str, needs: &BTreeSet<String>) {
+    let Some(at) = items.iter().position(|item| id(item) == which) else {
+        return;
+    };
+    let item = items.remove(at);
+    let after = items
+        .iter()
+        .rposition(|item| needs.contains(id(item)))
+        .map_or(0, |last| last + 1);
+    items.insert(after, item);
 }
 
 /// Rebuilds one package as someone else, on a different number of cores, and compares. It
@@ -121,7 +140,7 @@ fn compare_rebuild(
     sources: &mut Sources,
     built: &mut Built,
 ) -> Result<Reproduction, String> {
-    chain::build_one(lab, repository, package, seed, sources, built)
+    crate::building::build_and_finish(lab, repository, package, seed, sources, built)
         .map_err(|e| format!("{}: not built: {e}", package.id))?;
     let mut result = Reproduction::new(package);
     let path = built.paths[&package.id].clone();
@@ -140,7 +159,18 @@ fn compare_rebuild(
     if done.exists() {
         fs::remove_file(&done).map_err(with_path(&done))?;
     }
-    let rebuilt = elsewhere(|| chain::build_one(lab, repository, package, seed, sources, built));
+    // A build on the seed's C library can't load libfaketime, which is built on ours.
+    let clock = if package.fixed_up() && built.paths.contains_key(FAKETIME) {
+        built
+            .output_paths(FAKETIME)
+            .into_iter()
+            .find(|path| lab.on_host(path).join("lib/faketime").is_dir())
+    } else {
+        None
+    };
+    let rebuilt = elsewhere(clock, || {
+        chain::build_one(lab, repository, package, seed, sources, built)
+    });
     let outcome = match rebuilt {
         Ok(Some(prepared)) => fixup::fix(lab, package, &prepared, built, package.fixed_up())
             .and_then(|()| fixup::place_outputs(lab, package, &prepared.out))
@@ -224,7 +254,16 @@ pub fn reproduce(lab: &Lab, repository: &Path, only: &[&str]) -> Result<(), Stri
     let mut sources = Sources::load(repository)?;
     let mut built = chain::built_from_seed(&seed);
     let mut results = Vec::new();
-    for package in all_packages(lab, repository)? {
+    let mut packages = all_packages(lab, repository)?;
+    if let Some(faketime) = packages.iter().find(|package| package.id == FAKETIME) {
+        let needs: BTreeSet<String> = faketime
+            .dep_ids()?
+            .into_iter()
+            .chain(chain::seen_by_every_build().map(str::to_owned))
+            .collect();
+        soonest(&mut packages, |package| &package.id, FAKETIME, &needs);
+    }
+    for package in packages {
         if package.is_boot() || !(only.is_empty() || only.contains(&package.id.as_str())) {
             // As a build would, so what it depends on is where and how a build leaves it.
             crate::building::build_and_finish(
@@ -255,8 +294,8 @@ pub fn reproduce(lab: &Lab, repository: &Path, only: &[&str]) -> Result<(), Stri
     let same = results.iter().filter(|r| r.status == "reproduced").count();
     let mut text = format!(
         "# Reproduction\n\nBuilt a second time with another uid, hostname and 5 jobs \
-         instead of 32.\n{same} of {} reproduced bit for bit.\n\n| Package | Result | Files | \
-         Examples |\n|---|---|---|---|\n",
+         instead of 32, and the clock a year ahead.\n{same} of {} reproduced bit for bit.\n\n\
+         | Package | Result | Files | Examples |\n|---|---|---|---|\n",
         results.len()
     );
     for result in &results {
@@ -282,6 +321,26 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(name), text).unwrap();
         path
+    }
+
+    #[test]
+    fn a_package_moves_to_just_after_what_it_needs() {
+        let order = |items: &[&str], needs: &[&str]| {
+            let mut items: Vec<String> = items.iter().map(|item| item.to_string()).collect();
+            let needs = needs.iter().map(|need| need.to_string()).collect();
+            soonest(&mut items, |item| item, "faketime", &needs);
+            items
+        };
+        assert_eq!(
+            order(
+                &["glibc", "gcc", "jq", "zlib", "faketime"],
+                &["glibc", "gcc"]
+            ),
+            ["glibc", "gcc", "faketime", "jq", "zlib"]
+        );
+        // What needs nothing goes first; one that isn't there leaves the order as it was.
+        assert_eq!(order(&["jq", "faketime"], &[]), ["faketime", "jq"]);
+        assert_eq!(order(&["jq", "zlib"], &["jq"]), ["jq", "zlib"]);
     }
 
     fn reproduction() -> Reproduction {
