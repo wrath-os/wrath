@@ -7,6 +7,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+/// How long a server has to take a connection. One that's up answers in well under a second, even
+/// far away; one that's off or asleep never does, and every command would wait this long for it.
+const CONNECT_TIME: Duration = Duration::from_secs(5);
+
 /// One agent for the command, so requests to the same host reuse its connections. Each request
 /// gets a time limit of its own, as long as what it fetches needs.
 fn agent() -> &'static ureq::Agent {
@@ -14,7 +18,7 @@ fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_connect(Some(CONNECT_TIME))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .build()
             .into()
@@ -92,7 +96,8 @@ pub enum Object {
 
 /// Downloads `url` into `file`, at most `limit` bytes, as an object in a cache. Answers that may
 /// pass, a lost connection or a server's error, are tried again twice, a little later each time;
-/// what's still wrong after that is an error. The time it may take grows with `limit`.
+/// what's still wrong after that is an error, as is a server that can't be reached at all, at
+/// once. The time it may take grows with `limit`.
 pub fn object(url: &str, file: &Path, limit: u64) -> Result<Object, String> {
     let mut last = String::new();
     for attempt in 0..3u32 {
@@ -114,14 +119,39 @@ enum Failure {
     Final(String),
 }
 
+/// Whether `error` says the server couldn't be reached: no such host, nothing listening, no
+/// route, or no answer to the connection in time. Asking again soon gets the same answer.
+fn unreachable(error: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
+    match error {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Timeout(timeout) => {
+            matches!(timeout, ureq::Timeout::Connect | ureq::Timeout::Resolve)
+        }
+        ureq::Error::Io(e) => matches!(
+            e.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkUnreachable
+                | ErrorKind::AddrNotAvailable
+        ),
+        _ => false,
+    }
+}
+
 fn object_once(url: &str, file: &Path, limit: u64) -> Result<Object, Failure> {
     counted();
     // A minute, and as long again as `limit` takes at 100 KB/s.
     let time = Duration::from_secs(60 + limit / 100_000);
     let request = agent().get(url).config().timeout_global(Some(time)).build();
-    let mut response = request
-        .call()
-        .map_err(|e| Failure::Passing(format!("{url}: {e}")))?;
+    let mut response = request.call().map_err(|e| {
+        let message = format!("{url}: {e}");
+        if unreachable(&e) {
+            Failure::Final(message)
+        } else {
+            Failure::Passing(message)
+        }
+    })?;
     match response.status().as_u16() {
         200 => {}
         403 | 404 => return Ok(Object::Missing),
@@ -305,5 +335,46 @@ mod tests {
         assert!(error.contains("larger than the 11 bytes"), "{error}");
         let url = format!("http://127.0.0.1:{}/", serve(status(401)));
         assert!(object(&url, &file, 100).unwrap_err().ends_with(": 401"));
+    }
+
+    #[test]
+    fn a_cache_nothing_answers_at_is_given_up_on_at_once() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        assert!(
+            object(
+                &format!("http://127.0.0.1:{port}/"),
+                &dir.path().join("got"),
+                100
+            )
+            .is_err()
+        );
+        // Trying again would wait 1.5s in all before giving up.
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn only_a_server_that_cant_be_reached_is_given_up_on_without_trying_again() {
+        use std::io::{Error, ErrorKind};
+        let io = |kind: ErrorKind| ureq::Error::Io(Error::from(kind));
+        assert!(unreachable(&ureq::Error::HostNotFound));
+        assert!(unreachable(&ureq::Error::ConnectionFailed));
+        assert!(unreachable(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(unreachable(&ureq::Error::Timeout(ureq::Timeout::Resolve)));
+        assert!(unreachable(&io(ErrorKind::ConnectionRefused)));
+        assert!(unreachable(&io(ErrorKind::HostUnreachable)));
+        assert!(unreachable(&io(ErrorKind::NetworkUnreachable)));
+        assert!(!unreachable(&io(ErrorKind::ConnectionReset)));
+        assert!(!unreachable(&ureq::Error::Timeout(ureq::Timeout::Global)));
+        assert!(!unreachable(&ureq::Error::Timeout(ureq::Timeout::PerRead)));
     }
 }
