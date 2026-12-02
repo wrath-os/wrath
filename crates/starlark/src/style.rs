@@ -251,6 +251,29 @@ fn decode_functions(builder: &mut GlobalsBuilder) {
     }
 }
 
+#[starlark_module]
+fn shell_functions(builder: &mut GlobalsBuilder) {
+    /// `text` as one word in a build's script, in double quotes, so variables such as `$PREFIX`
+    /// in it still expand and nothing else in it is read by the shell.
+    fn quoted(#[starlark(require = pos)] text: &str) -> anyhow::Result<String> {
+        Ok(double_quoted(text))
+    }
+}
+
+/// `text` in double quotes, with what the shell reads inside them, but `$`, escaped.
+fn double_quoted(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    for c in text.chars() {
+        if matches!(c, '"' | '\\' | '`') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
+}
+
 fn from_toml(value: toml::Value) -> Value {
     match value {
         toml::Value::String(text) => Value::Str(text),
@@ -304,6 +327,7 @@ pub(crate) fn globals() -> Globals {
     base_globals()
         .with(style_globals)
         .with_namespace("decode", decode_functions)
+        .with_namespace("shell", shell_functions)
         .build()
 }
 
@@ -717,6 +741,28 @@ style(
             .and_then(|style| style.run("app", "", TARGET, &BTreeMap::new(), &read))
             .unwrap();
         assert_eq!(record.script, "[1, \"x\"] [1, 2]");
+    }
+
+    #[test]
+    fn a_quoted_word_reaches_the_shell_whole_with_its_variables_expanded() {
+        let text = "def build(recipe: Recipe, options: dict[str, typing.Any]) -> \
+                    dict[str, typing.Any]:\n    \
+                    return {\"script\": 'export V=%s' % shell.quoted(options['v'])}\n\
+                    style(name = \"x\", build = build,\n    \
+                    options = {\"v\": option(types.str, doc = \"\")})\n";
+        let value = "-tags=a b \"c\" \\d `e` $PREFIX/lib";
+        let options = BTreeMap::from([("v".to_owned(), Value::Str(value.to_owned()))]);
+        let record = load("x.star", text)
+            .and_then(|style| style.run("app", "", TARGET, &options, &read))
+            .unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("{}\nprintf %s \"$V\"", record.script))
+            .env("PREFIX", "/usr")
+            .output()
+            .unwrap();
+        let shown = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(shown, "-tags=a b \"c\" \\d `e` /usr/lib");
     }
 
     #[test]

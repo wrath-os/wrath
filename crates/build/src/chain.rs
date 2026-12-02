@@ -2234,8 +2234,13 @@ fn read_in(archive: &Path, relative: &str) -> Result<String, String> {
     found.ok_or_else(lacks)
 }
 
-/// The names in an archive, one per line.
+/// The names in an archive, a tarball or a zip, one per line.
 fn listing(archive: &Path) -> Result<String, String> {
+    if is_zip(archive) {
+        let zip = opened_zip(archive)?;
+        let names: Vec<_> = zip.file_names().filter_map(Result::ok).collect();
+        return Ok(names.join("\n"));
+    }
     let output = Command::new("tar")
         .arg("-tf")
         .arg(archive)
@@ -2267,11 +2272,33 @@ fn top_directory(listing: &str) -> Option<&str> {
     has_files.then_some(top)
 }
 
+/// Whether `archive` is a zip, by its first bytes, as some releases come only as one.
+fn is_zip(archive: &Path) -> bool {
+    let mut magic = [0; 4];
+    fs::File::open(archive)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok_and(|()| &magic == b"PK\x03\x04")
+}
+
+fn opened_zip(archive: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
+    let file = fs::File::open(archive).map_err(with_path(archive))?;
+    zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", archive.display()))
+}
+
 /// Unpacks a source archive into `target`, without the directory around its files.
 fn unpack(archive: &Path, target: &Path) -> Result<(), String> {
     let names = listing(archive)?;
     fs::create_dir_all(target).map_err(with_path(target))?;
     store::usual_umask();
+    if is_zip(archive) {
+        let mut zip = opened_zip(archive)?;
+        let unpacked = if top_directory(&names).is_some() {
+            zip.extract_unwrapped_root_dir(target, |_: &Path| true)
+        } else {
+            zip.extract(target)
+        };
+        return unpacked.map_err(|e| format!("unpacking {}: {e}", archive.display()));
+    }
     let mut command = Command::new("tar");
     // Owners and modes from the archive stay out, also when building as root.
     command.args(["--no-same-owner", "--no-same-permissions", "-xf"]);
@@ -2292,6 +2319,18 @@ fn unpack_one(archive: &Path, relative: &str) -> Result<Option<String>, String> 
         Some(top) => format!("{top}/{relative}"),
         None => relative.to_owned(),
     };
+    if is_zip(archive) {
+        let mut zip = opened_zip(archive)?;
+        let mut file = match zip.by_name(&path) {
+            Ok(file) => file,
+            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", archive.display())),
+        };
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .map_err(|_| format!("`{relative}` isn't text"))?;
+        return Ok(Some(text));
+    }
     // An archive appended to can hold a file twice, and unpacking it leaves the last one.
     let copies = names.lines().filter(|name| *name == path).count();
     if copies == 0 {
@@ -4121,6 +4160,58 @@ mod crate_tests {
         );
     }
 
+    /// A zip at `dir/release.zip` holding `files`, each a path, its text and its mode.
+    fn zip_of(dir: &Path, files: &[(&str, &str, u32)]) -> PathBuf {
+        use std::io::Write;
+        let path = dir.join("release.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for (name, text, mode) in files {
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .unix_permissions(*mode);
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_zip_unpacks_as_a_tarball_does_keeping_what_runs_runnable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            ("bun-linux-x64/bun", "#!/bin/sh\n", 0o755),
+            ("bun-linux-x64/LICENSE", "MIT\n", 0o644),
+        ];
+        let archive = zip_of(dir.path(), &files);
+        assert!(is_zip(&archive));
+        let target = dir.path().join("src");
+        unpack(&archive, &target).unwrap();
+        assert_eq!(fs::read_to_string(target.join("LICENSE")).unwrap(), "MIT\n");
+        let mode = fs::metadata(target.join("bun"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+        assert_eq!(
+            unpack_one(&archive, "LICENSE").unwrap().as_deref(),
+            Some("MIT\n")
+        );
+        assert_eq!(unpack_one(&archive, "Cargo.lock").unwrap(), None);
+    }
+
+    #[test]
+    fn a_zip_without_a_top_directory_is_unpacked_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = zip_of(dir.path(), &[("A.ttf", "a", 0o644), ("B.ttf", "b", 0o644)]);
+        let target = dir.path().join("src");
+        unpack(&archive, &target).unwrap();
+        assert_eq!(fs::read_to_string(target.join("B.ttf")).unwrap(), "b");
+        assert_eq!(top_files(&archive).unwrap(), ["A.ttf", "B.ttf"]);
+        assert!(!is_zip(&target.join("A.ttf")));
+    }
+
     #[test]
     fn a_source_without_a_top_directory_is_unpacked_whole() {
         let dir = tempfile::tempdir().unwrap();
@@ -4950,7 +5041,7 @@ mod style_goldens {
             ["openssl", "rust-bin", "pkgconf"]
         );
         // And builds with it, even where the project asks for its own.
-        assert!(package.script.contains("export OPENSSL_NO_VENDOR=1\n"));
+        assert!(package.script.contains("export OPENSSL_NO_VENDOR=\"1\"\n"));
     }
 
     #[test]

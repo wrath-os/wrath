@@ -140,7 +140,8 @@ loader and libraries; it's never picked from the files, so a recipe names it.
 Styles are Starlark too, in grapes' `styles/`. A style is a `build(recipe, options)` function that
 returns the script and the dependencies it adds, plus a `style(...)` declaration of its options.
 `meson.star` is a good one to read: it's short, and it shows how a style can check a recipe
-against the project before anything builds.
+against the project before anything builds. A value a style puts in the script goes through
+`shell.quoted(text)`, which keeps it one word and lets `$PREFIX` and the like still expand.
 
 ## What the script sees
 
@@ -160,7 +161,8 @@ A build runs in a sandbox with no network. Its script gets:
 | `$WRATH_LOADER` | the loader the package's programs run with, for a program built elsewhere |
 | `$WRATH_LOADER_NAME` | the loader's file name on this target, `ld-linux-x86-64.so.2` |
 
-The current directory is the unpacked source.
+The current directory is the unpacked source, a tarball or a zip, without the directory around
+its files.
 
 ## The packaging loop
 
