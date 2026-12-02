@@ -450,6 +450,29 @@ fn fetch_from(
     rules: &str,
     fixed: &Path,
 ) -> Result<bool, String> {
+    let Some((signer, signed, trace)) = read_trace(lab, cache, trusted, key, rules)? else {
+        return Ok(false);
+    };
+    let kept = Kept {
+        cache: cache.shown(),
+        signer,
+        signed,
+        fixed: fixed.to_path_buf(),
+    };
+    keep(lab, &kept, &trace)?;
+    Ok(true)
+}
+
+/// The trace `cache` holds for the build under `key` and `rules`, with the name of the trusted key
+/// that signed it, when it holds one wrath can use. A cache that can't be reached is marked down
+/// and holds none.
+fn read_trace(
+    lab: &Lab,
+    cache: &Location,
+    trusted: &[TrustedKey],
+    key: &str,
+    rules: &str,
+) -> Result<Option<(String, Signed, Trace)>, String> {
     let scratch = lab.work.join("fetching");
     fs::create_dir_all(&scratch).map_err(with_path(&scratch))?;
     let partial = scratch.join(format!("{key}.{}", std::process::id()));
@@ -461,7 +484,7 @@ fn fetch_from(
             Ok(None) => continue,
             Err(e) => {
                 mark_down(cache, &e);
-                return Ok(false);
+                return Ok(None);
             }
         };
         let signed: Signed = match serde_json::from_slice(&bytes) {
@@ -504,16 +527,9 @@ fn fetch_from(
             warn_once(cache, &why);
             continue;
         }
-        let kept = Kept {
-            cache: cache.shown(),
-            signer: name.to_owned(),
-            signed,
-            fixed: fixed.to_path_buf(),
-        };
-        keep(lab, &kept, &trace)?;
-        return Ok(true);
+        return Ok(Some((name.to_owned(), signed, trace)));
     }
-    Ok(false)
+    Ok(None)
 }
 
 /// Puts into the store the build of wrath from the source whose hash is `source` that a trusted
@@ -922,7 +938,7 @@ fn fetch_path(
             kept.signer
         ));
     }
-    // The cache that traced it first; any other has the same archive under the same digest.
+    // The cache that traced it first; another may have packed the same path into other bytes.
     let mut order: Vec<&Location> = caches.iter().filter(|cache| !is_down(cache)).collect();
     order.sort_by_key(|cache| cache.shown() != kept.cache);
     if order.is_empty() {
@@ -933,12 +949,74 @@ fn fetch_path(
     let partial = scratch.join(format!("{}.{}", path.hash(), std::process::id()));
     let mut failed = Vec::new();
     for cache in order {
-        match unpack(lab, cache, path.hash(), archived, &partial) {
+        let why = match unpack(lab, cache, path.hash(), archived, &partial) {
             Ok(()) => return Ok(()),
-            Err(e) => failed.push(format!("{}: {e}", cache.shown())),
-        }
+            Err(Refusal::Different(why)) => {
+                match unpack_as_traced_now(lab, path, kept, cache, trusted, &partial) {
+                    Ok(true) => return Ok(()),
+                    Ok(false) => why,
+                    Err(e) => format!("{why}; {e}"),
+                }
+            }
+            Err(Refusal::Failed(why)) => why,
+        };
+        failed.push(format!("{}: {why}", cache.shown()));
     }
     Err(failed.join("; "))
+}
+
+/// Puts `path` into the store from the archive that `cache`'s current trace of the build `kept`
+/// traced names, when that differs from the archive `kept` names (as when the cache packed it
+/// again), and keeps that trace in place of `kept`. False when the cache names no other archive.
+fn unpack_as_traced_now(
+    lab: &Lab,
+    path: &StorePath,
+    kept: &Kept,
+    cache: &Location,
+    trusted: &[TrustedKey],
+    partial: &Path,
+) -> Result<bool, String> {
+    let old = kept.signed.trace()?;
+    let Some((signer, signed, trace)) = read_trace(lab, cache, trusted, &old.key, &old.rules)?
+    else {
+        return Ok(false);
+    };
+    let (Some(now), Some(then)) = (trace.paths.get(path.hash()), old.paths.get(path.hash())) else {
+        return Ok(false);
+    };
+    if now.archive == then.archive {
+        return Ok(false);
+    }
+    unpack(lab, cache, path.hash(), now, partial).map_err(Refusal::into_message)?;
+    let kept = Kept {
+        cache: cache.shown(),
+        signer,
+        signed,
+        fixed: kept.fixed.clone(),
+    };
+    keep(lab, &kept, &trace)?;
+    Ok(true)
+}
+
+/// Why [`unpack`] put nothing into the store.
+enum Refusal {
+    /// The archive the cache gave isn't the one the trace names.
+    Different(String),
+    Failed(String),
+}
+
+impl Refusal {
+    fn into_message(self) -> String {
+        match self {
+            Self::Different(why) | Self::Failed(why) => why,
+        }
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
 }
 
 /// How many paths, and how many bytes, were fetched since this was last asked, clearing the line
@@ -1032,21 +1110,21 @@ fn unpack(
     path: &str,
     archived: &Archived,
     partial: &Path,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     let target = lab.on_host(&StorePath::from_hash(path));
     if target.exists() {
         return Ok(());
     }
     if cache.download(&archive_name(path), partial, archived.size)? == Object::Missing {
-        return Err(format!("it doesn't have {path}"));
+        return Err(format!("it doesn't have {path}").into());
     }
     let actual = sha256_of(partial)?;
     if actual != archived.archive {
         let _ = fs::remove_file(partial);
-        return Err(format!(
+        return Err(Refusal::Different(format!(
             "{path} is {actual}, and its trace says {}",
             archived.archive
-        ));
+        )));
     }
     // Unpacked beside where it goes, so moving it there is one rename within the store.
     let unpacked = target.with_extension(format!("fetching{}", std::process::id()));
@@ -1069,7 +1147,11 @@ fn unpack(
         Ok(()) => Ok(()),
         Err(e) => {
             remove_unpacked(&unpacked);
-            if target.exists() { Ok(()) } else { Err(e) }
+            if target.exists() {
+                Ok(())
+            } else {
+                Err(e.into())
+            }
         }
     }
 }
@@ -1929,6 +2011,45 @@ mod tests {
         let caches = [cache.clone(), Location::Dir(good)];
         materialize_from(&fresh, &path, &caches, &trusted).unwrap();
         assert!(fresh.on_host(&path).join("bin/hello").exists());
+    }
+
+    #[test]
+    fn a_path_its_cache_packed_again_is_fetched_as_the_cache_traces_it_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        push(&built, &cache, &key, None).unwrap();
+        let trusted = vec![TrustedKey::parse(&key.public()).unwrap()];
+        let fresh = Lab::new(dir.path().join("fresh"));
+        let rules = &crate::fixup::rules()[..16];
+        let fixed = fresh.work.join("fixed").join(format!("{KEY}-{rules}"));
+        assert!(fetch_from(&fresh, &cache, &trusted, KEY, rules, &fixed).unwrap());
+
+        // The cache packs the path again into other bytes and traces it anew, while the trace
+        // kept here still names the old archive.
+        let cached = dir.path().join("cache");
+        fs::remove_file(cached.join(archive_name(PATH))).unwrap();
+        fs::remove_file(cached.join(trace_name(KEY, rules, "home"))).unwrap();
+        let hello = built.on_host(&StorePath::from_hash(PATH)).join("bin/hello");
+        fs::write(&hello, "packed again").unwrap();
+        push(&built, &cache, &key, None).unwrap();
+
+        let path = StorePath::from_hash(PATH);
+        materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
+        let fetched = fs::read_to_string(fresh.on_host(&path).join("bin/hello")).unwrap();
+        assert_eq!(fetched, "packed again");
+        assert!(traced(&fresh, &path).is_none());
+
+        // A cache whose trace still disagrees with its archive is refused as before.
+        let other = Lab::new(dir.path().join("other"));
+        let fixed = other.work.join("fixed").join(format!("{KEY}-{rules}"));
+        assert!(fetch_from(&other, &cache, &trusted, KEY, rules, &fixed).unwrap());
+        fs::write(cached.join(archive_name(PATH)), b"something else").unwrap();
+        let error =
+            materialize_from(&other, &path, std::slice::from_ref(&cache), &trusted).unwrap_err();
+        assert!(error.contains("its trace says"), "{error}");
+        assert!(!other.on_host(&path).exists());
     }
 
     /// Serves the files in `dir` over HTTP, one request per connection, until the test ends;
