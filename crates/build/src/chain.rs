@@ -712,7 +712,7 @@ fn loader_name() -> &'static str {
 }
 
 /// A package's action, as a record, under both of its keys.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PackageRecord {
     pub unresolved: String,
     pub resolved: String,
@@ -720,7 +720,7 @@ pub struct PackageRecord {
 }
 
 /// A built chain: where each package ended up.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Built {
     pub paths: BTreeMap<String, StorePath>,
     /// The key each package has before anything is built.
@@ -2834,6 +2834,9 @@ pub(crate) fn begin(
     } else {
         "built"
     };
+    if collected(&out, rules, &fixed) {
+        return Ok(Begun::Missing(BTreeSet::new()));
+    }
     // Read once the key is ours: a build that waited finds what the other one made.
     if !again && (fixed.exists() || crate::cache::fetch(lab, &out, rules, &fixed)?) {
         if moved {
@@ -3135,6 +3138,39 @@ pub(crate) fn dry_run<T>(f: impl FnOnce() -> T) -> T {
     crate::progress::clear();
     DRY.with(|dry| dry.set(false));
     result
+}
+
+/// A build a cache may hold: its key, fix-up rules and where its fix-up record goes.
+pub(crate) type Wanted = (StorePath, String, PathBuf);
+
+thread_local! {
+    static COLLECTING: std::cell::RefCell<Option<Vec<Wanted>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` as a dry run that asks no cache: [`begin`] stops once it has a package's key, and
+/// what it would have asked the caches for, not here yet, is returned.
+pub(crate) fn collect_wanted(f: impl FnOnce()) -> Vec<Wanted> {
+    COLLECTING.with(|collecting| collecting.replace(Some(Vec::new())));
+    dry_run(f);
+    COLLECTING
+        .with(|collecting| collecting.take())
+        .unwrap_or_default()
+}
+
+/// Whether [`collect_wanted`] is running, noting `out` for it when it isn't here yet.
+fn collected(out: &StorePath, rules: &str, fixed: &Path) -> bool {
+    COLLECTING.with(|collecting| {
+        let mut collecting = collecting.borrow_mut();
+        let Some(wanted) = collecting.as_mut() else {
+            return false;
+        };
+        // Two variants may share a key, and a build is asked about once.
+        if !fixed.exists() && !wanted.iter().any(|(_, _, already)| already == fixed) {
+            wanted.push((out.clone(), rules.to_owned(), fixed.to_path_buf()));
+        }
+        true
+    })
 }
 
 /// Builds `package`: works it out, runs its sandbox, and checks what it made.

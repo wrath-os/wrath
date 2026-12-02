@@ -369,10 +369,21 @@ pub(crate) fn fetch(lab: &Lab, out: &StorePath, rules: &str, fixed: &Path) -> Re
         });
         return Ok(false);
     }
-    // A plan may ask about hundreds of builds, one after another, before it has anything to say.
+    let asking = format!("{}/{rules}", out.hash());
+    if MISSED
+        .lock()
+        .expect("the builds missed are readable")
+        .contains(&asking)
+    {
+        return Ok(false);
+    }
+    // A plan may ask about hundreds of builds before it has anything to say.
     let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
     let name = out.name().unwrap_or(out.hash());
-    crate::progress::show(&format!("  asking caches  {name}  ({asked} so far)"));
+    crate::progress::show(&match crate::progress::plan_shown() {
+        Some(far) => format!("  planning  {far}  asking caches about {name}"),
+        None => format!("  asking caches  {name}  ({asked} so far)"),
+    });
     for cache in caches.iter().filter(|cache| !is_down(cache)) {
         match fetch_from(lab, cache, &trusted, out.hash(), rules, fixed) {
             Ok(true) => return Ok(true),
@@ -383,7 +394,52 @@ pub(crate) fn fetch(lab: &Lab, out: &StorePath, rules: &str, fixed: &Path) -> Re
             }
         }
     }
+    MISSED
+        .lock()
+        .expect("the builds missed are readable")
+        .insert(asking);
     Ok(false)
+}
+
+/// The builds, as key and fix-up rules, no cache had this command, which aren't asked about again.
+static MISSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// How many builds [`prefetch`] asks the caches about at once.
+const ASKING_AT_ONCE: usize = 16;
+
+/// Asks the caches about every build in `wanted` at once, a few at a time, and fetches the traces
+/// of those they hold, so working each out after finds what's here and asks nothing.
+pub(crate) fn prefetch(lab: &Lab, wanted: &[crate::chain::Wanted]) -> Result<(), String> {
+    at_once(wanted, |(out, rules, fixed)| {
+        fetch(lab, out, rules, fixed).map(drop)
+    })
+}
+
+/// Runs `ask` on every one of `items`, [`ASKING_AT_ONCE`] at a time, and says the first error.
+fn at_once<T: Sync>(
+    items: &[T],
+    ask: impl Fn(&T) -> Result<(), String> + Sync,
+) -> Result<(), String> {
+    let next = AtomicUsize::new(0);
+    let failed = Mutex::new(None);
+    std::thread::scope(|scope| {
+        for _ in 0..ASKING_AT_ONCE.min(items.len()) {
+            scope.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Err(e) = ask(item) {
+                        failed
+                            .lock()
+                            .expect("a failure is writable")
+                            .get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    failed
+        .into_inner()
+        .expect("a failure is readable")
+        .map_or(Ok(()), Err)
 }
 
 fn fetch_from(
@@ -1407,6 +1463,30 @@ mod tests {
         let wanted = BTreeSet::from([KEY.to_owned()]);
         let pushed = push(&built, &cache, &key, Some(&wanted)).unwrap();
         assert_eq!((pushed.traces, pushed.archives, pushed.seeds), (1, 1, 0));
+    }
+
+    #[test]
+    fn many_builds_are_asked_about_at_once_each_once_and_a_failure_is_said() {
+        let asked = Mutex::new(Vec::new());
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let builds: Vec<usize> = (0..40).collect();
+        let ask = |build: &usize| {
+            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            running.fetch_sub(1, Ordering::SeqCst);
+            asked.lock().unwrap().push(*build);
+            match build {
+                7 => Err("cache unreadable".to_owned()),
+                _ => Ok(()),
+            }
+        };
+        assert_eq!(at_once(&builds, ask), Err("cache unreadable".to_owned()));
+        let mut asked = asked.into_inner().unwrap();
+        asked.sort_unstable();
+        assert_eq!(asked, builds);
+        assert!((2..=ASKING_AT_ONCE).contains(&most.into_inner()));
+        assert_eq!(at_once(&[] as &[usize], |_| Ok(())), Ok(()));
     }
 
     #[test]

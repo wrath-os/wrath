@@ -423,11 +423,44 @@ impl Dry {
             .chain(loaded.iter().cloned())
             .filter(|package| !dry.built.paths.contains_key(&package.id))
             .collect();
-        for package in chain::in_order(all, |id| dry.built.paths.contains_key(id))? {
-            dry.add(lab, repository, &package)?;
-        }
+        let ordered = chain::in_order(all, |id| dry.built.paths.contains_key(id))?;
+        crate::progress::planning(ordered.len());
+        let worked_out = levels(ordered).and_then(|levels| {
+            for level in levels {
+                dry.prefetch(lab, repository, &level)?;
+                for package in &level {
+                    dry.add(lab, repository, package)?;
+                    crate::progress::planned_one();
+                }
+            }
+            Ok(())
+        });
+        // A plan that stopped partway leaves no count behind for what's asked after.
+        crate::progress::planning(0);
+        worked_out?;
         dry.loaded = loaded;
         Ok(dry)
+    }
+
+    /// Asks the caches at once about the packages of `level`, which depend on none of each other,
+    /// so working each out after asks nothing. Their keys are worked out on a copy of what's
+    /// built, and a key that comes out wrong costs a question and nothing else.
+    fn prefetch(&mut self, lab: &Lab, repository: &Path, level: &[Package]) -> Result<(), String> {
+        let mut built = self.built.clone();
+        let wanted = chain::collect_wanted(|| {
+            for package in level {
+                let after_missing = package
+                    .dep_ids()
+                    .is_ok_and(|deps| deps.iter().any(|dep| self.missing.contains_key(dep)));
+                if !after_missing {
+                    let sources = &mut self.sources;
+                    let _ = chain::begin(
+                        lab, repository, package, &self.seed, sources, &mut built, false,
+                    );
+                }
+            }
+        });
+        crate::cache::prefetch(lab, &wanted)
     }
 
     /// Works out `package` too, after everything it depends on.
@@ -468,6 +501,28 @@ impl Dry {
         }
         Ok(())
     }
+}
+
+/// `ordered`, each after what it depends on, in levels: each package in the level after the
+/// deepest of its dependencies, so none in a level depends on another in it.
+fn levels(ordered: Vec<Package>) -> Result<Vec<Vec<Package>>, String> {
+    let mut depth: BTreeMap<String, usize> = BTreeMap::new();
+    let mut levels: Vec<Vec<Package>> = Vec::new();
+    for package in ordered {
+        let level = package
+            .dep_ids()?
+            .iter()
+            .filter_map(|dep| depth.get(dep))
+            .map(|dep| dep + 1)
+            .max()
+            .unwrap_or(0);
+        depth.insert(package.id.clone(), level);
+        if levels.len() <= level {
+            levels.resize_with(level + 1, Vec::new);
+        }
+        levels[level].push(package);
+    }
+    Ok(levels)
 }
 
 /// How many packages build at once on a machine with `cores`: `WRATH_BUILDS` when it's set, or
@@ -688,6 +743,17 @@ mod tests {
         .concat();
         fs::write(dir.join("recipes/r.toml"), text).unwrap();
         chain::load(dir, "r.toml").unwrap()
+    }
+
+    #[test]
+    fn packages_come_in_levels_none_of_which_depends_on_another_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let levels = levels(chain_of_four(dir.path())).unwrap();
+        let ids: Vec<Vec<&str>> = levels
+            .iter()
+            .map(|level| level.iter().map(|package| package.id.as_str()).collect())
+            .collect();
+        assert_eq!(ids, [vec!["zlib", "jq"], vec!["curl"], vec!["git"]]);
     }
 
     #[test]

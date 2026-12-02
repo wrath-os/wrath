@@ -52,6 +52,34 @@ pub fn clear() {
     }
 }
 
+/// How many packages a plan has worked out, of how many, while it works them out.
+static PLANNED: AtomicUsize = AtomicUsize::new(0);
+static PLANNING: AtomicUsize = AtomicUsize::new(0);
+
+/// Starts a plan of `total` packages, which shows how far it is.
+pub(crate) fn planning(total: usize) {
+    PLANNED.store(0, Ordering::Relaxed);
+    PLANNING.store(total, Ordering::Relaxed);
+}
+
+/// Counts one more package worked out, and says so, or ends the plan once all are.
+pub(crate) fn planned_one() {
+    let done = PLANNED.fetch_add(1, Ordering::Relaxed) + 1;
+    let total = PLANNING.load(Ordering::Relaxed);
+    if done >= total {
+        PLANNING.store(0, Ordering::Relaxed);
+        clear();
+    } else {
+        show(&format!("  planning  {done} of {total}"));
+    }
+}
+
+/// How far a plan is, as `120 of 640`, while one is worked out.
+pub(crate) fn plan_shown() -> Option<String> {
+    let total = PLANNING.load(Ordering::Relaxed);
+    (total > 0).then(|| format!("{} of {total}", PLANNED.load(Ordering::Relaxed)))
+}
+
 /// Counts a build as running until what this returns is dropped.
 pub(crate) fn running() -> Running {
     RUNNING.fetch_add(1, Ordering::Relaxed);
