@@ -2734,7 +2734,7 @@ fn found_by_recipe(lab: &Lab, repository: &Path, model: &Value) -> Result<(Built
     let seed = crate::seed::path(lab)?;
     let mut tried = chain::built_from_seed(&seed);
     for package in &packages {
-        chain::found_by_recipe(lab, package, &keys[&package.id], &mut tried)?;
+        chain::found_by_recipe(lab, package, &keys[&package.id], true, &mut tried)?;
     }
     let missed: Vec<&str> = ids
         .iter()
@@ -2750,7 +2750,7 @@ fn found_by_recipe(lab: &Lab, repository: &Path, model: &Value) -> Result<(Built
     let worked_out = built_with(&packages, &missed)?;
     let mut built = chain::built_from_seed(&seed);
     for package in packages.iter().filter(|p| !worked_out.contains(&p.id)) {
-        chain::found_by_recipe(lab, package, &keys[&package.id], &mut built)?;
+        chain::found_by_recipe(lab, package, &keys[&package.id], false, &mut built)?;
     }
     Ok((built, false))
 }

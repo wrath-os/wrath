@@ -2374,11 +2374,14 @@ pub(crate) fn content_addressed(package: &Package) -> bool {
 /// Fills in `package`, whose unresolved key is `key`, from the build that key was last worked out
 /// as, when that build is recorded (0041). Nothing about its dependencies is read, so it needs none
 /// of them. Its paths needn't be in the store when a cache traced them: what reads them brings
-/// them in. Says whether it was found.
+/// them in. With `running`, for a system nothing is built for, only the outputs that run need be
+/// there: a machine installed from an image has those and no others, such as documentation.
+/// Says whether it was found.
 pub(crate) fn found_by_recipe(
     lab: &Lab,
     package: &Package,
     key: &str,
+    running: bool,
     built: &mut Built,
 ) -> Result<bool, String> {
     let Some(resolved) = crate::records::hinted(lab, key) else {
@@ -2404,7 +2407,15 @@ pub(crate) fn found_by_recipe(
     let id = &package.id;
     // A record that came with a system, for paths neither here nor traced, is no shortcut:
     // nothing would bring them in, so the package is looked up as if unrecorded.
-    if !readable(lab, &found, id) {
+    let there = if running {
+        found
+            .run_outputs(id)
+            .iter()
+            .all(|path| here_or_traced(lab, path))
+    } else {
+        readable(lab, &found, id)
+    };
+    if !there {
         return Ok(false);
     }
     built.paths.insert(id.clone(), found.paths[id].clone());
@@ -2437,12 +2448,14 @@ pub(crate) fn found_by_recipe(
 /// Whether every output of `id` is in the store or traced by a cache, so what its dependents' keys
 /// read of it, its directories, libraries and `.pc` files, can be read.
 fn readable(lab: &Lab, built: &Built, id: &str) -> bool {
-    let there =
-        |path: &StorePath| lab.on_host(path).exists() || crate::cache::traced(lab, path).is_some();
     match built.outputs.get(id) {
-        Some(outputs) => outputs.values().all(there),
-        None => there(&built.paths[id]),
+        Some(outputs) => outputs.values().all(|path| here_or_traced(lab, path)),
+        None => here_or_traced(lab, &built.paths[id]),
     }
+}
+
+fn here_or_traced(lab: &Lab, path: &StorePath) -> bool {
+    lab.on_host(path).exists() || crate::cache::traced(lab, path).is_some()
 }
 
 pub(crate) fn remember_outputs(built: &mut Built, package: &Package, record: &str) {
@@ -6063,7 +6076,7 @@ mod found_tests {
     fn a_recipe_last_built_is_found_without_its_dependencies_in_the_store() {
         let (_dir, lab) = work(true, true, true);
         let mut built = Built::default();
-        assert!(found_by_recipe(&lab, &jq(), KEY, &mut built).unwrap());
+        assert!(found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap());
         assert_eq!(built.paths["jq"], StorePath::from_hash(OUT));
         assert_eq!(built.unresolved_or_path("jq"), KEY);
         assert_eq!(built.records["jq"].resolved, RESOLVED);
@@ -6071,11 +6084,24 @@ mod found_tests {
     }
 
     #[test]
+    fn a_running_system_needs_only_what_runs_and_a_build_against_it_every_output() {
+        // As on a machine installed from an image: the program is there, its manual isn't.
+        let (_dir, lab) = work(true, true, true);
+        let record = crate::fixup::fixed_record(&lab, &StorePath::from_hash(RESOLVED), true);
+        let doc = "3333333333333333333333333333333333333333-jq-1.8-doc";
+        fs::write(record, format!("out={OUT} doc={doc}\n")).unwrap();
+        let mut built = Built::default();
+        assert!(!found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap());
+        assert!(found_by_recipe(&lab, &jq(), KEY, true, &mut built).unwrap());
+        assert_eq!(built.run_outputs("jq"), [StorePath::from_hash(OUT)]);
+    }
+
+    #[test]
     fn a_recipe_recorded_elsewhere_is_not_found_when_nothing_could_bring_its_paths_in() {
         // Records that came with a system, for a package neither in the store nor traced.
         let (_dir, lab) = work(true, true, false);
         let mut built = Built::default();
-        assert!(!found_by_recipe(&lab, &jq(), KEY, &mut built).unwrap());
+        assert!(!found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap());
         assert!(built.paths.is_empty());
     }
 
@@ -6085,7 +6111,7 @@ mod found_tests {
             let (_dir, lab) = work(hinted, recorded, true);
             let mut built = Built::default();
             assert!(
-                !found_by_recipe(&lab, &jq(), KEY, &mut built).unwrap(),
+                !found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap(),
                 "{hinted} {recorded}"
             );
             assert!(
