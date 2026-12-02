@@ -202,7 +202,8 @@ goes through one package: why it's installed, its key, whether it's here, and wh
 fetch from where or what it builds with that no cache has, and which caches were asked.
 
 On a machine wrath installed, fetched paths go straight into `/wrath/store`, beside the system
-that runs them, and the builder keeps its records in `/wrath/work`.
+that runs them, and the builder keeps its records in `/wrath/work`. So does a copy of wrath's
+package run from elsewhere on that machine, such as one copied over to upgrade by hand.
 
 A key decides what a machine runs without building it, so the caches and keys a system trusts
 are part of it: a plan shows each cache added or moved and each key it starts or stops trusting,

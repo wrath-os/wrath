@@ -55,11 +55,11 @@ pub fn init(root: &Path, grapes: Option<PathBuf>, config: Option<&Path>, named: 
     let _ = PLACES.set(places);
 }
 
-/// Where the builder works on a machine wrath installed, which runs the copy of wrath in its own
-/// store, at `root` inside it: [`MACHINE_WORK`], whose `store` is the machine's store, so what's
+/// Where the builder works for wrath at `root` when it builds into the machine's store (see
+/// [`uses_machine_store`]): [`MACHINE_WORK`], whose `store` is the machine's store, so what's
 /// fetched or built lands where the system runs it. `None` for a checkout.
 fn machine_work(root: &Path) -> Option<PathBuf> {
-    if !root.starts_with(wrath_build::store::STORE_DIR) {
+    if !uses_machine_store(root, Path::new(wrath_build::store::STORE_DIR).is_dir()) {
         return None;
     }
     let work = PathBuf::from(MACHINE_WORK);
@@ -71,6 +71,14 @@ fn machine_work(root: &Path) -> Option<PathBuf> {
         let _ = std::os::unix::fs::symlink(wrath_build::store::STORE_DIR, &store);
     }
     Some(work)
+}
+
+/// Whether wrath at `root` builds into the machine's store: the copy installed in it does, and on
+/// a machine with a store, so does a copy of wrath's package kept elsewhere, such as one copied
+/// in to upgrade by hand. A checkout keeps a store of its own.
+fn uses_machine_store(root: &Path, machine_has_store: bool) -> bool {
+    root.starts_with(wrath_build::store::STORE_DIR)
+        || (machine_has_store && root.ends_with("share/wrath"))
 }
 
 /// Where the builder keeps its records on a machine, beside the store.
@@ -394,6 +402,19 @@ mod tests {
         assert_eq!(in_store(here), here);
         assert_eq!(machine_work(Path::new("/home/me/wrath")), None);
         assert!(machine_work(Path::new("/wrath/store/x-wrath/share/wrath")).is_some());
+    }
+
+    #[test]
+    fn a_copy_of_wrath_outside_the_store_builds_into_the_machines_store() {
+        let installed = Path::new("/wrath/store/x-wrath/share/wrath");
+        let copied = Path::new("/home/me/wrath-1234/share/wrath");
+        let checkout = Path::new("/home/me/wrath");
+        assert!(uses_machine_store(installed, true));
+        assert!(uses_machine_store(installed, false));
+        assert!(uses_machine_store(copied, true));
+        assert!(!uses_machine_store(copied, false));
+        assert!(!uses_machine_store(checkout, true));
+        assert!(!uses_machine_store(Path::new("."), true));
     }
 
     fn set(dir: &Path, api: &str) {
