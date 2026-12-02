@@ -1194,12 +1194,22 @@ pub fn lock(
     update: Option<&[String]>,
     shared: Option<&Model>,
 ) -> Result<ExitCode, String> {
+    let moving = |source: &str| {
+        update.is_some_and(|names| names.is_empty() || names.iter().any(|n| n == source))
+    };
+    let newest = |url: &str| crate::trees::follow(url).map(|(pin, _)| pin);
     let wrath = crate::pinned::for_lock(
         models
             .first()
             .and_then(|(_, model)| model.sources.get(WRATH_SOURCE)),
-        update.is_some_and(|names| names.is_empty() || names.iter().any(|n| n == WRATH_SOURCE)),
-        |url| crate::trees::follow(url).map(|(pin, _)| pin),
+        moving(WRATH_SOURCE),
+        newest,
+    )?;
+    let grapes = crate::places::newest_while_given(
+        crate::places::given(),
+        moving(crate::places::GRAPES_SOURCE),
+        &crate::places::grapes_url(config),
+        newest,
     )?;
     // What the lock pins is worked out from these; what changed is said against `models` as the
     // lock pinned them before, since what this command fetched, such as a newer grapes, is in them.
@@ -1219,6 +1229,8 @@ pub fn lock(
     crate::places::keep_pin(&mut lock.sources, crate::read_lock(config)?.as_ref());
     lock.sources
         .extend(wrath.map(|d| (WRATH_SOURCE.to_owned(), d)));
+    lock.sources
+        .extend(grapes.map(|pin| (crate::places::GRAPES_SOURCE.to_owned(), pin)));
     match shared {
         Some(shared) => {
             let (ours, local) = crate::project::split_lock(lock.clone(), shared);

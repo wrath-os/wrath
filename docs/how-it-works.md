@@ -54,7 +54,8 @@ under you:
 
 `check`, `apply` and `add` pin anything new. Only `wrath update` moves a pin forward. You don't
 declare grapes yourself: the lock pins it the first time a command reads the configuration, and
-`--source grapes=DIR` builds from a checkout of it for one command instead.
+`--source grapes=DIR` builds from a checkout of it for one command instead. `wrath update grapes`
+still moves the pin to the newest grapes then, whichever checkout the command builds from.
 
 wrath is pinned once you run `wrath update wrath`, and from then on every system the
 configuration builds carries that version of wrath, built from its source like any package.

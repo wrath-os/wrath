@@ -263,6 +263,24 @@ pub fn keep_pin(sources: &mut BTreeMap<String, Source>, previous: Option<&Lock>)
     }
 }
 
+/// Grapes' newest pin when `wrath update` moves grapes (`moving`) while the command builds from
+/// a directory given for it, which it doesn't fetch: the lock still follows grapes at `url`,
+/// where the configuration has it, as `follow` finds its newest commit. Otherwise `None`, and
+/// the pin is whatever this command read.
+pub fn newest_while_given(
+    given: bool,
+    moving: bool,
+    url: &str,
+    follow: impl FnOnce(&str) -> Result<Source, String>,
+) -> Result<Option<Source>, String> {
+    if !(given && moving) {
+        return Ok(None);
+    }
+    follow(url)
+        .map(Some)
+        .map_err(|message| format!("source `{GRAPES_SOURCE}`: {message}"))
+}
+
 /// Grapes at `url` for the configuration at `config`, at the version its lock pins, or its
 /// newest when this command may fetch it, as includes are.
 fn fetched(config: &Path, url: &str) -> Result<PathBuf, String> {
@@ -402,6 +420,39 @@ mod tests {
         assert_eq!(in_store(here), here);
         assert_eq!(machine_work(Path::new("/home/me/wrath")), None);
         assert!(machine_work(Path::new("/wrath/store/x-wrath/share/wrath")).is_some());
+    }
+
+    #[test]
+    fn updating_grapes_built_from_a_given_directory_still_moves_its_pin() {
+        let newest = |url: &str| {
+            Ok(Source {
+                url: url.to_owned(),
+                rev: Some("new".to_owned()),
+                hash: "sha256-new".to_owned(),
+                date: None,
+            })
+        };
+        let moved = newest_while_given(true, true, GRAPES_URL, newest)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (moved.url.as_str(), moved.rev.as_deref()),
+            (GRAPES_URL, Some("new"))
+        );
+        let unused = |_: &str| -> Result<Source, String> { panic!("nothing is followed") };
+        assert_eq!(
+            newest_while_given(true, false, GRAPES_URL, unused),
+            Ok(None)
+        );
+        assert_eq!(
+            newest_while_given(false, true, GRAPES_URL, unused),
+            Ok(None)
+        );
+        let offline = |_: &str| Err("offline".to_owned());
+        assert_eq!(
+            newest_while_given(true, true, GRAPES_URL, offline),
+            Err("source `grapes`: offline".to_owned())
+        );
     }
 
     #[test]
