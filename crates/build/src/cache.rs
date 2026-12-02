@@ -977,25 +977,35 @@ fn unpack_as_traced_now(
     partial: &Path,
 ) -> Result<bool, String> {
     let old = kept.signed.trace()?;
-    let Some((signer, signed, trace)) = read_trace(lab, cache, trusted, &old.key, &old.rules)?
-    else {
+    let Some(then) = old.paths.get(path.hash()) else {
         return Ok(false);
     };
-    let (Some(now), Some(then)) = (trace.paths.get(path.hash()), old.paths.get(path.hash())) else {
-        return Ok(false);
-    };
-    if now.archive == then.archive {
-        return Ok(false);
+    // A trace kept from before the fix-up rules changed names the same path as the build under
+    // the current rules, which is all a cache may still hold.
+    let current = &crate::fixup::rules()[..16];
+    let rules: BTreeSet<&str> = [old.rules.as_str(), current].into();
+    for rules in rules {
+        let Some((signer, signed, trace)) = read_trace(lab, cache, trusted, &old.key, rules)?
+        else {
+            continue;
+        };
+        let Some(now) = trace.paths.get(path.hash()) else {
+            continue;
+        };
+        if now.archive == then.archive {
+            continue;
+        }
+        unpack(lab, cache, path.hash(), now, partial).map_err(Refusal::into_message)?;
+        let kept = Kept {
+            cache: cache.shown(),
+            signer,
+            signed,
+            fixed: kept.fixed.with_file_name(format!("{}-{rules}", old.key)),
+        };
+        keep(lab, &kept, &trace)?;
+        return Ok(true);
     }
-    unpack(lab, cache, path.hash(), now, partial).map_err(Refusal::into_message)?;
-    let kept = Kept {
-        cache: cache.shown(),
-        signer,
-        signed,
-        fixed: kept.fixed.clone(),
-    };
-    keep(lab, &kept, &trace)?;
-    Ok(true)
+    Ok(false)
 }
 
 /// Why [`unpack`] put nothing into the store.
@@ -2040,6 +2050,37 @@ mod tests {
         let fetched = fs::read_to_string(fresh.on_host(&path).join("bin/hello")).unwrap();
         assert_eq!(fetched, "packed again");
         assert!(traced(&fresh, &path).is_none());
+
+        // A trace kept from before the fix-up rules changed, naming an archive the cache no longer
+        // has, finds the path traced under the current rules.
+        let older = Lab::new(dir.path().join("older"));
+        let current = fs::read(cached.join(trace_name(KEY, rules, "home"))).unwrap();
+        let mut trace = serde_json::from_slice::<Signed>(&current)
+            .unwrap()
+            .trace()
+            .unwrap();
+        trace.rules = "0123456789abcdef".to_owned();
+        trace.paths.get_mut(PATH).unwrap().archive = "an archive since packed again".to_owned();
+        let old_name = trace_name(KEY, &trace.rules, "home");
+        let signed = serde_json::to_vec(&key.sign(&trace)).unwrap();
+        fs::create_dir_all(cached.join(&old_name).parent().unwrap()).unwrap();
+        fs::write(cached.join(&old_name), signed).unwrap();
+        let old_fixed = older
+            .work
+            .join("fixed")
+            .join(format!("{KEY}-{}", trace.rules));
+        assert!(fetch_from(&older, &cache, &trusted, KEY, &trace.rules, &old_fixed).unwrap());
+        fs::remove_file(cached.join(&old_name)).unwrap();
+        materialize_from(&older, &path, std::slice::from_ref(&cache), &trusted).unwrap();
+        let fetched = fs::read_to_string(older.on_host(&path).join("bin/hello")).unwrap();
+        assert_eq!(fetched, "packed again");
+        assert!(
+            older
+                .work
+                .join("fixed")
+                .join(format!("{KEY}-{rules}"))
+                .exists()
+        );
 
         // A cache whose trace still disagrees with its archive is refused as before.
         let other = Lab::new(dir.path().join("other"));
