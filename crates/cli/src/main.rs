@@ -405,11 +405,19 @@ enum DevCommand {
         #[arg(requires = "redundant")]
         packages: Vec<String>,
     },
-    /// Build packages a second time, as another user on fewer cores, and say which come out
-    /// different [default: every recipe, writing a report to build/results]
+    /// Build packages a second time, in a VM whose clock is a year ahead, as another user on
+    /// fewer cores, and say which come out different [default: every recipe, writing a report
+    /// to grapes' results/reproduce.md]
     Repro {
         /// Only these recipes
         packages: Vec<String>,
+        /// Build the second time here, with libfaketime's clock where a build can load it, for a
+        /// machine that can't run a VM
+        #[arg(long)]
+        here: bool,
+        /// Build the second time here, whose clock is a year ahead already, as in the VM
+        #[arg(long, hide = true)]
+        clock_ahead: bool,
     },
     /// Work on the seed, the prebuilt compilers every build starts from
     Seed {
@@ -953,14 +961,21 @@ fn run() -> ExitCode {
                 &<Cli as clap::CommandFactory>::command(),
                 check,
             ),
-            DevCommand::Repro { packages } => {
+            DevCommand::Repro {
+                packages,
+                here,
+                clock_ahead,
+            } if here || clock_ahead => {
                 let only: Vec<&str> = packages.iter().map(String::as_str).collect();
                 builder()
                     .and_then(|(lab, repository)| {
-                        wrath_build::repro::reproduce(&lab, &repository, &only)
+                        let report =
+                            wrath_build::repro::reproduce(&lab, &repository, &only, clock_ahead)?;
+                        keep_report(&repository, &report, clock_ahead || !only.is_empty())
                     })
                     .map(|()| ExitCode::SUCCESS)
             }
+            DevCommand::Repro { packages, .. } => repro_in_vm(root, &packages),
             DevCommand::Seed { command } => builder()
                 .and_then(|(lab, repository)| match command {
                     SeedCommand::Check => seed_pack::check_toolchain(&lab, &repository),
@@ -1264,6 +1279,108 @@ fn show_checked(checked: &[wrath_build::building::Checked]) -> Result<ExitCode, 
 /// The builder's work directory and grapes, where its recipes are.
 fn builder() -> Result<(Lab, PathBuf), String> {
     Ok((Lab::new(places::work()), places::grapes()?))
+}
+
+/// Writes a reproduction's `report` to grapes' `results/reproduce.md`, or prints it when it
+/// covers only some recipes or is made in the VM, which hands it back on its output.
+fn keep_report(repository: &Path, report: &str, print: bool) -> Result<(), String> {
+    if print {
+        print!("{report}");
+        return Ok(());
+    }
+    let path = repository.join("results/reproduce.md");
+    fs::write(&path, report).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("wrote {}", path.display());
+    Ok(())
+}
+
+/// The configuration the VM that builds a second time boots: a plain system, which builds.
+const REPRO_CONFIG: &str = "fixtures/configs/native";
+
+/// Builds `packages`, or every recipe, here, then each a second time in a VM whose clock is a
+/// year ahead, from what's built here, and says which came out different, keeping both copies of
+/// each file that did in the work directory's `diffs`.
+fn repro_in_vm(root: &Path, packages: &[String]) -> Result<ExitCode, String> {
+    let wrath = std::env::current_exe().map_err(|e| format!("cannot locate wrath: {e}"))?;
+    let mut first = std::process::Command::new(&wrath);
+    first.arg("build");
+    if packages.is_empty() {
+        first.arg("--all");
+    } else {
+        first.args(packages);
+    }
+    if !first.status().is_ok_and(|status| status.success()) {
+        return Err("the first build failed, so there's nothing to build a second time".into());
+    }
+    // The VM's work directory is this one, read-only, with what it changes kept apart.
+    let mount = "trans=virtio,version=9p2000.L,msize=1048576";
+    let steps = [
+        format!(
+            "mkdir -p /run/host-work /run/out /var/repro && \
+             mount -t tmpfs -o size=90% tmpfs /var/repro && mkdir /var/repro/up /var/repro/wk && \
+             mount -t 9p -o {mount},ro wrath-work /run/host-work && \
+             mount -t 9p -o {mount} wrath-out /run/out && \
+             mount -t overlay overlay -o lowerdir=/run/host-work,upperdir=/var/repro/up,\
+             workdir=/var/repro/wk /wrath/work && echo mounted"
+        ),
+        format!(
+            "wrath --source grapes=/run/system/grapes dev repro --clock-ahead {} \
+             > /run/out/repro.log 2>&1; \
+             cp -r /var/repro/up/diffs /var/repro/up/logs /run/out/ 2>/dev/null; \
+             echo finished",
+            packages.join(" ")
+        ),
+    ];
+    let text = format!(
+        "title = \"packages built again in a VM a year ahead come out the same\"\n\
+         [vm]\nconfig = \"{REPRO_CONFIG}\"\nbuilder = true\n\
+         wait_for = [\"agent\", \"unit:multi-user.target\"]\n\
+         steps = [\n  {{ run = {:?}, stdout_contains = \"mounted\" }},\n  \
+         {{ run = {:?}, stdout_contains = \"finished\" }},\n]\n\
+         timeout_secs = 604800\n",
+        steps[0], steps[1]
+    );
+    let source = places::work().join("repro.toml");
+    let scenario =
+        wrath_check::parse_scenario(&source, "repro", "", &text).map_err(|e| e.to_string())?;
+    let ctx = context(root, None)?;
+    let outcome = wrath_check::run(&scenario, &ctx);
+    let out = ctx.run_root.join("repro/out");
+    let log = fs::read_to_string(out.join("repro.log")).unwrap_or_default();
+    if let Outcome::Fail(failure) = &outcome {
+        print!("{log}");
+        return Err(format!("building in the VM failed: {}", failure.reason));
+    }
+    let report_at = log.find("# Reproduction").unwrap_or(log.len());
+    print!("{}", &log[..report_at]);
+    copy_tree(&out.join("diffs"), &places::work().join("diffs"))?;
+    if out.join("logs").is_dir() {
+        println!(
+            "the second builds' logs are in {}",
+            out.join("logs").display()
+        );
+    }
+    keep_report(&places::grapes()?, &log[report_at..], !packages.is_empty())?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Copies what's in `from`, a directory that may not be there, into `to`.
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    if !from.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let status = std::process::Command::new("cp")
+        .args(["-rT", "--remove-destination"])
+        .arg(from)
+        .arg(to)
+        .status()
+        .map_err(|e| format!("could not run cp: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("copying {} failed", from.display()))
+    }
 }
 
 /// Points out recipes that write a target's name where a placeholder says it, which fails lint;

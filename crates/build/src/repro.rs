@@ -140,6 +140,7 @@ fn compare_rebuild(
     repository: &Path,
     package: &Package,
     seed: &StorePath,
+    ahead: bool,
     sources: &mut Sources,
     built: &mut Built,
 ) -> Result<Reproduction, String> {
@@ -164,7 +165,8 @@ fn compare_rebuild(
     }
     // A build on the seed's C library can't load libfaketime, which is built on ours, and rustc
     // deadlocks as libfaketime loads, so neither runs with the clock shifted.
-    let shifted = package.fixed_up() && !package.dep_ids()?.iter().any(|id| id == UNSHIFTED);
+    let shifted =
+        !ahead && package.fixed_up() && !package.dep_ids()?.iter().any(|id| id == UNSHIFTED);
     let clock = if shifted && built.paths.contains_key(FAKETIME) {
         built
             .output_paths(FAKETIME)
@@ -252,15 +254,23 @@ fn keep_difference(lab: &Lab, id: &str, name: &str, first: &Path, second: &Path)
     }
 }
 
-/// Rebuilds every package, or those in `only`, and writes what differs to
-/// `results/reproduce.md`.
-pub fn reproduce(lab: &Lab, repository: &Path, only: &[&str]) -> Result<(), String> {
+/// Rebuilds every package, or those in `only`, after what they need, and says what differs as a
+/// report. With `ahead`, the clock is a year ahead already, as in a VM, and every build runs with
+/// it as it is; otherwise those that can run with libfaketime's.
+pub fn reproduce(
+    lab: &Lab,
+    repository: &Path,
+    only: &[&str],
+    ahead: bool,
+) -> Result<String, String> {
     let seed = seed::prepare(lab)?;
     let mut sources = Sources::load(repository)?;
     let mut built = chain::built_from_seed(&seed);
     let mut results = Vec::new();
-    let mut packages = all_packages(lab, repository)?;
-    if let Some(faketime) = packages.iter().find(|package| package.id == FAKETIME) {
+    let mut packages = needed_by(all_packages(lab, repository)?, only)?;
+    if ahead {
+        packages.retain(|package| package.id != FAKETIME || only.contains(&FAKETIME));
+    } else if let Some(faketime) = packages.iter().find(|package| package.id == FAKETIME) {
         let needs: BTreeSet<String> = faketime
             .dep_ids()?
             .into_iter()
@@ -281,7 +291,15 @@ pub fn reproduce(lab: &Lab, repository: &Path, only: &[&str]) -> Result<(), Stri
             )?;
             continue;
         }
-        let result = compare_rebuild(lab, repository, &package, &seed, &mut sources, &mut built);
+        let result = compare_rebuild(
+            lab,
+            repository,
+            &package,
+            &seed,
+            ahead,
+            &mut sources,
+            &mut built,
+        );
         match result {
             Ok(result) => {
                 println!(
@@ -292,9 +310,6 @@ pub fn reproduce(lab: &Lab, repository: &Path, only: &[&str]) -> Result<(), Stri
             }
             Err(message) => println!("{}: skipped: {message}", package.id),
         }
-    }
-    if !only.is_empty() {
-        return Ok(());
     }
     let same = results.iter().filter(|r| r.status == "reproduced").count();
     let mut text = format!(
@@ -312,8 +327,32 @@ pub fn reproduce(lab: &Lab, repository: &Path, only: &[&str]) -> Result<(), Stri
             result.samples.join(" ")
         ));
     }
-    let path = repository.join("results/reproduce.md");
-    fs::write(&path, text).map_err(with_path(&path))
+    Ok(text)
+}
+
+/// `packages`, in order, less those `only` doesn't need: what it names and everything those build
+/// with. All of them when it names none.
+fn needed_by(packages: Vec<Package>, only: &[&str]) -> Result<Vec<Package>, String> {
+    if only.is_empty() {
+        return Ok(packages);
+    }
+    let deps: BTreeMap<String, Vec<String>> = packages
+        .iter()
+        .map(|package| Ok((package.id.clone(), package.dep_ids()?)))
+        .collect::<Result<_, String>>()?;
+    let mut needed = BTreeSet::new();
+    let mut next: Vec<String> = only.iter().map(|id| (*id).to_owned()).collect();
+    while let Some(id) = next.pop() {
+        if let Some(of) = deps.get(&id)
+            && needed.insert(id)
+        {
+            next.extend(of.iter().cloned());
+        }
+    }
+    Ok(packages
+        .into_iter()
+        .filter(|package| needed.contains(&package.id))
+        .collect())
 }
 
 #[cfg(test)]

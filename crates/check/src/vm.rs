@@ -39,6 +39,9 @@ pub struct VmSpec {
     /// Whether the guest reaches a cache of what the host built, at `http://10.0.2.100`, and finds
     /// the `[caches]` table that trusts it in `/run/wrath-share/cache.toml`.
     pub cache: bool,
+    /// Whether builds run in it: the host's work directory read-only as `wrath-work`, a writable
+    /// `out` in the run as `wrath-out`, its clock a year ahead, and room to build.
+    pub builder: bool,
     /// Limit for booting and checking. Building the image and systems is not counted.
     pub timeout_secs: u64,
     /// A second VM, booted beside this one with a link between them.
@@ -144,6 +147,8 @@ struct RawVmSpec {
     blank_disks: Vec<String>,
     #[serde(default)]
     cache: bool,
+    #[serde(default)]
+    builder: bool,
     #[serde(default = "default_timeout_secs")]
     timeout_secs: u64,
     peer: Option<Peer>,
@@ -176,6 +181,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
             steps,
             blank_disks: raw.blank_disks,
             cache: raw.cache,
+            builder: raw.builder,
             timeout_secs: raw.timeout_secs,
             peer: raw.peer,
         })
@@ -538,6 +544,7 @@ impl VmRun<'_> {
                 steps: Vec::new(),
                 blank_disks: Vec::new(),
                 cache: false,
+                builder: false,
                 timeout_secs: self.spec.timeout_secs,
                 peer: None,
             },
@@ -701,6 +708,17 @@ impl VmRun<'_> {
                     "-drive".into(),
                     "if=virtio,format=qcow2,file=disk.qcow2".into(),
                 ]);
+                if self.spec.builder {
+                    // KVM's clock would give the guest the host's time, whatever its RTC says, and
+                    // a network would let it ask a time server.
+                    if let Some(cpu) = argv.iter().position(|arg| arg == "-cpu") {
+                        argv[cpu + 1] = "host,kvmclock=off".into();
+                    }
+                    argv.extend(self.builder_args()?);
+                    if !self.reached_over_ssh() && !self.spec.cache {
+                        argv.extend(["-nic".into(), "none".into()]);
+                    }
+                }
                 argv.extend(uefi_drives(firmware));
                 argv.extend(self.store_share()?);
                 // It reaches nothing but the cache it asked for, and only the host reaches it, at
@@ -781,6 +799,52 @@ impl VmRun<'_> {
     /// This VM's end of the link to the scenario's peer, when it has one.
     fn lan(&self) -> Option<&'static Lan> {
         self.spec.peer.is_some().then_some(&MAIN_LAN)
+    }
+
+    /// What a VM builds in has besides: the host's work directory and a writable `out`, a clock a
+    /// year ahead, so what a build reads of the time differs from the host's, and half the host's
+    /// cores and memory, after the `-m` and `-smp` that would give it less.
+    fn builder_args(&self) -> Result<Vec<String>, String> {
+        let store = self.host.store()?;
+        let work = store
+            .parent()
+            .ok_or("the host's store has no work directory around it")?;
+        let out = self.dir.join("out");
+        fs::create_dir_all(&out).map_err(io_err("the builder's out directory"))?;
+        let out = std::path::absolute(&out).map_err(io_err("the builder's out directory"))?;
+        let ahead = Command::new("date")
+            .args(["-u", "-d", "+365 days", "+%Y-%m-%dT%H:%M:%S"])
+            .output()
+            .map_err(|e| format!("could not run date: {e}"))?;
+        let ahead = String::from_utf8_lossy(&ahead.stdout).trim().to_owned();
+        let cores = thread::available_parallelism()
+            .map_or(2, |n| n.get() / 2)
+            .max(2);
+        let memory = fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|text| {
+                let line = text.lines().find(|line| line.starts_with("MemTotal:"))?;
+                line.split_whitespace().nth(1)?.parse::<u64>().ok()
+            })
+            .map_or(4096, |kib| (kib / 1024 / 2).max(4096));
+        Ok(vec![
+            "-virtfs".into(),
+            format!(
+                "local,path={},mount_tag=wrath-work,security_model=none,readonly=on",
+                work.display()
+            ),
+            "-virtfs".into(),
+            format!(
+                "local,path={},mount_tag=wrath-out,security_model=none",
+                out.display()
+            ),
+            "-rtc".into(),
+            format!("base={ahead},clock=vm"),
+            "-smp".into(),
+            cores.to_string(),
+            "-m".into(),
+            memory.to_string(),
+        ])
     }
 
     /// The host's store, shared read-only with the guest as `wrath-store`.

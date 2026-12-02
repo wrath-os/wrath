@@ -407,13 +407,14 @@ wrath dev lint [OPTIONS] [PACKAGES]...
 
 ## `wrath dev repro`
 
-Build packages a second time, as another user on fewer cores, and say which come out different [default: every recipe, writing a report to build/results]
+Build packages a second time, in a VM whose clock is a year ahead, as another user on fewer cores, and say which come out different [default: every recipe, writing a report to grapes' results/reproduce.md]
 
 ```text
 wrath dev repro [OPTIONS] [PACKAGES]...
 ```
 
 - `[PACKAGES]...`: Only these recipes
+- `--here`: Build the second time here, with libfaketime's clock where a build can load it, for a machine that can't run a VM
 
 ## `wrath dev seed`
 

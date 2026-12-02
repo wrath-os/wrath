@@ -104,8 +104,10 @@ dependency is missing, the build fails and the hint says which recipe has it.
 
 Every build sees the same host name, user and environment, with `SOURCE_DATE_EPOCH` set, and
 every file in the store has the same time, so a package copied, cached or put in an image is the
-same bytes on any machine. `wrath dev repro` builds a package a second time as another user with
-fewer cores and the clock a year ahead, and lists the files that came out different.
+same bytes on any machine. `wrath dev repro` builds a package a second time in a VM whose clock
+is a year ahead, as another user with fewer cores, and lists the files that came out different.
+`--here` builds the second time on the machine itself, with the clock moved by libfaketime where
+a build can load it.
 
 Builds start from a seed: a small, pinned set of prebuilt compilers. From there wrath builds its
 own gcc, glibc and binutils, and everything else builds with those. Rust and Go are still
