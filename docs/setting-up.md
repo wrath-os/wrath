@@ -426,6 +426,10 @@ A machine that builds slowly, or can't build, can leave building to a cache with
 under `[updates]`. An upgrade that would build anything then waits, says what it would build, and
 tries again on its next run.
 
+An automatic upgrade that worked then cleans up as `wrath clean` does, keeping the current
+generation and the three before it. `keep = 5` under `[updates]` keeps more, and `clean = false`
+keeps everything.
+
 Automatic upgrades go on whatever the running system came from, so the next one replaces
 something you applied by hand, such as a checkout you're trying changes in. Stop the timer while
 you try things. It stays stopped until you start it again or the machine boots:

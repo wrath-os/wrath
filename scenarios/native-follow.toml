@@ -7,6 +7,7 @@ store = "wrath"
 wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
 steps = [
   { run = "systemctl is-active wrath-upgrade.timer", stdout_contains = "active" },
+  { run = "systemctl show -p ExecStartPost wrath-upgrade.service | grep -o 'wrath clean --yes --keep 3'", stdout_contains = "wrath clean --yes --keep 3" },
   { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-follow /srv/m/box && echo copied", stdout_contains = "copied" },
   { run = "wrath --source grapes=/run/system/grapes apply --automatic 2>&1; test -e /wrath/system/notice.d/upgrade || echo nothing to say", stdout_contains = "nothing to say" },
   # A package no cache has, where it follows, with building left to a cache: it waits.
@@ -24,5 +25,7 @@ steps = [
   { run = "wrath apply --boot -y $(cat /run/wrath-share/system) >/dev/null 2>&1; cat /etc/hello; wrath status | grep -o 'generation 3 boots next'", stdout_contains = "by hand\ngeneration 3 boots next" },
   { reboot = true },
   { run = "cat /etc/hello; wrath status | grep -o 'running generation 3'", stdout_contains = "booted\nrunning generation 3" },
+  # What an upgrade that worked runs after it: generations before the current one go.
+  { run = "wrath clean --yes --keep 0 2>&1 | grep -o 'removes generations 1, 2'; wrath history | grep -c ' model '; test -x /run/system/bin/wrath && echo still runs", stdout_contains = "removes generations 1, 2\n1\nstill runs" },
 ]
 timeout_secs = 900
