@@ -338,6 +338,18 @@ wrath cache push [OPTIONS] <CACHE>
 - `--key <KEY>`: The key to sign with, as `wrath cache key` made it
 - `--current`: Only what grapes builds today, as `build --all` would, and its seed; a cache's builder pushes this, leaving out older builds still kept here
 
+## `wrath cache clean`
+
+Remove from a cache what `push --current` wouldn't push now and wasn't pushed lately, keeping what those builds refer to
+
+```text
+wrath cache clean [OPTIONS] <CACHE>
+```
+
+- `<CACHE>`: The cache: a directory `wrath cache push` filled
+- `--newer-than <DURATION>`: Also keep what was pushed within this long, such as 30d
+- `-y, --yes`: Remove it without asking first
+
 ## `wrath cache serve`
 
 Serve a cache in a directory over HTTP, for machines on the network to fetch from

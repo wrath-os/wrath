@@ -167,7 +167,9 @@ Understanding the configuration:
 Secrets: `wrath secret edit NAME` and `wrath secret rekey`.
 
 Binary caches (0038): `wrath cache key NAME FILE` makes a signing key and prints its public half;
-`wrath cache push DIR --key FILE` pushes everything built here that the cache lacks. Any command
+`wrath cache push DIR --key FILE` pushes everything built here that the cache lacks. `wrath cache
+clean DIR` removes what `push --current` wouldn't push and wasn't pushed within `--newer-than`,
+keeping what that refers to. Any command
 that builds takes `--cache URL` (a directory or http(s)) and `--cache-key KEY`, repeatable, and
 fetches a package signed by a trusted key instead of building it. The flags stand in until the
 configuration says where caches go.

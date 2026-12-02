@@ -1007,7 +1007,7 @@ pub fn parse_duration(text: &str) -> Result<u64, String> {
 }
 
 /// Seconds as people say them: `5 minutes`, `90 seconds`.
-fn duration(seconds: u64) -> String {
+pub(crate) fn duration(seconds: u64) -> String {
     let (n, unit) = match seconds {
         s if s % 86_400 == 0 => (s / 86_400, "day"),
         s if s % 3600 == 0 => (s / 3600, "hour"),

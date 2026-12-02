@@ -1224,6 +1224,137 @@ pub fn push_wrath(
     Ok(true)
 }
 
+/// The files in the cache directory `dir`, relative to it, that a clean removes. A build stays when
+/// its key is in `keys` or it was pushed within `within`, as does every build one that stays
+/// refers to, so what it needs can still be fetched; then each archive a build that stays has,
+/// the seed `seed`, each other seed pushed within `within`, and which build is wrath, while that
+/// build stays.
+pub fn unused_in(
+    dir: &Path,
+    keys: &BTreeSet<String>,
+    seed: Option<&str>,
+    within: std::time::Duration,
+) -> Result<Vec<PathBuf>, String> {
+    let now = std::time::SystemTime::now();
+    let recent = |relative: &Path| {
+        fs::metadata(dir.join(relative))
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|time| now.duration_since(time).map_or(true, |age| age < within))
+    };
+    // The files `depth` directories down from `under`, relative to `dir`.
+    let files = |under: &str, depth: usize| -> Vec<PathBuf> {
+        let mut level = vec![dir.join(under)];
+        for _ in 0..depth {
+            level = level
+                .iter()
+                .filter_map(|parent| fs::read_dir(parent).ok())
+                .flatten()
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .collect();
+        }
+        level
+            .into_iter()
+            .filter(|file| file.is_file())
+            .filter_map(|file| Some(file.strip_prefix(dir).ok()?.to_path_buf()))
+            .collect()
+    };
+    let read = |relative: &Path| -> Option<Trace> {
+        let bytes = fs::read(dir.join(relative)).ok()?;
+        serde_json::from_slice::<Signed>(&bytes).ok()?.trace().ok()
+    };
+
+    // Each build's trace, by its key and rules, signed by one key or another.
+    let traces: Vec<(PathBuf, Option<Trace>)> = files("traces", 3)
+        .into_iter()
+        .map(|relative| {
+            let trace = read(&relative);
+            (relative, trace)
+        })
+        .collect();
+    let mut having: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (n, (_, trace)) in traces.iter().enumerate() {
+        for path in trace.iter().flat_map(|trace| trace.paths.keys()) {
+            having.entry(path).or_default().push(n);
+        }
+    }
+    let mut wanted: Vec<usize> = (0..traces.len())
+        .filter(|&n| {
+            let key = traces[n].0.iter().nth(1).and_then(|key| key.to_str());
+            key.is_some_and(|key| keys.contains(key)) || recent(&traces[n].0)
+        })
+        .collect();
+    let mut kept = BTreeSet::new();
+    while let Some(n) = wanted.pop() {
+        if !kept.insert(n) {
+            continue;
+        }
+        let refs = traces[n].1.iter().flat_map(|trace| trace.paths.values());
+        for path in refs.flat_map(|archived| &archived.refs) {
+            wanted.extend(having.get(path.as_str()).into_iter().flatten());
+        }
+    }
+    let archives: BTreeSet<PathBuf> = kept
+        .iter()
+        .flat_map(|&n| traces[n].1.iter().flat_map(|trace| trace.paths.keys()))
+        .map(|path| PathBuf::from(archive_name(path)))
+        .collect();
+    let built: BTreeSet<(&str, &str)> = kept
+        .iter()
+        .filter_map(|&n| traces[n].1.as_ref())
+        .map(|trace| (trace.key.as_str(), trace.rules.as_str()))
+        .collect();
+    let wrath_kept = |relative: &Path| {
+        let Ok(bytes) = fs::read(dir.join(relative)) else {
+            return false;
+        };
+        serde_json::from_slice::<SignedWrath>(&bytes)
+            .ok()
+            .and_then(|signed| serde_json::from_str::<WrathBuild>(&signed.build).ok())
+            .is_some_and(|build| built.contains(&(build.key.as_str(), build.rules.as_str())))
+    };
+
+    let mut unused: Vec<PathBuf> = traces
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| !kept.contains(n))
+        .map(|(_, (relative, _))| relative.clone())
+        .collect();
+    let pinned = seed.map(|seed| PathBuf::from(seed_name(seed)));
+    let unkept = files("paths", 1)
+        .into_iter()
+        .filter(|relative| !archives.contains(relative))
+        .chain(
+            files("seed", 1)
+                .into_iter()
+                .filter(|relative| pinned.as_ref() != Some(relative)),
+        )
+        .chain(
+            files("wraths", 2)
+                .into_iter()
+                .filter(|relative| !wrath_kept(relative)),
+        );
+    unused.extend(unkept.filter(|relative| !recent(relative)));
+    unused.sort();
+    Ok(unused)
+}
+
+/// Removes `files`, relative to the cache directory `dir`, and the directories that leaves empty.
+pub fn remove_from(dir: &Path, files: &[PathBuf]) -> Result<(), String> {
+    for relative in files {
+        let file = dir.join(relative);
+        fs::remove_file(&file).map_err(with_path(&file))?;
+        // Directories go while they're empty, up to the cache's own ones, which stay.
+        let mut parent = file.parent();
+        while let Some(empty) = parent.filter(|p| p.parent() != Some(dir) && *p != dir) {
+            if fs::remove_dir(empty).is_err() {
+                break;
+            }
+            parent = empty.parent();
+        }
+    }
+    Ok(())
+}
+
 /// Where a cache keeps the seed tarball whose SHA-256 is `sha256`. The name is the hash, so what's
 /// fetched is checked against it and the cache needs no trust.
 fn seed_name(sha256: &str) -> String {
@@ -1463,6 +1594,89 @@ mod tests {
         let wanted = BTreeSet::from([KEY.to_owned()]);
         let pushed = push(&built, &cache, &key, Some(&wanted)).unwrap();
         assert_eq!((pushed.traces, pushed.archives, pushed.seeds), (1, 1, 0));
+    }
+
+    #[test]
+    fn a_clean_keeps_what_is_wanted_or_new_and_what_that_refers_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path();
+        let signer = SigningKeyFile::generate("home").unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(90 * 86_400);
+        let put = |relative: &str, bytes: &[u8], old: bool| {
+            let file = cache.join(relative);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, bytes).unwrap();
+            if old {
+                let file = fs::File::options().write(true).open(&file).unwrap();
+                file.set_modified(long_ago).unwrap();
+            }
+        };
+        let path = |n: u8| format!("{}{n:02}-p", &PATH[..38]);
+        let key = |n: u8| format!("{}{n:02}-k", &KEY[..38]);
+        let build = |n: u8, refs: &[u8], old: bool| {
+            let trace = Trace {
+                key: key(n),
+                rules: "r".into(),
+                record: format!("out={}", path(n)),
+                paths: BTreeMap::from([(
+                    path(n),
+                    Archived {
+                        archive: String::new(),
+                        refs: refs.iter().map(|r| path(*r)).collect(),
+                        size: 0,
+                        listing: None,
+                    },
+                )]),
+            };
+            let signed = serde_json::to_vec(&signer.sign(&trace)).unwrap();
+            put(&trace_name(&key(n), "r", "home"), &signed, old);
+            put(&archive_name(&path(n)), b"archive", old);
+        };
+        let wrath = |source: &str, n: u8| {
+            let build = WrathBuild {
+                source: source.into(),
+                key: key(n),
+                rules: "r".into(),
+            };
+            let signed = serde_json::to_vec(&signer.sign_wrath(&build)).unwrap();
+            put(&wrath_name(source, "home"), &signed, true);
+        };
+        // 1 is wanted and refers to 2; 3 is neither; 4 was pushed lately.
+        build(1, &[2], true);
+        build(2, &[], true);
+        build(3, &[], true);
+        build(4, &[], false);
+        put(&archive_name(&path(5)), b"no build has it", true);
+        put(&seed_name("pinned"), b"seed", true);
+        put(&seed_name("older"), b"seed", true);
+        put(&seed_name("newer"), b"seed", false);
+        wrath("kept", 1);
+        wrath("gone", 3);
+
+        let keys = BTreeSet::from([key(1)]);
+        let within = std::time::Duration::from_secs(30 * 86_400);
+        let unused = unused_in(cache, &keys, Some("pinned"), within).unwrap();
+        let expected: Vec<PathBuf> = [
+            archive_name(&path(3)),
+            archive_name(&path(5)),
+            seed_name("older"),
+            trace_name(&key(3), "r", "home"),
+            wrath_name("gone", "home"),
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(unused, expected);
+
+        remove_from(cache, &unused).unwrap();
+        assert!(!cache.join("traces").join(key(3)).exists());
+        assert!(!cache.join("wraths/gone").exists());
+        assert!(cache.join("traces").is_dir() && cache.join("paths").is_dir());
+        assert!(
+            unused_in(cache, &keys, Some("pinned"), within)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

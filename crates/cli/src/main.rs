@@ -926,7 +926,10 @@ fn run() -> ExitCode {
         Command::Unlock { command } => unlock::run(command),
         Command::Cache { command } => {
             // A builder for a configuration pushes what it builds too, such as wrath at its pin.
-            let current = matches!(command, cache::CacheCommand::Push { current: true, .. });
+            let current = matches!(
+                command,
+                cache::CacheCommand::Push { current: true, .. } | cache::CacheCommand::Clean { .. }
+            );
             let configured = if cli.config.is_some() && current {
                 config().and_then(|config| {
                     model(&config, &modules)

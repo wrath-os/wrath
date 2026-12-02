@@ -166,6 +166,11 @@ signed, which build is that wrath, so a machine running an older wrath fetches t
 hands over to it without reading recipes it may not understand.
 Running `cache key` again on the same file prints the table again.
 
+`wrath cache clean /srv/wrath-cache` removes what `push --current` wouldn't push now and wasn't
+pushed in the last 30 days (`--newer-than` sets how long), with `-C` as for `push`. What the
+builds it keeps refer to stays, so they can still be fetched whole. It says how much that is and
+asks first.
+
 `cache key` prints the table a machine trusts the key with. Paste it into the machine's
 configuration, and its builds fetch what they would otherwise build, from the directory or from
 whatever serves it over HTTP, such as wrath itself:

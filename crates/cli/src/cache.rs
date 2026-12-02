@@ -36,6 +36,18 @@ pub enum CacheCommand {
         #[arg(long)]
         current: bool,
     },
+    /// Remove from a cache what `push --current` wouldn't push now and wasn't pushed lately,
+    /// keeping what those builds refer to
+    Clean {
+        /// The cache: a directory `wrath cache push` filled
+        cache: PathBuf,
+        /// Also keep what was pushed within this long, such as 30d
+        #[arg(long, default_value = "30d", value_name = "DURATION")]
+        newer_than: String,
+        /// Remove it without asking first
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Serve a cache in a directory over HTTP, for machines on the network to fetch from
     Serve {
         /// The cache: a directory `wrath cache push` filled
@@ -88,31 +100,11 @@ pub fn run(
         } => {
             let key = SigningKeyFile::read(&key)?;
             // The wrath the configuration pins, which machines on an older one fetch by its source.
-            let mut wrath = None;
-            let only = if current {
-                let grapes = crate::places::grapes()?;
-                let mut keys = wrath_build::graph::every_key(&grapes, work)?;
-                if let Some(model) = configured {
-                    let value = serde_json::from_str(&model.canonical())
-                        .map_err(|e| format!("the configuration's model: {e}"))?;
-                    keys.extend(wrath_build::graph::configured_keys(&grapes, work, &value)?);
-                    let source = model.sources.get(wrath_model::WRATH_SOURCE);
-                    if let Some(source) = source.filter(|source| source.is_locked()) {
-                        wrath = wrath_build::graph::traced_as(&grapes, work, "wrath")?
-                            .map(|traced| (source.hash.clone(), traced));
-                    }
-                    if wrath.is_none() {
-                        crate::style::warning(
-                            "the wrath the lock pins isn't built here, so machines on an older \
-                             wrath can't fetch it without reading recipes; `wrath build wrath` \
-                             with this configuration builds it",
-                        );
-                    }
-                    keys.extend(wrath.iter().map(|(_, (key, _))| key.clone()));
-                }
-                Some(keys)
+            let (only, wrath) = if current {
+                let (keys, wrath) = current_keys(work, configured)?;
+                (Some(keys), wrath)
             } else {
-                None
+                (None, None)
             };
             let cache = Location::parse(&cache);
             let pushed = wrath_build::cache::push(&Lab::new(work), &cache, &key, only.as_ref())?;
@@ -140,8 +132,74 @@ pub fn run(
             }
             Ok(ExitCode::SUCCESS)
         }
+        CacheCommand::Clean {
+            cache,
+            newer_than,
+            yes,
+        } => {
+            let within = crate::generations::parse_duration(&newer_than)?;
+            let (keys, _) = current_keys(work, configured)?;
+            let seed = wrath_build::seed::pin(&Lab::new(work))?.0;
+            let within_time = std::time::Duration::from_secs(within);
+            let unused = wrath_build::cache::unused_in(&cache, &keys, Some(&seed), within_time)?;
+            if unused.is_empty() {
+                println!("the cache has nothing to remove");
+                return Ok(ExitCode::SUCCESS);
+            }
+            let bytes: u64 = unused
+                .iter()
+                .filter_map(|file| std::fs::metadata(cache.join(file)).ok())
+                .map(|meta| meta.len())
+                .sum();
+            println!(
+                "removes {}, {}, that grapes doesn't build now and weren't pushed within {}",
+                crate::counted(unused.len(), "file"),
+                crate::generations::size(bytes),
+                crate::generations::duration(within)
+            );
+            if !crate::generations::confirmed(yes, "remove them?")? {
+                println!("nothing changed");
+                return Ok(ExitCode::SUCCESS);
+            }
+            wrath_build::cache::remove_from(&cache, &unused)?;
+            println!("freed {}", crate::generations::size(bytes));
+            Ok(ExitCode::SUCCESS)
+        }
         CacheCommand::Serve { cache, listen } => serve(&cache, &listen),
     }
+}
+
+type WrathPin = Option<(String, (String, String))>;
+
+/// The keys of what grapes builds today, as `build --all` would, with what the configuration
+/// `configured` builds, and the build of wrath its lock pins, if that's built here, with its
+/// source's hash.
+fn current_keys(
+    work: &Path,
+    configured: Option<&wrath_model::Model>,
+) -> Result<(std::collections::BTreeSet<String>, WrathPin), String> {
+    let grapes = crate::places::grapes()?;
+    let mut keys = wrath_build::graph::every_key(&grapes, work)?;
+    let mut wrath = None;
+    if let Some(model) = configured {
+        let value = serde_json::from_str(&model.canonical())
+            .map_err(|e| format!("the configuration's model: {e}"))?;
+        keys.extend(wrath_build::graph::configured_keys(&grapes, work, &value)?);
+        let source = model.sources.get(wrath_model::WRATH_SOURCE);
+        if let Some(source) = source.filter(|source| source.is_locked()) {
+            wrath = wrath_build::graph::traced_as(&grapes, work, "wrath")?
+                .map(|traced| (source.hash.clone(), traced));
+        }
+        if wrath.is_none() {
+            crate::style::warning(
+                "the wrath the lock pins isn't built here, so machines on an older \
+                 wrath can't fetch it without reading recipes; `wrath build wrath` \
+                 with this configuration builds it",
+            );
+        }
+        keys.extend(wrath.iter().map(|(_, (key, _))| key.clone()));
+    }
+    Ok((keys, wrath))
 }
 
 /// Serves `cache` on `listen` until stopped.

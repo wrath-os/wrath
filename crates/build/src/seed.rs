@@ -82,7 +82,7 @@ pub fn set_pin(path: PathBuf) {
 }
 
 /// Which seed to build from: `seed.pin` holds its hash, and a URL if it can be downloaded.
-pub(crate) fn pin(lab: &Lab) -> Result<(String, Option<String>), String> {
+pub fn pin(lab: &Lab) -> Result<(String, Option<String>), String> {
     let path = PIN
         .get()
         .cloned()
