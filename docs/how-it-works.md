@@ -234,8 +234,12 @@ machine needs.
 ├── etc/            # what goes in /etc
 ├── kernel, initrd  # what boots it
 ├── init            # what the initrd starts
+├── inputs/         # every package its files were made from, such as the initrd's
 └── activation.json # what switching to it does
 ```
+
+With `inputs`, a generation keeps what its boot files were made from, so a machine can make them
+again without building, and `wrath clean` keeps those packages while the generation is kept.
 
 Generations are numbered in `/wrath/system/generations`, and `current` beside them points at the
 one the machine boots by default. `wrath history` lists them, `wrath history 7` shows what

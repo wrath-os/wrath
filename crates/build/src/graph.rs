@@ -20,7 +20,7 @@ use crate::early;
 use crate::initrd;
 use crate::sandbox;
 use crate::split;
-use crate::store::{Lab, StorePath, hex, with_path};
+use crate::store::{Lab, StorePath, hex, is_entry, with_path};
 
 fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))[..40].to_owned()
@@ -2330,8 +2330,10 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut made: BTreeMap<String, Value> = BTreeMap::new();
     let mut outputs: BTreeMap<String, String> = BTreeMap::new();
+    let mut read = BTreeSet::new();
     let (mut unresolved_parts, mut resolved_parts) = (Map::new(), Map::new());
     for action in actions {
+        packages_in(&action.resolved, &mut read);
         let (unresolved, resolved) = (key_of(&action.unresolved), key_of(&action.resolved));
         put_action(&tx, &unresolved, &action.unresolved)?;
         put_action(&tx, &resolved, &action.resolved)?;
@@ -2374,6 +2376,19 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
             }
         }
     }
+    // What the actions read is kept with the generation, though only what made its boot files
+    // may read it, so the machine has it to make them again, and an image of it carries it.
+    for entry in read {
+        let path = format!("inputs/{entry}");
+        let link = Entry::Link {
+            target: StorePath::from_hash(&entry).inside(),
+        };
+        let line = serde_json::to_string(&link).map_err(|e| e.to_string())?;
+        parts.push((path.clone(), line));
+        made.entry(path.clone())
+            .or_insert_with(|| json!({"origin": "what the actions read"}));
+        merged.entry(path).or_insert(link);
+    }
     // A generation's files can't name it, so its name follows from them.
     let contents = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
     let name = format!("{}-system", digest(contents.as_bytes()));
@@ -2405,6 +2420,19 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
         made,
         outputs,
     })
+}
+
+/// The packages an action's resolved record names, by their paths, such as
+/// `<hash>-btrfs-progs-6.17`.
+fn packages_in(record: &Value, found: &mut BTreeSet<String>) {
+    match record {
+        Value::String(text) if text.contains('-') && is_entry(text) => {
+            found.insert(text.clone());
+        }
+        Value::Array(values) => values.iter().for_each(|value| packages_in(value, found)),
+        Value::Object(fields) => fields.values().for_each(|value| packages_in(value, found)),
+        _ => {}
+    }
 }
 
 fn objects_of(lab: &Lab) -> Objects {
@@ -3125,6 +3153,24 @@ pub fn packages(repository: &Path, work: &Path, names: &[&str]) -> Result<Vec<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_packages_an_action_reads_are_found_in_its_record_and_nothing_else() {
+        let btrfs = "0123456789abcdef0123456789abcdef01234567-btrfs-progs-6.17";
+        let cryptsetup = "89abcdef0123456789abcdef0123456789abcdef-cryptsetup-2.8";
+        let record = json!({
+            "packages": {"btrfs-progs": btrfs, "kmod": [cryptsetup, btrfs]},
+            "lowering": "f".repeat(64),
+            "key": "0123456789abcdef0123456789abcdef01234567",
+            "text": "/wrath/store/x and more",
+        });
+        let mut found = BTreeSet::new();
+        packages_in(&record, &mut found);
+        assert_eq!(
+            found,
+            BTreeSet::from([btrfs.to_owned(), cryptsetup.to_owned()])
+        );
+    }
 
     #[test]
     fn what_isnt_found_is_worked_out_with_what_it_builds_with_and_nothing_above() {
