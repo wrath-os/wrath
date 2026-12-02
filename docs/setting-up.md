@@ -286,6 +286,8 @@ one running and the one that booted (after a boot fell back, those differ), plus
 the current one by default, and asks first. Anything copied into the store in the last hour stays
 too, in case a switch is about to use it. Disk images `wrath build --image` made go with their
 systems, except the copy `-o` put where you asked.
+On a machine building from a wrath checkout, `wrath clean` removes from its store what no
+build used in the last two weeks instead; `--unused-for` sets how long.
 
 ## What a good boot takes
 

@@ -106,6 +106,7 @@ wrath clean [OPTIONS]
 ```
 
 - `--keep <KEEP>`: How many generations before the current one to keep
+- `--unused-for <DURATION>`: On a builder, keep what builds used within this long, such as 14d or 12h
 - `-y, --yes`: Remove them without asking first
 - `--raw`: Also remove what packages still in use were built from before their fix-ups; a newer wrath then builds them again where it would have fixed them up again
 

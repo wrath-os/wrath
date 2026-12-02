@@ -3,6 +3,7 @@
 pub mod building;
 pub mod cache;
 pub mod chain;
+pub mod collect;
 pub mod content;
 pub mod early;
 pub mod fixup;

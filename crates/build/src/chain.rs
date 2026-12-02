@@ -2887,6 +2887,7 @@ pub(crate) fn begin(
         if readable(lab, built, &package.id)
             || (crate::cache::fetch(lab, &out, rules, &fixed)? && readable(lab, built, &package.id))
         {
+            crate::collect::touch(&fixed);
             crate::records::hint(lab, &unresolved, out.hash());
             return Ok(Begun::Built);
         }

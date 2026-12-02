@@ -508,10 +508,7 @@ pub fn remove(root: &Path, numbers: &[u32], grace: Duration) -> Result<usize, St
         if arrived_within(&path, grace) {
             continue;
         }
-        make_writable(&path);
-        fs::remove_dir_all(&path)
-            .or_else(|_| fs::remove_file(&path))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        wrath_build::collect::remove_entry(&path)?;
         removed += 1;
     }
     Ok(removed)
@@ -534,20 +531,6 @@ fn store_path(target: &Path) -> Option<StorePath> {
     let mut parts = target.strip_prefix(STORE_DIR).ok()?.components();
     let hash = parts.next()?.as_os_str().to_str()?;
     is_entry(hash).then(|| StorePath::from_hash(hash))
-}
-
-/// Store paths are read-only, so their directories are made writable before they're removed.
-fn make_writable(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return;
-    };
-    if metadata.is_dir() {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
-        for entry in fs::read_dir(path).into_iter().flatten().flatten() {
-            make_writable(&entry.path());
-        }
-    }
 }
 
 /// Removes generations `numbers` from this machine, writes the boot entries again and collects

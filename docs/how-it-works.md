@@ -135,6 +135,9 @@ A finished package goes into `/wrath/store` under a name made from a hash of wha
 On a wrath system the store is `/wrath/store`. On a machine that doesn't run wrath, it's
 `build/work/store` in the wrath checkout, which builds and the programs `wrath run` starts see
 as `/wrath/store`.
+There, `wrath clean` removes what no build used in the last two weeks (`--unused-for 3d`
+changes that), keeping each system built in that time with everything its build needed, and
+anything that came into the store in it. It says how much that is and asks first.
 
 The hash covers every file, its permissions and every directory, with the package's own path
 masked out. The same contents always land at the same path, so building something twice costs

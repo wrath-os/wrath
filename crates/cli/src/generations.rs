@@ -986,17 +986,18 @@ pub fn keep() -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Seconds from `5m`, `90s`, `1h` or `90`.
+/// Seconds from `5m`, `90s`, `1h`, `14d` or `90`.
 pub fn parse_duration(text: &str) -> Result<u64, String> {
     let (number, unit) = match text.find(|c: char| !c.is_ascii_digit()) {
         Some(at) => text.split_at(at),
         None => (text, "s"),
     };
-    let invalid = || format!("`{text}` isn't a duration such as 90s, 5m or 1h");
+    let invalid = || format!("`{text}` isn't a duration such as 90s, 5m, 1h or 14d");
     let scale = match unit {
         "s" => 1,
         "m" => 60,
         "h" => 3600,
+        "d" => 86_400,
         _ => return Err(invalid()),
     };
     match number.parse::<u64>() {
@@ -1008,6 +1009,7 @@ pub fn parse_duration(text: &str) -> Result<u64, String> {
 /// Seconds as people say them: `5 minutes`, `90 seconds`.
 fn duration(seconds: u64) -> String {
     let (n, unit) = match seconds {
+        s if s % 86_400 == 0 => (s / 86_400, "day"),
         s if s % 3600 == 0 => (s / 3600, "hour"),
         s if s % 60 == 0 => (s / 60, "minute"),
         s => (s, "second"),
@@ -1021,8 +1023,9 @@ fn duration(seconds: u64) -> String {
 
 /// Removes old generations, keeping the current one and the `keep` before it, and what only
 /// they used, after saying which and asking, then what the builder left in its work directory.
-/// A machine with no generations, such as one building from a checkout, only gets the latter.
-pub fn clean(keep: usize, yes: bool, raw: bool) -> Result<ExitCode, String> {
+/// A builder's own store, such as a checkout's, loses what no build used within `unused_for`
+/// seconds.
+pub fn clean(keep: usize, unused_for: u64, yes: bool, raw: bool) -> Result<ExitCode, String> {
     if here::here_in_store() {
         let generations = here::history()?;
         let old = to_remove(&generations, keep);
@@ -1047,6 +1050,9 @@ pub fn clean(keep: usize, yes: bool, raw: bool) -> Result<ExitCode, String> {
     let work = crate::places::work();
     if work.is_dir() {
         let lab = wrath_build::store::Lab::new(&work);
+        if !in_machine_store(&work) && !collect_unused(&lab, unused_for, yes)? {
+            return Ok(ExitCode::SUCCESS);
+        }
         let forgotten = wrath_build::chain::forget_raw_outputs(&lab, raw)?;
         if forgotten > 0 {
             println!(
@@ -1064,6 +1070,44 @@ pub fn clean(keep: usize, yes: bool, raw: bool) -> Result<ExitCode, String> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Whether `work`'s store is this machine's, which its generations keep.
+fn in_machine_store(work: &Path) -> bool {
+    std::fs::canonicalize(work.join("store"))
+        .is_ok_and(|store| store == Path::new(wrath_build::store::STORE_DIR))
+}
+
+/// Removes what no build in `lab` used within `unused_for` seconds, after saying how much it is
+/// and asking. Says whether to go on, which it doesn't when told not to remove them.
+fn collect_unused(
+    lab: &wrath_build::store::Lab,
+    unused_for: u64,
+    yes: bool,
+) -> Result<bool, String> {
+    let within = std::time::Duration::from_secs(unused_for);
+    let unused = wrath_build::collect::unused(lab, within)?;
+    let kept = duration(unused_for);
+    if unused.is_empty() {
+        println!("every store path was used within {kept}");
+        return Ok(true);
+    }
+    let bytes: u64 = unused
+        .iter()
+        .map(|path| wrath_build::collect::size(&lab.on_host(path)))
+        .sum();
+    println!(
+        "removes {}, {}, that no build used within {kept}",
+        crate::counted(unused.len(), "store path"),
+        size(bytes),
+    );
+    if !confirmed(yes, "remove them?")? {
+        println!("nothing changed");
+        return Ok(false);
+    }
+    wrath_build::collect::remove(lab, &unused)?;
+    println!("freed {}", size(bytes));
+    Ok(true)
 }
 
 /// Removes the disk images builds left in `work`, and says how many and how many bytes. Each build
@@ -1751,13 +1795,15 @@ mod tests {
     fn tries_last_as_long_as_asked() {
         assert_eq!(parse_duration("90"), Ok(90));
         assert_eq!(parse_duration("90s"), Ok(90));
+        assert_eq!(parse_duration("14d"), Ok(14 * 86_400));
         assert_eq!(parse_duration("5m"), Ok(300));
         assert_eq!(parse_duration("1h"), Ok(3600));
-        for bad in ["", "0", "5d", "m", "-5m", "1.5h"] {
+        for bad in ["", "0", "5w", "m", "-5m", "1.5h"] {
             assert!(parse_duration(bad).is_err(), "{bad}");
         }
         assert_eq!(duration(300), "5 minutes");
         assert_eq!(duration(3600), "1 hour");
+        assert_eq!(duration(14 * 86_400), "14 days");
         assert_eq!(duration(90), "90 seconds");
     }
 

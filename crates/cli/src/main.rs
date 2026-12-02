@@ -208,6 +208,9 @@ enum Command {
         /// How many generations before the current one to keep
         #[arg(long, default_value_t = 3)]
         keep: usize,
+        /// On a builder, keep what builds used within this long, such as 14d or 12h
+        #[arg(long, default_value = "14d", value_name = "DURATION")]
+        unused_for: String,
         /// Remove them without asking first
         #[arg(short, long)]
         yes: bool,
@@ -794,7 +797,13 @@ fn run() -> ExitCode {
             [number] => generations::changes_in(*number),
             [from, to, ..] => generations::diff(*from, *to),
         },
-        Command::Clean { keep, yes, raw } => generations::clean(keep, yes, raw),
+        Command::Clean {
+            keep,
+            unused_for,
+            yes,
+            raw,
+        } => generations::parse_duration(&unused_for)
+            .and_then(|unused_for| generations::clean(keep, unused_for, yes, raw)),
         Command::Rollback { generation } => generations::rollback(generation),
         Command::Run { package, args } => package_context(cli.config.as_deref(), &modules)
             .and_then(|(model, _)| run::run(model, &package, &args)),
