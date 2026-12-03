@@ -188,10 +188,10 @@ error: `grim` Failed after 4 s, see build/work/logs/grim.log
 Once it builds:
 
 ```sh
-wrath build grim --check        # its smoke commands, and its own tests in a build thrown away
+wrath build grim --check        # no build logs left in it, its smoke commands, its own tests
 wrath dev lint                  # locks up to date, files where they go, no target written out
 wrath dev lint --redundant grim # dependencies it lists that another one also brings
-wrath dev repro grim            # build it again as someone else and compare
+wrath dev repro grim            # build it again in a VM a year ahead and compare
 wrath dev outdated              # every recipe against upstream's newest release
 ```
 

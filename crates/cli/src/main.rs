@@ -183,7 +183,8 @@ enum Command {
         /// moved there instead
         #[arg(short = 'o', long = "link", value_name = "PATH")]
         link: Option<PathBuf>,
-        /// Then run each package's smoke commands, and its own tests in a build of it thrown away
+        /// Then check each package: no build logs among what it installs, its smoke commands, and
+        /// its own tests in a build of it thrown away
         #[arg(long, requires = "packages")]
         check: bool,
         /// The variant the VM tests drive
@@ -1257,9 +1258,6 @@ fn context(root: &Path, image_override: Option<PathBuf>) -> Result<RunContext, S
 
 /// Prints each check `build --check` ran, and fails when any did.
 fn show_checked(checked: &[wrath_build::building::Checked]) -> Result<ExitCode, String> {
-    if checked.is_empty() {
-        println!("nothing to check: these recipes have no smoke commands or tests");
-    }
     let mut failed = false;
     for check in checked {
         if check.passed {

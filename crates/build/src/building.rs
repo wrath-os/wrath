@@ -240,18 +240,20 @@ fn tools_only(prepared: &Prepared) -> Result<View, String> {
     Ok(View { dir })
 }
 
-/// One smoke command or test run of a package, from `wrath build --check`.
+/// One check of a package, from `wrath build --check`: its build logs, a smoke command or a test
+/// run.
 pub struct Checked {
     pub id: String,
-    /// The command, or what was being built.
+    /// The command, or what was being built or checked.
     pub what: String,
     pub passed: bool,
-    /// Where its output is.
+    /// Where its output is, or the build logs found.
     pub log: String,
 }
 
-/// Builds the packages `ids` and checks each: its smoke commands run on what was built, and its
-/// own tests, when its recipe has them, run in a build of it made again and thrown away.
+/// Builds the packages `ids` and checks each: no build logs among what it installs, its smoke
+/// commands run on what was built, and its own tests, when its recipe has them, run in a build of
+/// it made again and thrown away.
 pub fn check_packages(
     repository: &Path,
     work: &Path,
@@ -267,6 +269,13 @@ pub fn check_packages(
             .iter()
             .find(|package| package.id == *id)
             .ok_or_else(|| format!("there's no recipe for `{id}`"))?;
+        let logs = build_logs(&lab, &built, id)?;
+        checked.push(Checked {
+            id: (*id).to_owned(),
+            what: "leaves no build logs in what it installs".to_owned(),
+            passed: logs.is_empty(),
+            log: logs.join(" "),
+        });
         let mut checks = Vec::new();
         for (index, command) in package.smoke.iter().enumerate() {
             let name = format!("{id}-smoke-{index}");
@@ -289,6 +298,51 @@ pub fn check_packages(
         }));
     }
     Ok(checked)
+}
+
+/// Files a build writes about itself that installs sometimes copy along: they name temporary files
+/// and times, so a package with one comes out different each build, and nothing reads them.
+const BUILD_LOGS: [&str; 5] = [
+    "config.log",
+    "mkmf.log",
+    "CMakeError.log",
+    "CMakeOutput.log",
+    "CMakeConfigureLog.yaml",
+];
+
+/// The build logs in the outputs of `id`, as each output's name and the file under it.
+fn build_logs(lab: &Lab, built: &Built, id: &str) -> Result<Vec<String>, String> {
+    let outputs: Vec<&StorePath> = match built.outputs.get(id) {
+        Some(outputs) => outputs.values().collect(),
+        None => built.paths.get(id).into_iter().collect(),
+    };
+    let mut found = Vec::new();
+    for output in outputs {
+        let root = lab.on_host(output);
+        let mut pending = vec![root.clone()];
+        while let Some(dir) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries {
+                let entry = entry.map_err(with_path(&dir))?;
+                let path = entry.path();
+                let kind = entry.file_type().map_err(with_path(&path))?;
+                if kind.is_dir() {
+                    pending.push(path);
+                } else if BUILD_LOGS.iter().any(|log| entry.file_name() == *log) {
+                    let under = path.strip_prefix(&root).unwrap_or(&path);
+                    found.push(format!(
+                        "{}/{}",
+                        output.name().unwrap_or(output.hash()),
+                        under.display()
+                    ));
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn passed(check: &Check) -> bool {
@@ -724,6 +778,33 @@ pub(crate) fn build_and_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_logs_left_in_any_output_are_found_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path());
+        let out = StorePath::from_hash("0123456789abcdef0123456789abcdef01234567-ruby-4.0");
+        let lib = StorePath::from_hash("89abcdef0123456789abcdef0123456789abcdef-ruby-4.0");
+        let gem = lab.on_host(&lib).join("lib/gems/bigdecimal/ext");
+        fs::create_dir_all(&gem).unwrap();
+        fs::write(gem.join("mkmf.log"), "cc -o /tmp/cc1234.o").unwrap();
+        fs::write(gem.join("extconf.rb"), "").unwrap();
+        fs::create_dir_all(lab.on_host(&out).join("bin")).unwrap();
+        fs::write(lab.on_host(&out).join("bin/ruby"), "").unwrap();
+        let mut built = Built::default();
+        built.paths.insert("ruby".into(), out.clone());
+        assert!(build_logs(&lab, &built, "ruby").unwrap().is_empty());
+        built.outputs.insert(
+            "ruby".into(),
+            [
+                (crate::split::Class::Out, out),
+                (crate::split::Class::Lib, lib),
+            ]
+            .into(),
+        );
+        let found = build_logs(&lab, &built, "ruby").unwrap();
+        assert_eq!(found, ["ruby-4.0/lib/gems/bigdecimal/ext/mkmf.log"]);
+    }
 
     /// Packages `zlib`, `curl` (needing zlib), `jq` and `git` (needing curl), in that order.
     fn chain_of_four(dir: &Path) -> Vec<Package> {
