@@ -1351,7 +1351,17 @@ fn repro_in_vm(root: &Path, packages: &[String]) -> Result<ExitCode, String> {
     }
     let report_at = log.find("# Reproduction").unwrap_or(log.len());
     print!("{}", &log[..report_at]);
-    copy_tree(&out.join("diffs"), &places::work().join("diffs"))?;
+    // What the packages compared now differed in before goes, so only this run's is kept.
+    let diffs = places::work().join("diffs");
+    let stale: Vec<PathBuf> = if packages.is_empty() {
+        vec![diffs.clone()]
+    } else {
+        packages.iter().map(|id| diffs.join(id)).collect()
+    };
+    for dir in stale.iter().filter(|dir| dir.exists()) {
+        fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    copy_tree(&out.join("diffs"), &diffs)?;
     if out.join("logs").is_dir() {
         println!(
             "the second builds' logs are in {}",

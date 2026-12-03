@@ -147,6 +147,8 @@ fn compare_rebuild(
     crate::building::build_and_finish(lab, repository, package, seed, sources, built)
         .map_err(|e| format!("{}: not built: {e}", package.id))?;
     let mut result = Reproduction::new(package);
+    // Only what differs this time is kept.
+    chain::remove(&lab.work.join("diffs").join(&package.id))?;
     let path = built.paths[&package.id].clone();
     let first = built
         .outputs
