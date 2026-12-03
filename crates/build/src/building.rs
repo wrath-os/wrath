@@ -6,6 +6,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::chain::{self, Built, Package, Prepared, Sources};
 use crate::fixup;
@@ -19,6 +20,13 @@ struct Check {
     status: Status,
     log: String,
 }
+
+/// A smoke runs a program once, so one still going after this has hung, as a server waiting for
+/// input that never ends would.
+const SMOKE_LIMITS: Limits = Limits {
+    total: Some(Duration::from_secs(5 * 60)),
+    silence: Duration::from_secs(5 * 60),
+};
 
 /// Runs `command` from the package's final location with no view and no `/usr`.
 fn run_final(
@@ -53,7 +61,7 @@ fn run_final(
             build_dir: dir.join("build"),
             log: log.clone(),
             env: BTreeMap::from([("PATH".to_owned(), bins), ("OUT".to_owned(), out.inside())]),
-            limits: Limits::DEFAULT,
+            limits: SMOKE_LIMITS,
             links: vec![(format!("{}/bin/bash", seed.inside()), "/bin/sh".to_owned())],
             at: None,
         },
