@@ -3157,6 +3157,10 @@ fn build_package(
 pub(crate) fn run(lab: &Lab, pending: &Pending) -> Result<sandbox::Outcome, String> {
     if !pending.from_raw {
         let outcome = sandbox::run_shown(lab, &pending.step, Some(("build", "built")))?;
+        keep_found(
+            &pending.step.build_dir,
+            &pending.step.log.with_extension("configure"),
+        );
         // Kept here, outside anything a caller holds: compressing a big package takes a while.
         if outcome.status == Status::Passed && pending.done.is_some() {
             keep_raw_output(lab, &pending.out)?;
@@ -3171,6 +3175,27 @@ pub(crate) fn run(lab: &Lab, pending: &Pending) -> Result<sandbox::Outcome, Stri
         exit_code: Some(0),
         milliseconds: 0,
     })
+}
+
+/// Files configure steps leave that say what they found and decided.
+const FOUND: &[&str] = &["config.log", "config.h", "CMakeCache.txt", "meson-log.txt"];
+
+/// Keeps what a build's configure steps found in `to`, by where in the build tree, so a build
+/// that fails or comes out different can be looked into after its tree is gone.
+fn keep_found(build_dir: &Path, to: &Path) {
+    let _ = remove(to);
+    let files = crate::fixup::files_under(build_dir).unwrap_or_default();
+    let found = files.iter().filter(|file| {
+        file.file_name()
+            .is_some_and(|name| FOUND.iter().any(|f| name == *f))
+    });
+    for file in found {
+        let kept = to.join(file.strip_prefix(build_dir).unwrap_or(file));
+        if let Some(parent) = kept.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::copy(file, kept);
+    }
 }
 
 /// Where what the build at `out` made is kept, as it came out of its sandbox.
@@ -3558,6 +3583,37 @@ fn duration(text: &str) -> Result<std::time::Duration, String> {
         .ok_or_else(invalid)?;
     let count: u64 = number.parse().map_err(|_| invalid())?;
     Ok(std::time::Duration::from_secs(count * seconds))
+}
+
+#[cfg(test)]
+mod found_tests {
+    use super::*;
+
+    #[test]
+    fn what_configure_found_is_kept_by_where_it_was_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let (build, to) = (dir.path().join("build"), dir.path().join("gdb.configure"));
+        for (file, text) in [
+            ("config.log", "top"),
+            ("gdb/config.h", "sub"),
+            ("gdb/main.o", ""),
+        ] {
+            fs::create_dir_all(build.join(file).parent().unwrap()).unwrap();
+            fs::write(build.join(file), text).unwrap();
+        }
+        fs::create_dir_all(to.join("old")).unwrap();
+        keep_found(&build, &to);
+        assert_eq!(fs::read_to_string(to.join("config.log")).unwrap(), "top");
+        assert_eq!(fs::read_to_string(to.join("gdb/config.h")).unwrap(), "sub");
+        assert!(!to.join("gdb/main.o").exists());
+        assert!(
+            !to.join("old").exists(),
+            "a build replaces what the one before kept"
+        );
+        // A build that made no tree keeps nothing and fails nothing.
+        keep_found(&dir.path().join("gone"), &to);
+        assert!(!to.exists());
+    }
 }
 
 #[cfg(test)]
