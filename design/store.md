@@ -132,8 +132,9 @@ seed holds the store paths of the chain that made it. Packing those out would ma
 ### Configuration is actions too
 
 A file, a unit and a generation are actions with records and outputs, the same as packages, run
-in-process. Each action has an unresolved key, known before anything runs, and a resolved key.
-Where it came from is stored beside it and never hashed, so a worker needs only the record.
+in-process. Each action is keyed by its record: the paths of the packages it reads and the code that
+lowers it. Where it came from is stored beside it and never hashed, so a worker needs only the
+record.
 
 A one-line change to a real wrath configuration reran 2 of 27 actions and took about 90 ms apart
 from an unoptimized package lookup (step 15). Records live in SQLite.

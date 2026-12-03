@@ -1,6 +1,7 @@
 # 0041: Builds are found by their recipes first
 
-Status: accepted, 2026-11-16.
+Status: accepted, 2026-11-16. Replaced by 0050, 2026-12-03: hints named builds that a sandbox
+change had made stale.
 
 ## Context
 
