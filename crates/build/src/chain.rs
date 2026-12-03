@@ -1525,6 +1525,7 @@ pub(crate) fn load(repository: &Path, recipes: &str) -> Result<Vec<Package>, Str
             for source in &mut package.sources {
                 source.url = expand(&source.url, package.version.as_deref(), &arch_name);
             }
+            package.script = with_version(&package.script, package.version.as_deref());
             package
                 .with_option_defaults()
                 .map_err(|e| format!("{}: {e}", path.display()))
@@ -1982,7 +1983,8 @@ impl Package {
         let version = self.version.clone().unwrap_or_default();
         let target = wrath_starlark::style::Target { arch: ARCH, os: OS };
         let record = style.run(&self.id, &version, target, &set, read)?;
-        self.script.push_str(&record.script);
+        self.script
+            .push_str(&with_version(&record.script, self.version.as_deref()));
         let listed = self.dep_ids()?;
         for dep in record.deps {
             if !listed.contains(&dep) {
@@ -2086,6 +2088,27 @@ fn expand(url: &str, version: Option<&str>, arch_name: &str) -> String {
         .replace("{triple}", TRIPLE)
 }
 
+/// `script` with each `{version}` the recipe's version, as in its sources; a shell's `${version}`
+/// is left alone.
+fn with_version(script: &str, version: Option<&str>) -> String {
+    let Some(version) = version else {
+        return script.to_owned();
+    };
+    let mut out = String::with_capacity(script.len());
+    let mut rest = script;
+    while let Some(at) = rest.find("{version}") {
+        out.push_str(&rest[..at]);
+        out.push_str(if rest[..at].ends_with('$') {
+            "{version}"
+        } else {
+            version
+        });
+        rest = &rest[at + "{version}".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The release series a version belongs to, as GNOME names its download directories: `2.84` for
 /// `2.84.4`, and the major version alone from 40 on, so `51` for `51.1`.
 fn series(version: &str) -> String {
@@ -2116,6 +2139,16 @@ mod series_tests {
         assert_eq!(super::series("1.10.8"), "1.10");
         assert_eq!(super::series("51.1"), "51");
         assert_eq!(super::series("7"), "7");
+    }
+
+    #[test]
+    fn a_script_has_the_version_where_it_says_so_but_not_in_a_shell_variable() {
+        let script = "make VERSION={version}\necho ${version} v{version}\n";
+        assert_eq!(
+            super::with_version(script, Some("2.1")),
+            "make VERSION=2.1\necho ${version} v2.1\n"
+        );
+        assert_eq!(super::with_version(script, None), script);
     }
 
     #[test]
