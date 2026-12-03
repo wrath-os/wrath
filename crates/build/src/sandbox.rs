@@ -132,12 +132,16 @@ const PASSWD: &str = "root:x:0:0::/build:/bin/sh\nbuild:x:1000:1000::/build:/bin
 const GROUP: &str = "root:x:0:\nbuild:x:1000:\n";
 const HOSTS: &str = "127.0.0.1 localhost\n::1 localhost\n";
 
-/// The environment every step starts from.
-const FIXED_ENVIRONMENT: [(&str, &str); 8] = [
+/// The environment every step starts from. Perl and Python order their hashes at random unless
+/// told a seed, and what a build writes in that order would differ each build.
+const FIXED_ENVIRONMENT: [(&str, &str); 11] = [
     ("HOME", "/build"),
     ("LANG", "C"),
     ("LC_ALL", "C"),
     ("PATH", "/usr/bin"),
+    ("PERL_HASH_SEED", "0"),
+    ("PERL_PERTURB_KEYS", "0"),
+    ("PYTHONHASHSEED", "0"),
     ("SHELL", "/bin/sh"),
     ("SOURCE_DATE_EPOCH", "1"),
     ("TERM", "dumb"),
@@ -148,11 +152,15 @@ const FIXED_ENVIRONMENT: [(&str, &str); 8] = [
 /// builds' keys have it.
 const LAYOUT: &str = "1";
 
+/// Every step runs with its memory at the same addresses each time, as `setarch -R` arranges: an
+/// interpreter that orders things by where they are in memory then orders them the same way.
+const ADDRESSES: &str = "fixed";
+
 /// What every step has besides what it's given, for builds' keys: its fixed environment, its
 /// `/etc` and how its filesystem is laid out. Who it runs as is left out, as builds mustn't depend
 /// on it.
 pub(crate) fn fixed() -> String {
-    format!("{FIXED_ENVIRONMENT:?} {PASSWD:?} {GROUP:?} {HOSTS:?} {LAYOUT}")
+    format!("{FIXED_ENVIRONMENT:?} {PASSWD:?} {GROUP:?} {HOSTS:?} {LAYOUT} {ADDRESSES}")
 }
 
 fn arg(args: &mut Vec<String>, parts: &[&str]) {
@@ -328,7 +336,8 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
 
     crate::store::usual_umask();
     let start = Instant::now();
-    let mut child = Command::new("bwrap")
+    let mut child = Command::new("setarch")
+        .args(["-R", "bwrap"])
         .args(bwrap_args(lab, step, &etc))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -336,8 +345,8 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
         .spawn()
         .map_err(|e| {
             format!(
-                "cannot run bwrap: {e}; builds run in a sandbox that bubblewrap makes, so it \
-                 needs to be installed"
+                "cannot run setarch: {e}; builds run in a sandbox that bubblewrap makes, started \
+                 by setarch from util-linux, so both need to be installed"
             )
         })?;
     let output = Output {

@@ -102,12 +102,13 @@ from exactly the dependencies the recipe lists. So a build can't quietly pick up
 happens to be installed, which is the most common way builds stop being reproducible. If a
 dependency is missing, the build fails and the hint says which recipe has it.
 
-Every build sees the same host name, user and environment, with `SOURCE_DATE_EPOCH` set, and
-every file in the store has the same time, so a package copied, cached or put in an image is the
-same bytes on any machine. `wrath dev repro` builds a package a second time in a VM whose clock
-is a year ahead, as another user with fewer cores, and lists the files that came out different.
-`--here` builds the second time on the machine itself, with the clock moved by libfaketime where
-a build can load it.
+Every build sees the same host name, user and environment, with `SOURCE_DATE_EPOCH` set and Perl
+and Python told a seed for their hashes. Its memory is at the same addresses every time, so
+nothing it orders by address comes out in another order. Every file in the store has the same
+time, so a package copied, cached or put in an image is the same bytes on any machine.
+`wrath dev repro` builds a package a second time in a VM whose clock is a year ahead, as another
+user with fewer cores, and lists the files that came out different. `--here` builds the second
+time on the machine itself, with the clock moved by libfaketime where a build can load it.
 
 Builds start from a seed: a small, pinned set of prebuilt compilers. From there wrath builds its
 own gcc, glibc and binutils, and everything else builds with those. Rust and Go are still

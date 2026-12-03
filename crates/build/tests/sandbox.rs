@@ -157,6 +157,19 @@ fn the_host_environment_does_not_reach_a_step() {
     assert!(log.contains("SOURCE_DATE_EPOCH=1\n"), "{log}");
     assert!(log.contains("PATH=/usr/bin\n"), "{log}");
     assert!(log.contains("TZ=UTC\n"), "{log}");
+    assert!(log.contains("PYTHONHASHSEED=0\n"), "{log}");
+    assert!(log.contains("PERL_HASH_SEED=0\n"), "{log}");
+}
+
+#[test]
+fn a_step_runs_with_its_memory_at_the_same_addresses_each_time() {
+    let fixture = Fixture::new();
+    // The kernel's ADDR_NO_RANDOMIZE, in the hex /proc gives.
+    let personality = fixture.output("cat /proc/self/personality");
+    let flags = u32::from_str_radix(personality.trim(), 16).unwrap();
+    assert_ne!(flags & 0x0040000, 0, "{personality}");
+    let maps = || fixture.output("grep -m1 stack /proc/self/maps");
+    assert_eq!(maps(), maps());
 }
 
 #[test]

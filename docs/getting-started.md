@@ -9,8 +9,9 @@ the first build runs.
 A Linux machine on x86_64 with KVM, and these on it:
 
 - Rust, to build wrath itself
-- bubblewrap, curl, git, tar and xz, which the builder uses to fetch and build in a sandbox
-- dosfstools, mtools, e2fsprogs and util-linux, to make the disk image
+- bubblewrap, curl, git, tar, xz and util-linux, which the builder uses to fetch and build in a
+  sandbox
+- dosfstools, mtools and e2fsprogs, to make the disk image
 - QEMU and OVMF (UEFI firmware for QEMU), to boot it
 
 If you use [devenv](https://devenv.sh), `devenv shell` in the repository has all of it, and sets
