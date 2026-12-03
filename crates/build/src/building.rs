@@ -461,11 +461,7 @@ impl Dry {
         crate::progress::planning(ordered.len());
         let worked_out = levels(ordered).and_then(|levels| {
             for level in levels {
-                dry.prefetch(lab, repository, &level)?;
-                for package in &level {
-                    dry.add(lab, repository, package)?;
-                    crate::progress::planned_one();
-                }
+                dry.add_level(lab, repository, &level)?;
             }
             Ok(())
         });
@@ -476,25 +472,35 @@ impl Dry {
         Ok(dry)
     }
 
-    /// Asks the caches at once about the packages of `level`, which depend on none of each other,
-    /// so working each out after asks nothing. Their keys are worked out on a copy of what's
-    /// built, and a key that comes out wrong costs a question and nothing else.
-    fn prefetch(&mut self, lab: &Lab, repository: &Path, level: &[Package]) -> Result<(), String> {
-        let mut built = self.built.clone();
+    /// Works out the packages of `level`, which depend on none of each other, asking the caches
+    /// at once about those that aren't here. Each key is worked out once, apart from those of
+    /// packages that weren't here, which are worked out again once the caches have answered.
+    fn add_level(&mut self, lab: &Lab, repository: &Path, level: &[Package]) -> Result<(), String> {
+        let mut here = BTreeSet::new();
         let wanted = chain::collect_wanted(|| {
             for package in level {
                 let after_missing = package
                     .dep_ids()
                     .is_ok_and(|deps| deps.iter().any(|dep| self.missing.contains_key(dep)));
-                if !after_missing {
-                    let sources = &mut self.sources;
-                    let _ = chain::begin(
-                        lab, repository, package, &self.seed, sources, &mut built, false,
-                    );
+                if after_missing {
+                    continue;
+                }
+                let (built, sources) = (&mut self.built, &mut self.sources);
+                let begun =
+                    chain::begin(lab, repository, package, &self.seed, sources, built, false);
+                if matches!(begun, Ok(chain::Begun::Built)) {
+                    here.insert(package.id.as_str());
                 }
             }
         });
-        crate::cache::prefetch(lab, &wanted)
+        crate::cache::prefetch(lab, &wanted)?;
+        for package in level {
+            if !here.contains(package.id.as_str()) {
+                self.add(lab, repository, package)?;
+            }
+            crate::progress::planned_one();
+        }
+        Ok(())
     }
 
     /// Works out `package` too, after everything it depends on.
