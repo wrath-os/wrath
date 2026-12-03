@@ -33,7 +33,11 @@ pub fn modules(text: &str) -> (Vec<String>, Vec<String>) {
     // A line ending in a backslash goes on on the next, as pkg-config reads it.
     let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
     for line in joined.lines() {
-        let line = line.trim();
+        // A `#` starts a comment, wherever it is on the line.
+        let line = line
+            .split_once('#')
+            .map_or(line, |(before, _)| before)
+            .trim();
         // A field is `Name: value`, a variable `name=value`, whichever separator comes first.
         let Some(at) = line.find([':', '=']) else {
             continue;
@@ -179,18 +183,42 @@ fn add(requirements: &mut Requirements, id: &str, private: bool) {
         .or_insert(private);
 }
 
-/// The headers `#include <...>` lines in `text` name.
+/// The headers `#include <...>` lines in `text` name, leaving out those in an `#if`, `#elif` or
+/// `#else` branch, which pick a compiler or platform, such as IBM's `<builtins.h>`. An `#ifdef`
+/// or `#ifndef`, as include guards are, keeps what's inside.
 fn included(text: &str) -> Vec<&str> {
-    text.lines()
-        .filter_map(|line| {
-            let rest = line.trim_start().strip_prefix('#')?.trim_start();
-            let rest = rest
-                .strip_prefix("include")?
-                .trim_start()
-                .strip_prefix('<')?;
-            rest.split_once('>').map(|(name, _)| name)
-        })
-        .collect()
+    // For each open conditional, whether the branch being read is one that picks.
+    let mut picking: Vec<bool> = Vec::new();
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let Some(directive) = line.trim_start().strip_prefix('#').map(str::trim_start) else {
+            continue;
+        };
+        let word = directive
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or("");
+        match word {
+            "ifdef" | "ifndef" => picking.push(false),
+            "if" => picking.push(true),
+            "elif" | "else" | "elifdef" | "elifndef" => {
+                if let Some(last) = picking.last_mut() {
+                    *last = true;
+                }
+            }
+            "endif" => {
+                picking.pop();
+            }
+            "include" if !picking.contains(&true) => {
+                let rest = directive["include".len()..].trim_start();
+                if let Some((name, _)) = rest.strip_prefix('<').and_then(|r| r.split_once('>')) {
+                    found.push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 /// The directories under `include` a `.pc` file's `Cflags` add with `-I`, such as `glib-2.0`.
@@ -321,6 +349,14 @@ mod tests {
         assert_eq!(public, ["glib-2.0"]);
         assert!(private.is_empty());
         assert_eq!(modules("Name: none\n"), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_comment_goes_to_the_end_of_its_line() {
+        let (public, private) =
+            modules("# made by hand\nRequires: # nettle\nRequires.private:  nettle\n");
+        assert!(public.is_empty());
+        assert_eq!(private, ["nettle"]);
     }
 
     #[test]
@@ -503,6 +539,14 @@ mod tests {
             )
             .file("qalc", "include/libqalculate/Calc.h", "");
         fixture
+    }
+
+    #[test]
+    fn an_include_in_a_branch_that_picks_a_compiler_is_left_out() {
+        let text = "#ifndef GUARD\n#include <glib.h>\n#ifdef HAVE_GMP\n#  include <gmp.h>\n#endif\n\
+            #if defined(__xlC__)\n#include <builtins.h>\n#elif 1\n#include <a.h>\n#else\n\
+            #include <b.h>\n#endif\n#include \"own.h\"\n#include <stdio.h>\n#endif\n";
+        assert_eq!(included(text), ["glib.h", "gmp.h", "stdio.h"]);
     }
 
     #[test]
