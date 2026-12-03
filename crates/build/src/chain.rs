@@ -236,24 +236,6 @@ fn colon() -> String {
     ":".to_owned()
 }
 
-/// The search paths a package declares, for its key worked out before anything is built. They
-/// change what its dependents build with, not what it builds, so its build key leaves them out.
-/// Every dependent's unresolved key has its dependencies', so one that only a requirement brings
-/// into a view is covered too.
-fn declared_parts(declared: &[SearchPath]) -> Vec<Vec<u8>> {
-    declared
-        .iter()
-        .map(|search| {
-            let SearchPath {
-                variable,
-                files,
-                separator,
-            } = search;
-            format!("declares {variable} {files:?} {separator}").into_bytes()
-        })
-        .collect()
-}
-
 /// The search path variables a build with `deps` gets: those every dependency in its view
 /// declares, each listing the directories of its `files` among the dependencies' outputs, by
 /// where they are inside the sandbox. `declared` gives a dependency's declarations, and `has`
@@ -711,11 +693,10 @@ fn loader_name() -> &'static str {
     LOADER.rsplit_once('/').map_or(LOADER, |(_, name)| name)
 }
 
-/// A package's action, as a record, under both of its keys.
+/// A package's action, as a record, under its key.
 #[derive(Debug, Clone)]
 pub struct PackageRecord {
-    pub unresolved: String,
-    pub resolved: String,
+    pub key: String,
     pub text: serde_json::Value,
 }
 
@@ -723,8 +704,6 @@ pub struct PackageRecord {
 #[derive(Debug, Default, Clone)]
 pub struct Built {
     pub paths: BTreeMap<String, StorePath>,
-    /// The key each package has before anything is built.
-    pub unresolved: BTreeMap<String, String>,
     /// The outputs of each package that was split.
     pub outputs: BTreeMap<String, split::Outputs>,
     /// The action record of each package seen.
@@ -782,14 +761,6 @@ impl Built {
             .map(StorePath::hash)
             .collect::<Vec<_>>()
             .join(" ")
-    }
-
-    /// What names package `id` in unresolved keys. The seed has no key, so its path stands in.
-    pub fn unresolved_or_path(&self, id: &str) -> String {
-        self.unresolved
-            .get(id)
-            .cloned()
-            .unwrap_or_else(|| self.paths[id].hash().to_owned())
     }
 }
 
@@ -2371,91 +2342,13 @@ pub(crate) fn content_addressed(package: &Package) -> bool {
     !package.is_boot()
 }
 
-/// Fills in `package`, whose unresolved key is `key`, from the build that key was last worked out
-/// as, when that build is recorded (0041). Nothing about its dependencies is read, so it needs none
-/// of them. Its paths needn't be in the store when a cache traced them: what reads them brings
-/// them in. With `running`, for a system nothing is built for, only the outputs that run need be
-/// there: a machine installed from an image has those and no others, such as documentation.
-/// Says whether it was found.
-pub(crate) fn found_by_recipe(
-    lab: &Lab,
-    package: &Package,
-    key: &str,
-    running: bool,
-    built: &mut Built,
-) -> Result<bool, String> {
-    let Some(resolved) = crate::records::hinted(lab, key) else {
-        return Ok(false);
-    };
-    let out = StorePath::from_hash(&resolved);
-    let moved = content_addressed(package);
-    let Ok(record) = fs::read_to_string(crate::fixup::fixed_record(lab, &out, moved)) else {
-        return Ok(false);
-    };
-    let mut found = Built::default();
-    if moved {
-        if !record
-            .split_whitespace()
-            .any(|part| part.starts_with("out="))
-        {
-            return Ok(false);
-        }
-        remember_outputs(&mut found, package, record.trim());
-    } else {
-        found.paths.insert(package.id.clone(), out.clone());
-    }
-    let id = &package.id;
-    // A record that came with a system, for paths neither here nor traced, is no shortcut:
-    // nothing would bring them in, so the package is looked up as if unrecorded.
-    let there = if running {
-        found
-            .run_outputs(id)
-            .iter()
-            .all(|path| here_or_traced(lab, path))
-    } else {
-        readable(lab, &found, id)
-    };
-    if !there {
-        return Ok(false);
-    }
-    built.paths.insert(id.clone(), found.paths[id].clone());
-    if let Some(outputs) = found.outputs.remove(id) {
-        built.outputs.insert(id.clone(), outputs);
-    }
-    built.records.insert(
-        id.clone(),
-        PackageRecord {
-            unresolved: key.to_owned(),
-            resolved,
-            text: serde_json::json!({ "kind": "package", "id": id, "found": "by recipe" }),
-        },
-    );
-    built.unresolved.insert(id.clone(), key.to_owned());
-    built.temporary.insert(id.clone(), out);
-    built.closures.insert(id.clone(), BTreeSet::new());
-    if !package.indexes.is_empty() {
-        built.indexes.insert(id.clone(), package.indexes.clone());
-    }
-    if !package.search_paths.is_empty() {
-        built
-            .search_paths
-            .insert(id.clone(), package.search_paths.clone());
-    }
-    Ok(true)
-}
-
-/// Sets where a package is from what its record says.
-/// Whether every output of `id` is in the store or traced by a cache, so what its dependents' keys
-/// read of it, its directories, libraries and `.pc` files, can be read.
+/// Whether what dependents' keys read of every output of `id`, its directories, libraries and
+/// `.pc` files, can be read: from the store, a listing kept beside it, or a cache's trace.
 fn readable(lab: &Lab, built: &Built, id: &str) -> bool {
     match built.outputs.get(id) {
-        Some(outputs) => outputs.values().all(|path| here_or_traced(lab, path)),
-        None => here_or_traced(lab, &built.paths[id]),
+        Some(outputs) => outputs.values().all(|path| crate::cache::known(lab, path)),
+        None => crate::cache::known(lab, &built.paths[id]),
     }
-}
-
-fn here_or_traced(lab: &Lab, path: &StorePath) -> bool {
-    lab.on_host(path).exists() || crate::cache::traced(lab, path).is_some()
 }
 
 pub(crate) fn remember_outputs(built: &mut Built, package: &Package, record: &str) {
@@ -2671,33 +2564,6 @@ fn package_key(
     StorePath::derive(kind, &parts)
 }
 
-/// The key each of `packages` has before anything is built.
-pub(crate) fn keys_of(
-    lab: &Lab,
-    repository: &Path,
-    packages: Vec<Package>,
-) -> Result<BTreeMap<String, String>, String> {
-    let seed = seed::path(lab)?;
-    let mut sources = Sources::load(repository)?;
-    let mut keys = BTreeMap::from([("seed".to_owned(), seed.hash().to_owned())]);
-    let packages = in_order(packages, |id| keys.contains_key(id))?;
-    for package in &packages {
-        let hashes = package
-            .sources
-            .iter()
-            .map(|source| sources.hash_of(lab, source, &package.origin.lock))
-            .collect::<Result<Vec<String>, String>>()?;
-        let hashes: Vec<&str> = hashes.iter().map(String::as_str).collect();
-        let mut recipe = recipe_parts(repository, package, &hashes)?;
-        let deps = package.all_deps()?;
-        recipe.extend(declared_parts(&package.search_paths));
-        let key = package_key("unresolved", &recipe, &deps, |dep| keys[&dep.id].clone());
-        keys.insert(package.id.clone(), key.hash().to_owned());
-    }
-    keys.remove("seed");
-    Ok(keys)
-}
-
 /// Builds one package. `None` means it was built before.
 pub(crate) fn build_one(
     lab: &Lab,
@@ -2797,7 +2663,7 @@ pub(crate) fn begin(
     let inside = StorePath::temporary_named(&package.store_name()).inside();
     let env = build_env(lab, package, seed, built, &deps, searched, inside)?;
     let description = Description { env };
-    let mut built_from = recipe.clone();
+    let mut built_from = recipe;
     built_from.push(description.part());
     // A package that stays at its build's path is known to its dependents by that path, so what's
     // done to it after its build is part of its key.
@@ -2806,16 +2672,8 @@ pub(crate) fn begin(
     }
     let out = package_key("build", &built_from, &deps, |dep| built.reference(&dep.id))
         .named(&package.store_name());
-    let mut planned_from = recipe;
-    planned_from.extend(declared_parts(&package.search_paths));
-    let unresolved = package_key("unresolved", &planned_from, &listed, |dep| {
-        built.unresolved_or_path(&dep.id)
-    })
-    .hash()
-    .to_owned();
     let record = PackageRecord {
-        unresolved: unresolved.clone(),
-        resolved: out.hash().to_owned(),
+        key: out.hash().to_owned(),
         text: serde_json::json!({
             "kind": "package",
             "id": package.id,
@@ -2829,9 +2687,6 @@ pub(crate) fn begin(
                 .collect::<BTreeMap<_, _>>(),
         }),
     };
-    built
-        .unresolved
-        .insert(package.id.clone(), unresolved.clone());
     built.records.insert(package.id.clone(), record);
     built.paths.insert(package.id.clone(), out.clone());
     built.temporary.insert(package.id.clone(), out.clone());
@@ -2884,21 +2739,18 @@ pub(crate) fn begin(
             let address = fs::read_to_string(&fixed).map_err(with_path(&fixed))?;
             remember_outputs(built, package, &address);
         }
-        // Recorded as built, as an image's records say of what built it, but neither here nor
-        // traced: what dependents' keys read of it comes from a cache's trace, or it's built.
+        // Recorded as built, as an image's records say of what built it, but not known: what
+        // dependents' keys read of it comes from a cache's trace, or it's built.
         if readable(lab, built, &package.id)
             || (crate::cache::fetch(lab, &out, rules, &fixed)? && readable(lab, built, &package.id))
         {
             crate::collect::touch(&fixed);
-            crate::records::hint(lab, &unresolved, out.hash());
             return Ok(Begun::Built);
         }
     }
-    // A dry run hints only at what's here, so a plan never trades a hint for a build that isn't.
     let Some(lock) = lock else {
         return Ok(Begun::Missing(closure));
     };
-    crate::records::hint(lab, &unresolved, out.hash());
     // Only a build runs the seed, so a machine that fetches everything never needs it.
     seed::prepare(lab)?;
     // What it builds with is in the store, though its key only needed what a cache traced of it.
@@ -5932,18 +5784,6 @@ mod search_path_tests {
         let found = search_path_values(&deps, |_| vec![python()], |_, _| false);
         assert!(found.is_empty());
     }
-
-    #[test]
-    fn what_a_package_declares_is_in_its_key_worked_out_before_building() {
-        let parts = declared_parts(&[python()]);
-        assert_eq!(parts.len(), 1);
-        let semicolons = SearchPath {
-            separator: ";".into(),
-            ..python()
-        };
-        assert_ne!(parts, declared_parts(&[semicolons]));
-        assert!(declared_parts(&[]).is_empty());
-    }
 }
 
 #[cfg(test)]
@@ -6057,105 +5897,36 @@ mod raw_output_tests {
 }
 
 #[cfg(test)]
-mod found_tests {
+mod readable_tests {
     use super::*;
 
-    const KEY: &str = "unresolved-jq";
-    const RESOLVED: &str = "1111111111111111111111111111111111111111-jq-1.8";
     const OUT: &str = "2222222222222222222222222222222222222222-jq-1.8";
+    const DEV: &str = "3333333333333333333333333333333333333333-jq-1.8-dev";
 
-    fn jq() -> Package {
-        recipe_from_str("[[package]]\nid = \"jq\"\nscope = \"runtime\"\nscript = \"\"\n")
-    }
-
-    /// A work directory where jq was last worked out as `RESOLVED`, recorded as moved to `OUT`.
-    fn work(hinted: bool, recorded: bool, stored: bool) -> (tempfile::TempDir, Lab) {
+    #[test]
+    fn what_was_built_is_readable_only_with_every_output_known() {
         let dir = tempfile::tempdir().unwrap();
         let lab = Lab::new(dir.path());
-        if hinted {
-            crate::records::hint(&lab, KEY, RESOLVED);
-        }
-        if recorded {
-            let record = crate::fixup::fixed_record(&lab, &StorePath::from_hash(RESOLVED), true);
-            fs::create_dir_all(record.parent().unwrap()).unwrap();
-            fs::write(record, format!("out={OUT}\n")).unwrap();
-        }
-        if stored {
-            fs::create_dir_all(lab.on_host(&StorePath::from_hash(OUT))).unwrap();
-        }
-        (dir, lab)
-    }
-
-    #[test]
-    fn a_recipe_last_built_is_found_without_its_dependencies_in_the_store() {
-        let (_dir, lab) = work(true, true, true);
+        let (out, dev) = (StorePath::from_hash(OUT), StorePath::from_hash(DEV));
+        fs::create_dir_all(lab.on_host(&out)).unwrap();
         let mut built = Built::default();
-        assert!(found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap());
-        assert_eq!(built.paths["jq"], StorePath::from_hash(OUT));
-        assert_eq!(built.unresolved_or_path("jq"), KEY);
-        assert_eq!(built.records["jq"].resolved, RESOLVED);
-        assert_eq!(built.temporary["jq"], StorePath::from_hash(RESOLVED));
-    }
-
-    #[test]
-    fn a_running_system_needs_only_what_runs_and_a_build_against_it_every_output() {
-        // As on a machine installed from an image: the program is there, its manual isn't.
-        let (_dir, lab) = work(true, true, true);
-        let record = crate::fixup::fixed_record(&lab, &StorePath::from_hash(RESOLVED), true);
-        let doc = "3333333333333333333333333333333333333333-jq-1.8-doc";
-        fs::write(record, format!("out={OUT} doc={doc}\n")).unwrap();
-        let mut built = Built::default();
-        assert!(!found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap());
-        assert!(found_by_recipe(&lab, &jq(), KEY, true, &mut built).unwrap());
-        assert_eq!(built.run_outputs("jq"), [StorePath::from_hash(OUT)]);
-    }
-
-    #[test]
-    fn a_recipe_recorded_elsewhere_is_not_found_when_nothing_could_bring_its_paths_in() {
-        // Records that came with a system, for a package neither in the store nor traced.
-        let (_dir, lab) = work(true, true, false);
-        let mut built = Built::default();
-        assert!(!found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap());
-        assert!(built.paths.is_empty());
-    }
-
-    #[test]
-    fn a_recipe_is_not_found_without_its_hint_or_its_record() {
-        for (hinted, recorded) in [(false, true), (true, false)] {
-            let (_dir, lab) = work(hinted, recorded, true);
-            let mut built = Built::default();
-            assert!(
-                !found_by_recipe(&lab, &jq(), KEY, false, &mut built).unwrap(),
-                "{hinted} {recorded}"
-            );
-            assert!(
-                built.paths.is_empty(),
-                "nothing is filled in for one not found"
-            );
-        }
-    }
-
-    #[test]
-    fn what_was_built_is_readable_only_with_every_output_here_or_traced() {
-        let (_dir, lab) = work(false, false, true);
-        let dev = StorePath::from_hash("3333333333333333333333333333333333333333-jq-1.8-dev");
-        let mut built = Built::default();
-        built.paths.insert("jq".into(), StorePath::from_hash(OUT));
+        built.paths.insert("jq".into(), out.clone());
         assert!(readable(&lab, &built, "jq"));
         built.outputs.insert(
             "jq".into(),
-            split::Outputs::from([
-                (split::Class::Out, StorePath::from_hash(OUT)),
-                (split::Class::Dev, dev.clone()),
-            ]),
+            split::Outputs::from([(split::Class::Out, out), (split::Class::Dev, dev.clone())]),
         );
         // An image has what runs, and not its headers and `.pc` files.
         assert!(!readable(&lab, &built, "jq"));
-        fs::create_dir_all(lab.on_host(&dev)).unwrap();
+        // Their listing, kept beside the store as a system's build keeps it, is enough.
+        fs::create_dir_all(lab.on_host(&dev).join("lib/pkgconfig")).unwrap();
+        assert!(crate::cache::keep_listing(&lab, &dev).unwrap());
+        fs::remove_dir_all(lab.on_host(&dev)).unwrap();
         assert!(readable(&lab, &built, "jq"));
-        built.paths.insert("gone".into(), dev);
-        fs::remove_dir(lab.on_host(&built.paths["gone"])).unwrap();
-        assert!(!readable(&lab, &built, "gone"));
+        assert!(crate::cache::has_dir(&lab, &dev, "lib/pkgconfig").unwrap());
+        assert!(!crate::cache::has_dir(&lab, &dev, "include").unwrap());
+        fs::remove_file(crate::cache::kept_listing(&lab, &dev)).unwrap();
+        assert!(!readable(&lab, &built, "jq"));
     }
 }
 

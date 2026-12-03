@@ -406,7 +406,7 @@ mod tests {
         crate::records::keep(
             &lab,
             &generation,
-            [("u1", linux.as_str()), ("u2", tool.as_str())],
+            [(linux.as_str(), Vec::new()), (tool.as_str(), Vec::new())],
             &Default::default(),
         )
         .unwrap();

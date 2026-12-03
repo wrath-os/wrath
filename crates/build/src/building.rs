@@ -357,16 +357,6 @@ pub(crate) fn build_some(
     wanted: Option<&[&str]>,
 ) -> Result<(Built, StorePath, Vec<Package>), String> {
     let found = chain::built_from_seed(&seed::path(lab)?);
-    build_onto(lab, repository, wanted, found)
-}
-
-/// [`build_some`] onto what's `found` already, as by its recipe, which isn't worked out again.
-pub(crate) fn build_onto(
-    lab: &Lab,
-    repository: &Path,
-    wanted: Option<&[&str]>,
-    found: Built,
-) -> Result<(Built, StorePath, Vec<Package>), String> {
     let files = chain::recipe_files(repository)?;
     let recipes = chain::names_of(&files);
     let built = chain::build_toolchain_onto(lab, repository, found)?;
@@ -444,20 +434,10 @@ pub(crate) struct Dry {
 impl Dry {
     /// A dry run of [`build_some`] for `wanted`.
     pub(crate) fn of(lab: &Lab, repository: &Path, wanted: &[&str]) -> Result<Self, String> {
-        let found = chain::built_from_seed(&seed::path(lab)?);
-        Self::onto(lab, repository, wanted, found)
-    }
-
-    /// A dry run of [`build_onto`].
-    pub(crate) fn onto(
-        lab: &Lab,
-        repository: &Path,
-        wanted: &[&str],
-        found: Built,
-    ) -> Result<Self, String> {
         let files = chain::recipe_files(repository)?;
         let recipes = chain::names_of(&files);
         let seed = seed::path(lab)?;
+        let found = chain::built_from_seed(&seed);
         let toolchain = chain::load_reached(lab, repository, &recipes, &chain::TOOLCHAIN)?;
         let toolchain_ids: BTreeSet<String> = toolchain.iter().map(|p| p.id.clone()).collect();
         let loaded: Vec<Package> = chain::load_reached(lab, repository, &recipes, wanted)?

@@ -30,7 +30,14 @@ const READING: &[&str] = &["facts", "status", "have", "logs"];
 const CHANGING: &[&str] = &["send", "apply", "keep", "rollback", "reboot"];
 
 /// The build records that come with sent store paths, kept beside the store.
-const RECORDS: &[&str] = &["fixed", "refs", "hints", "actions", "e2e/objects", "builds"];
+const RECORDS: &[&str] = &[
+    "fixed",
+    "refs",
+    "listings",
+    "actions",
+    "e2e/objects",
+    "builds",
+];
 
 /// What opened the stream, and so who's calling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]

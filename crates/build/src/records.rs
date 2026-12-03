@@ -1,11 +1,12 @@
 //! The records a builder keeps beside its store about the paths in it (decision 0021): which build
-//! made each path, in `fixed/`, what each path refers to, in `refs/`, which build each recipe was
-//! last found as, in `hints/` (0041), what each of a system's actions made, in `actions/` with
-//! the files in `e2e/objects/`, and which builds each system was made from, in `builds/`. A
-//! path's name is the hash of what's in it, and a package's key is worked out from the paths of
-//! what it's built with, so a machine needs the records of a system's whole build, including
-//! tools it never has in its store, to tell it already has what a key asks for. Whatever copies a
-//! system into another store, such as an image, `install` or `apply --host`, brings them along.
+//! made each path, in `fixed/`, what each path refers to, in `refs/`, what each path holds that a
+//! key reads, in `listings/`, what each of a system's actions made, in `actions/` with the files in
+//! `e2e/objects/`, and which builds each system was made from, in `builds/`. A path's name is the
+//! hash of what's in it, and a package's key is worked out from the paths of what it's built with
+//! and what they hold, so a machine needs the records and listings of a system's whole build,
+//! including tools it never has in its store, to tell it already has what a key asks for. Whatever
+//! copies a system into another store, such as an image, `install` or `apply --host`, brings them
+//! along.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,13 +22,12 @@ const FIXED: &str = "fixed";
 /// Where what each path refers to is recorded, under the work directory.
 const REFS: &str = "refs";
 
-/// Where each unresolved key's build is named, under the work directory: a file named by the key
-/// holding the resolved key it was last worked out as. Only a record for that resolved key makes
-/// it a build this store has, so a hint for one that never finished misleads nobody.
-const HINTS: &str = "hints";
+/// Where what each path holds that a key reads is kept, under the work directory, as
+/// [`crate::cache::keep_listing`] writes it.
+pub(crate) const LISTINGS: &str = "listings";
 
 /// Where what each action of a system made is kept, under the work directory: a file named by
-/// its resolved key, holding the files it made, as the action database has them. A machine
+/// its key, holding the files it made, as the action database has them. A machine
 /// installed from an image has no database yet, and without these it would run every action again,
 /// reading packages, such as the initrd's, it has no other use for.
 const ACTIONS: &str = "actions";
@@ -36,65 +36,53 @@ const ACTIONS: &str = "actions";
 const OBJECTS: &str = "e2e/objects";
 
 /// Where each system's builds are listed, under the work directory: a file named by the system,
-/// with the `fixed/` record and the hint of every package its build reached, and what each of its
-/// actions made with the files that names, one a line. It lives beside the
-/// system, not in it, so tools rebuilt the same don't change the system.
+/// with the `fixed/` record of every package its build reached and the listings of their paths, and
+/// what each of its actions made with the files that names, one a line. It lives beside the system,
+/// not in it, so tools rebuilt the same don't change the system.
 const BUILDS: &str = "builds";
 
-/// Says that the build with the `unresolved` key was worked out as `resolved`. A store that can't
-/// be written to, as on a machine for a plan without root, only misses the shortcut next time.
-pub fn hint(lab: &Lab, unresolved: &str, resolved: &str) {
-    let path = lab.work.join(HINTS).join(unresolved);
-    if fs::read_to_string(&path).is_ok_and(|known| known == resolved) {
-        return;
-    }
-    let _ = fs::create_dir_all(lab.work.join(HINTS)).and_then(|()| replace(&path, resolved));
-}
-
 /// Writes `text` to `path` by way of a file beside it, so no reader sees it half written.
-fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let partial = path.with_extension(format!("tmp{}", std::process::id()));
     fs::write(&partial, text)?;
     fs::rename(&partial, path)
 }
 
-/// The resolved key the build with the `unresolved` key was last worked out as, if any.
-pub fn hinted(lab: &Lab, unresolved: &str) -> Option<String> {
-    let text = fs::read_to_string(lab.work.join(HINTS).join(unresolved)).ok()?;
-    let resolved = text.trim();
-    (!resolved.is_empty() && !resolved.contains('/')).then(|| resolved.to_owned())
-}
-
-/// What the action with the `resolved` key made, as kept beside the store, if it was.
-pub fn action(lab: &Lab, resolved: &str) -> Option<String> {
-    if resolved.contains('/') {
+/// What the action with the `key` made, as kept beside the store, if it was.
+pub fn action(lab: &Lab, key: &str) -> Option<String> {
+    if key.contains('/') {
         return None;
     }
-    fs::read_to_string(lab.work.join(ACTIONS).join(resolved)).ok()
+    fs::read_to_string(lab.work.join(ACTIONS).join(key)).ok()
 }
 
-/// Keeps which builds `system` was made from: the packages with these unresolved and resolved
-/// keys, whose records are there, with their hints; and what each of its `actions`, by resolved
-/// key, made, as their records and the files they name.
+/// Keeps which builds `system` was made from: the packages with these keys, whose records are
+/// there, and the listings of their paths, kept beside the store if they weren't; and what each of
+/// its `actions`, by key, made, as their records and the files they name.
 pub fn keep<'a>(
     lab: &Lab,
     system: &StorePath,
-    keys: impl IntoIterator<Item = (&'a str, &'a str)>,
+    packages: impl IntoIterator<Item = (&'a str, Vec<StorePath>)>,
     actions: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     let moved = &crate::fixup::rules()[..16];
-    let mut records: Vec<String> = keys
-        .into_iter()
-        .flat_map(|(unresolved, resolved)| {
+    let mut records = Vec::new();
+    for (key, paths) in packages {
+        records.extend(
             [
-                format!("{FIXED}/{resolved}-{moved}"),
-                format!("{FIXED}/{resolved}-built"),
-                format!("{HINTS}/{unresolved}"),
+                format!("{FIXED}/{key}-{moved}"),
+                format!("{FIXED}/{key}-built"),
             ]
-        })
-        .filter(|record| lab.work.join(record).is_file())
-        .map(|record| record + "\n")
-        .collect();
+            .into_iter()
+            .filter(|record| lab.work.join(record).is_file())
+            .map(|record| record + "\n"),
+        );
+        for path in paths {
+            if crate::cache::keep_listing(lab, &path)? {
+                records.push(format!("{LISTINGS}/{}\n", path.hash()));
+            }
+        }
+    }
     let dir = lab.work.join(ACTIONS);
     fs::create_dir_all(&dir).map_err(with_path(&dir))?;
     for (key, made) in actions {
@@ -130,7 +118,7 @@ pub fn of(
     match fs::read_to_string(lab.work.join(&list)) {
         Ok(text) => {
             found.extend(text.lines().map(PathBuf::from).filter(|record| {
-                [FIXED, HINTS, ACTIONS, OBJECTS]
+                [FIXED, LISTINGS, ACTIONS, OBJECTS]
                     .iter()
                     .any(|kind| record.starts_with(kind))
                     && lab.work.join(record).is_file()
@@ -230,23 +218,23 @@ mod tests {
     #[test]
     fn a_system_brings_its_whole_build_even_tools_it_does_not_carry() {
         let (_dir, lab) = work();
-        hint(&lab, "u-zoxide", ZOXIDE_KEY);
-        // gcc built zoxide; only zoxide is in the system.
+        // gcc built zoxide; only zoxide is in the system, and gcc isn't in the store.
+        let zoxide = StorePath::from_hash(ZOXIDE);
+        fs::create_dir_all(lab.on_host(&zoxide).join("bin")).unwrap();
         let gone = "0000000000000000000000000000000000000000-gone";
-        keep(
-            &lab,
-            &system(),
-            [("u-zoxide", ZOXIDE_KEY), ("u-gcc", GCC), ("u-gone", gone)],
-            &BTreeMap::new(),
-        )
-        .unwrap();
+        let packages = [
+            (ZOXIDE_KEY, vec![zoxide]),
+            (GCC, vec![StorePath::from_hash(GCC)]),
+            (gone, Vec::new()),
+        ];
+        keep(&lab, &system(), packages, &BTreeMap::new()).unwrap();
         let closure = BTreeSet::from([StorePath::from_hash(ZOXIDE)]);
         assert_eq!(
             of(&lab, &system(), &closure).unwrap(),
             [
                 PathBuf::from(format!("fixed/{ZOXIDE_KEY}-{}", moved())),
                 PathBuf::from(format!("fixed/{GCC}-built")),
-                PathBuf::from("hints/u-zoxide"),
+                PathBuf::from(format!("listings/{ZOXIDE}")),
                 PathBuf::from(format!("builds/{SYSTEM}")),
                 PathBuf::from(format!("refs/{ZOXIDE}")),
             ]
@@ -266,8 +254,8 @@ mod tests {
     #[test]
     fn copying_brings_what_the_other_store_lacks_and_leaves_what_it_has() {
         let (_dir, lab) = work();
-        let keys = [("u-zoxide", ZOXIDE_KEY), ("u-gcc", GCC)];
-        keep(&lab, &system(), keys, &BTreeMap::new()).unwrap();
+        let packages = [(ZOXIDE_KEY, Vec::new()), (GCC, Vec::new())];
+        keep(&lab, &system(), packages, &BTreeMap::new()).unwrap();
         let to = tempfile::tempdir().unwrap();
         let mine = to.path().join(format!("refs/{ZOXIDE}"));
         fs::create_dir_all(mine.parent().unwrap()).unwrap();
@@ -304,18 +292,5 @@ mod tests {
                 PathBuf::from(format!("builds/{SYSTEM}")),
             ]
         );
-    }
-
-    #[test]
-    fn a_hint_names_the_last_build_and_nothing_outside_the_store() {
-        let (dir, lab) = work();
-        assert_eq!(hinted(&lab, "u-zoxide"), None);
-        hint(&lab, "u-zoxide", GCC);
-        hint(&lab, "u-zoxide", ZOXIDE_KEY);
-        assert_eq!(hinted(&lab, "u-zoxide").as_deref(), Some(ZOXIDE_KEY));
-        fs::write(dir.path().join("hints/u-bad"), "../../etc/passwd").unwrap();
-        assert_eq!(hinted(&lab, "u-bad"), None);
-        // A store that can't be written to only goes without.
-        hint(&Lab::new("/nonexistent/wrath-work"), "u-zoxide", ZOXIDE_KEY);
     }
 }

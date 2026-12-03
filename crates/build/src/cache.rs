@@ -770,9 +770,53 @@ fn mark_down(cache: &Location, why: &str) {
     }
 }
 
-/// What a cache's trace lists of `path`, when it's traced and not in the store yet.
+/// What's known of `path` when it isn't in the store: its listing kept beside the store, or what
+/// a cache's trace lists of it.
 fn listing(lab: &Lab, path: &StorePath) -> Option<Listing> {
+    if lab.on_host(path).exists() {
+        return None;
+    }
+    let kept = fs::read_to_string(kept_listing(lab, path));
+    if let Some(listing) = kept.ok().and_then(|text| serde_json::from_str(&text).ok()) {
+        return Some(listing);
+    }
     fetchable(lab, path).and_then(|(_, _, archived)| archived.listing)
+}
+
+/// Where the listing of `path` is kept beside the store, so a package's key can be worked out
+/// from what it's built with when that isn't in the store, as on a machine installed from an image
+/// that carries none of its tools.
+pub(crate) fn kept_listing(lab: &Lab, path: &StorePath) -> PathBuf {
+    lab.work.join(crate::records::LISTINGS).join(path.hash())
+}
+
+/// Keeps the listing of `path` beside the store, from the store or a cache's trace, and says
+/// whether there is one.
+pub(crate) fn keep_listing(lab: &Lab, path: &StorePath) -> Result<bool, String> {
+    let file = kept_listing(lab, path);
+    if file.is_file() {
+        return Ok(true);
+    }
+    let dir = lab.on_host(path);
+    let listing = if dir.exists() {
+        Listing::of(&dir)?
+    } else {
+        match listing(lab, path) {
+            Some(listing) => listing,
+            None => return Ok(false),
+        }
+    };
+    let text = serde_json::to_string(&listing).map_err(|e| e.to_string())?;
+    let parent = file.parent().expect("a kept listing is in a directory");
+    fs::create_dir_all(parent).map_err(with_path(parent))?;
+    crate::records::replace(&file, &text).map_err(with_path(&file))?;
+    Ok(true)
+}
+
+/// Whether what `path` holds is known without it: a listing kept beside the store, or a cache's
+/// trace.
+pub(crate) fn known(lab: &Lab, path: &StorePath) -> bool {
+    lab.on_host(path).exists() || kept_listing(lab, path).is_file() || traced(lab, path).is_some()
 }
 
 /// Whether a cache traced `path`, not in the store, as holding nothing, as a main output a split

@@ -1,6 +1,5 @@
-//! A wrath model lowered into actions, each with two keys. An unresolved key names what
-//! an action depends on by those actions' keys, and is known before anything runs. A resolved key
-//! names what they really produced. Where an action came from is kept beside it, unhashed.
+//! A wrath model lowered into actions, each keyed by what it runs with: the packages it reads by
+//! their paths, and the code that lowers it. Where an action came from is kept beside it, unhashed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -100,7 +99,8 @@ type Entries = BTreeMap<String, Entry>;
 /// A package a model can use, as the graph knows it.
 pub struct PackageRef {
     pub path: StorePath,
-    pub unresolved: String,
+    /// The key it was built under, or its path for the seed, which has no build.
+    pub key: String,
     /// What its tool makes from what packages share, which a generation has made.
     pub indexes: Vec<chain::Index>,
     /// Its outputs a system can run, programs and libraries, which closures are found from.
@@ -141,34 +141,26 @@ type Run<'a> = Box<dyn Fn(&Objects) -> Result<Entries, String> + 'a>;
 
 struct Action<'a> {
     origin: String,
-    unresolved: Value,
-    resolved: Value,
+    record: Value,
     run: Run<'a>,
 }
 
-/// An action's unresolved and resolved records: `record` given `ids` by unresolved key, then by
-/// real path.
+/// An action's record, its key's text: `record` given `ids` by their paths, with the code that
+/// lowers it.
 fn action_records(
     ids: &[&str],
     packages: &Packages,
     record: impl Fn(Value) -> Value,
-) -> Result<(Value, Value), String> {
-    let (mut unresolved, mut resolved) = (Map::new(), Map::new());
+) -> Result<Value, String> {
+    let mut paths = Map::new();
     for id in ids {
-        let package = package(packages, id)?;
-        unresolved.insert((*id).to_owned(), json!(package.unresolved));
-        resolved.insert((*id).to_owned(), json!(package.path.hash()));
+        paths.insert((*id).to_owned(), json!(package(packages, id)?.path.hash()));
     }
-    let with_lowering = |mut record: Value| {
-        if let Some(fields) = record.as_object_mut() {
-            fields.insert("lowering".to_owned(), json!(lowering()));
-        }
-        record
-    };
-    Ok((
-        with_lowering(record(Value::Object(unresolved))),
-        with_lowering(record(Value::Object(resolved))),
-    ))
+    let mut record = record(Value::Object(paths));
+    if let Some(fields) = record.as_object_mut() {
+        fields.insert("lowering".to_owned(), json!(lowering()));
+    }
+    Ok(record)
 }
 
 /// The hash of the code that turns a model into actions, and of the sandbox some of them run in, in
@@ -211,7 +203,7 @@ fn text<'a>(
     ids: &[&str],
     packages: &'a Packages,
 ) -> Result<Action<'a>, String> {
-    let (unresolved, resolved) = action_records(ids, packages, |deps| {
+    let record = action_records(ids, packages, |deps| {
         json!({"kind": "text", "path": path, "mode": mode,
             "template": template, "deps": deps})
     })?;
@@ -219,8 +211,7 @@ fn text<'a>(
     let names: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
     Ok(Action {
         origin: origin.to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |objects| {
             let filled = fill(&template, &names, packages)?;
             let object = objects.put(filled.as_bytes())?;
@@ -406,15 +397,14 @@ fn links<'a>(
         .iter()
         .map(|(from, to)| ((*from).to_owned(), (*to).to_owned()))
         .collect();
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &ids,
         packages,
         |deps| json!({"kind": "links", "layout": layout, "deps": deps}),
     )?;
     Ok(Action {
         origin: origin.to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             let mut entries = Entries::new();
             for id in &ids {
@@ -480,15 +470,14 @@ fn index_actions<'a>(
             }
             let mut deps = vec![tool.as_str()];
             deps.extend(contributors.iter().filter(|id| **id != tool));
-            let (unresolved, resolved) = action_records(&deps, packages, |deps| {
+            let record = action_records(&deps, packages, |deps| {
                 json!({"kind": "index", "from": from, "run": index.run, "deps": deps,
                        "order": contributors})
             })?;
-            let key = key_of(&resolved);
+            let key = key_of(&record);
             actions.push(Action {
                 origin: origin.to_owned(),
-                unresolved,
-                resolved,
+                record,
                 run: Box::new(move |objects| {
                     let inputs = index_inputs(lab, &contributors, packages, from);
                     run_index(lab, objects, &key, &package.path, &index.run, from, &inputs)
@@ -732,15 +721,14 @@ fn firmware_links<'a>(
     ids: Vec<&'a str>,
     packages: &'a Packages,
 ) -> Result<Action<'a>, String> {
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &ids,
         packages,
         |deps| json!({"kind": "firmware", "deps": deps}),
     )?;
     Ok(Action {
         origin: "hardware.firmware".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             let mut entries = Entries::new();
             for id in &ids {
@@ -831,7 +819,7 @@ fn unit_action<'a>(
     dir: &str,
 ) -> Result<Action<'a>, String> {
     let sections = &unit["sections"];
-    let (unresolved, resolved) = action_records(&ids, packages, |deps| {
+    let record = action_records(&ids, packages, |deps| {
         json!({
             "kind": "unit", "name": name, "dir": dir, "sections": sections, "deps": deps,
         })
@@ -840,8 +828,7 @@ fn unit_action<'a>(
     let dir = dir.to_owned();
     Ok(Action {
         origin: format!("units.{name}"),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |objects| {
             let mut found = Vec::new();
             for id in &ids {
@@ -1051,14 +1038,13 @@ fn runtime_files<'a>(
         .map(|(name, bytes)| (name.clone(), json!(digest(bytes))))
         .collect();
     let spec = Value::Object(spec);
-    let (unresolved, resolved) = action_records(&[], packages, |deps| {
+    let record = action_records(&[], packages, |deps| {
         json!({"kind": "runtime-files", "secrets": hashes, "templates": spec,
             "links": links, "deps": deps})
     })?;
     Ok(Action {
         origin: "secrets".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |objects| {
             let mut entries = Entries::new();
             for (name, bytes) in &secrets {
@@ -1481,15 +1467,14 @@ fn enabled_units<'a>(
             }
         }
     }
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &ids,
         packages,
         |deps| json!({"kind": "enabled", "links": links, "deps": deps}),
     )?;
     let action = Action {
         origin: "enabled".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             Ok(links
                 .iter()
@@ -1529,18 +1514,18 @@ fn installed_into(unit: &str) -> Vec<String> {
     targets
 }
 
-/// Where a generation says what it was built from: the key each package it uses has before
-/// anything is built, by package. A plan compares them with today's recipes to say what a newer
-/// wrath rebuilds.
+/// Where a generation says what it was built from: the key each package it uses was built under,
+/// by package. A plan compares them with the keys today's recipes and wrath work out to say what a
+/// newer wrath rebuilds, whether its recipes changed or how it builds did.
 pub const PACKAGE_KEYS: &str = "etc/wrath/packages.json";
 
 /// The packages `actions` use, with their keys, as [`PACKAGE_KEYS`] holds them.
 fn built_from(actions: &[Action<'_>], packages: &Packages) -> String {
     let used: BTreeMap<&str, &str> = actions
         .iter()
-        .filter_map(|action| action.unresolved["deps"].as_object())
+        .filter_map(|action| action.record["deps"].as_object())
         .flat_map(Map::keys)
-        .filter_map(|id| Some((id.as_str(), packages.get(id)?.unresolved.as_str())))
+        .filter_map(|id| Some((id.as_str(), packages.get(id)?.key.as_str())))
         .collect();
     let mut text = serde_json::to_string_pretty(&used).expect("a map of strings serializes");
     text.push('\n');
@@ -1860,16 +1845,15 @@ fn foreign_files<'a>(
 ) -> Result<Action<'a>, String> {
     let mut deps = vec!["glibc"];
     deps.extend(ids.iter().filter(|id| **id != "glibc"));
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &deps,
         packages,
         |deps| json!({"kind": "foreign", "deps": deps, "order": ids}),
     )?;
-    let key = key_of(&resolved);
+    let key = key_of(&record);
     Ok(Action {
         origin: "programs.foreign".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |objects| {
             let glibc = &package(packages, "glibc")?.path;
             let from = lab.on_host(glibc).join("lib/ld-linux-x86-64.so.2");
@@ -1975,14 +1959,13 @@ fn boot_files<'a>(
     let initrd_packages = initrd_packages(&disks);
     let mut ids = [initrd_packages.as_slice(), &["linux"]].concat();
     ids.extend(microcode);
-    let (unresolved, resolved) = action_records(&ids, packages, |deps| {
+    let record = action_records(&ids, packages, |deps| {
         json!({"kind": "boot", "files": files, "rules": DM_RULES,
                "outputs": ["initrd", "kernel"], "deps": deps})
     })?;
     Ok(Action {
         origin: "base.boot".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             let linux = &package(packages, "linux")?.path;
             let systemd_path = &package(packages, "systemd")?.path;
@@ -2205,7 +2188,7 @@ const GRAPES: &str = "grapes";
 
 /// The `grapes` link, to the set the system was built from.
 fn grapes_link(packages: &Packages) -> Result<Action<'_>, String> {
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &[GRAPES],
         packages,
         |deps| json!({"kind": "grapes", "deps": deps}),
@@ -2213,8 +2196,7 @@ fn grapes_link(packages: &Packages) -> Result<Action<'_>, String> {
     let target = package(packages, GRAPES)?.path.inside();
     Ok(Action {
         origin: "base.system".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             let link = Entry::Link {
                 target: target.clone(),
@@ -2227,15 +2209,14 @@ fn grapes_link(packages: &Packages) -> Result<Action<'_>, String> {
 /// `/etc/localtime`, linking to the configuration's time zone.
 fn localtime<'a>(zone: &str, packages: &'a Packages) -> Result<Action<'a>, String> {
     let target = zone_file(zone)?;
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &[],
         packages,
         |deps| json!({"kind": "localtime", "zone": zone, "deps": deps}),
     )?;
     Ok(Action {
         origin: "base.system".to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             let link = Entry::Link {
                 target: target.clone(),
@@ -2256,15 +2237,14 @@ fn links_to<'a>(
     links: &'static [(&'static str, &'static str)],
     packages: &'a Packages,
 ) -> Result<Action<'a>, String> {
-    let (unresolved, resolved) = action_records(
+    let record = action_records(
         &LINKED,
         packages,
         |deps| json!({"kind": "fixed-links", "links": links, "deps": deps}),
     )?;
     Ok(Action {
         origin: origin.to_owned(),
-        unresolved,
-        resolved,
+        record,
         run: Box::new(move |_| {
             links
                 .iter()
@@ -2287,7 +2267,7 @@ pub struct Outcome {
     pub files: usize,
     /// For each path, the action and the part of the model that made it.
     pub made: BTreeMap<String, Value>,
-    /// What each action made, by its resolved key, as the action database keeps it.
+    /// What each action made, by its key, as the action database keeps it.
     pub outputs: BTreeMap<String, String>,
 }
 
@@ -2332,16 +2312,15 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
     let mut made: BTreeMap<String, Value> = BTreeMap::new();
     let mut outputs: BTreeMap<String, String> = BTreeMap::new();
     let mut read = BTreeSet::new();
-    let (mut unresolved_parts, mut resolved_parts) = (Map::new(), Map::new());
+    let mut generation_parts = Map::new();
     for action in actions {
-        packages_in(&action.resolved, &mut read);
-        let (unresolved, resolved) = (key_of(&action.unresolved), key_of(&action.resolved));
-        put_action(&tx, &unresolved, &action.unresolved)?;
-        put_action(&tx, &resolved, &action.resolved)?;
+        packages_in(&action.record, &mut read);
+        let key = key_of(&action.record);
+        put_action(&tx, &key, &action.record)?;
         // A machine installed from an image has what its actions made beside its store, and no
         // database yet. An output whose objects are gone, as after a crash, is made again.
-        let cached = output_of(&tx, &resolved)?
-            .or_else(|| crate::records::action(lab, &resolved))
+        let cached = output_of(&tx, &key)?
+            .or_else(|| crate::records::action(lab, &key))
             .filter(|text| {
                 serde_json::from_str::<Entries>(text).is_ok_and(|entries| objects.hold(&entries))
             });
@@ -2351,20 +2330,18 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
                 ran += 1;
                 let text =
                     serde_json::to_string(&(action.run)(&objects)?).map_err(|e| e.to_string())?;
-                put_output(&tx, &resolved, &text)?;
-                put_output(&tx, &unresolved, &text)?;
+                put_output(&tx, &key, &text)?;
                 text
             }
         };
-        unresolved_parts.insert(unresolved, json!(true));
-        resolved_parts.insert(digest(text.as_bytes()), json!(true));
-        outputs.insert(resolved.clone(), text.clone());
+        generation_parts.insert(digest(text.as_bytes()), json!(true));
+        outputs.insert(key.clone(), text.clone());
         let entries: Entries = serde_json::from_str(&text).map_err(|e| e.to_string())?;
         for (path, entry) in entries {
             let line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
             parts.push((path.clone(), line));
             made.entry(path.clone())
-                .or_insert_with(|| json!({"action": resolved, "origin": action.origin}));
+                .or_insert_with(|| json!({"action": key, "origin": action.origin}));
             match merged.get(&path) {
                 Some(existing) if *existing != entry => {
                     return Err(format!(
@@ -2393,14 +2370,10 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
     // A generation's files can't name it, so its name follows from them.
     let contents = serde_json::to_string(&merged).map_err(|e| e.to_string())?;
     let name = format!("{}-system", digest(contents.as_bytes()));
-    let unresolved = json!({"kind": "generation", "parts": unresolved_parts});
-    let resolved = json!({"kind": "generation", "parts": resolved_parts});
-    let unresolved_key = key_of(&unresolved);
-    let resolved_key = key_of(&resolved);
-    put_action(&tx, &unresolved_key, &unresolved)?;
-    put_action(&tx, &resolved_key, &resolved)?;
-    put_output(&tx, &unresolved_key, &name)?;
-    put_output(&tx, &resolved_key, &name)?;
+    let generation = json!({"kind": "generation", "parts": generation_parts});
+    let generation_key = key_of(&generation);
+    put_action(&tx, &generation_key, &generation)?;
+    put_output(&tx, &generation_key, &name)?;
     let files = merged.len();
     let materialized = materialize(lab, &objects, &name, &merged)?;
     if materialized {
@@ -2423,7 +2396,7 @@ fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, Stri
     })
 }
 
-/// The packages an action's resolved record names, by their paths, such as
+/// The packages an action's record names, by their paths, such as
 /// `<hash>-btrfs-progs-6.17`.
 fn packages_in(record: &Value, found: &mut BTreeSet<String>) {
     match record {
@@ -2453,7 +2426,10 @@ fn known_packages(built: &Built) -> Packages {
                 id.clone(),
                 PackageRef {
                     path: path.clone(),
-                    unresolved: built.unresolved_or_path(id),
+                    key: built
+                        .records
+                        .get(id)
+                        .map_or_else(|| path.hash().to_owned(), |record| record.key.clone()),
                     indexes: built.indexes.get(id).cloned().unwrap_or_default(),
                     outputs: match built.outputs.get(id) {
                         Some(outputs) => [split::Class::Out, split::Class::Lib]
@@ -2471,12 +2447,9 @@ fn known_packages(built: &Built) -> Packages {
 fn record_packages(db: &mut Db, built: &Built) -> Result<(), String> {
     let tx = db.0.transaction().map_err(sql)?;
     for (id, record) in &built.records {
-        let (unresolved, resolved) = (&record.unresolved, &record.resolved);
-        put_action(&tx, unresolved, &record.text)?;
-        put_action(&tx, resolved, &record.text)?;
+        put_action(&tx, &record.key, &record.text)?;
         if let Some(path) = built.paths.get(id) {
-            put_output(&tx, unresolved, path.hash())?;
-            put_output(&tx, resolved, path.hash())?;
+            put_output(&tx, &record.key, path.hash())?;
         }
     }
     tx.commit().map_err(sql)
@@ -2688,117 +2661,100 @@ fn variants(
         .collect()
 }
 
-/// The key each package of the toolchain, the system recipes `model` reaches and the builds it asks
-/// for has before anything is built: what [`PACKAGE_KEYS`] records, from today's recipes.
+/// The key of each package the system `model` describes builds, the toolchain and its builds
+/// among them, as [`PACKAGE_KEYS`] records them: worked out from today's recipes and what the
+/// packages they're built with hold. One built with a package that isn't built yet has no key
+/// until that is, so it has an empty one, which differs from every key a system was built from.
 pub fn package_keys(
     repository: &Path,
     work: &Path,
     model: &Value,
 ) -> Result<BTreeMap<String, String>, String> {
-    let lab = Lab::new(work);
-    let mut wanted = chain::TOOLCHAIN.map(str::to_owned).to_vec();
-    wanted.extend(system_packages(model));
-    wanted.extend(build_bases(model));
-    let mut packages = chain::load_reached(
-        &lab,
-        repository,
-        &names_of(&recipe_files(repository)?),
-        &names_of(&wanted),
-    )?;
-    let builds = variants(&lab, repository, &packages, model)?;
-    packages.extend(builds);
-    chain::keys_of(&lab, repository, packages)
+    let (dry, _) = worked_out(&Lab::new(work), repository, model)?;
+    let mut keys = keys(&dry.built, |_| true);
+    for (id, why) in &dry.missing {
+        if matches!(why, building::Why::BuiltWith(_)) {
+            keys.entry(id.clone()).or_default();
+        }
+    }
+    Ok(keys)
 }
 
-/// The resolved key of every package grapes has a recipe for, and of what builds them, as `build
-/// --all` would build them today: each as this store last worked it out, so what was never built
-/// here isn't among them.
+/// The key of every package grapes has a recipe for, and of what builds them, as `build --all`
+/// would build them today, that's built here or in a cache.
 pub fn every_key(repository: &Path, work: &Path) -> Result<BTreeSet<String>, String> {
-    let lab = Lab::new(work);
-    let mut wanted = chain::TOOLCHAIN.map(str::to_owned).to_vec();
-    wanted.extend(recipe_ids(repository)?);
-    let files = recipe_files(repository)?;
-    let packages = chain::load_reached(&lab, repository, &names_of(&files), &names_of(&wanted))?;
-    Ok(chain::keys_of(&lab, repository, packages)?
-        .values()
-        .filter_map(|unresolved| crate::records::hinted(&lab, unresolved))
-        .collect())
+    Ok(found_keys(&every_recipe(repository, work)?))
 }
 
-/// The resolved key of every package the system `model` describes builds, as [`every_key`] has
-/// them for grapes: the toolchain, its packages and the builds it asks for.
+/// The key of every package the system `model` describes builds that's built here or in a cache,
+/// as [`every_key`] has them for grapes: the toolchain, its packages and the builds it asks for.
 pub fn configured_keys(
     repository: &Path,
     work: &Path,
     model: &Value,
 ) -> Result<BTreeSet<String>, String> {
-    let lab = Lab::new(work);
-    Ok(package_keys(repository, work, model)?
-        .values()
-        .filter_map(|unresolved| crate::records::hinted(&lab, unresolved))
-        .collect())
+    let (dry, _) = worked_out(&Lab::new(work), repository, model)?;
+    Ok(found_keys(&dry))
 }
 
-/// What of the system `model` describes is found by its recipe (0041), and whether that's all it
-/// uses. A package found that something not found builds with isn't kept: that build reads it,
-/// so it's worked out as before, with what it's built with.
-fn found_by_recipe(lab: &Lab, repository: &Path, model: &Value) -> Result<(Built, bool), String> {
-    let wanted = system_packages(model);
-    // Keys are worked out from the toolchain up, though only what the system uses is looked up.
-    let mut roots = chain::TOOLCHAIN.map(str::to_owned).to_vec();
-    roots.extend(wanted.iter().cloned());
-    roots.extend(build_bases(model));
-    let mut packages = chain::load_reached(
-        lab,
-        repository,
-        &names_of(&recipe_files(repository)?),
-        &names_of(&roots),
-    )?;
-    let builds = variants(lab, repository, &packages, model)?;
-    let mut ids: BTreeSet<String> = wanted.into_iter().collect();
-    ids.extend(builds.iter().map(|build| build.id.clone()));
-    packages.extend(builds);
-    let keys = chain::keys_of(lab, repository, packages.clone())?;
-    // As a build has it: what's built at the first stage refers to the seed.
-    let seed = crate::seed::path(lab)?;
-    let mut tried = chain::built_from_seed(&seed);
-    for package in &packages {
-        chain::found_by_recipe(lab, package, &keys[&package.id], true, &mut tried)?;
-    }
-    let missed: Vec<&str> = ids
+/// The keys of what `dry` found built, here or in a cache.
+fn found_keys(dry: &building::Dry) -> BTreeSet<String> {
+    keys(&dry.built, |id| !dry.missing.contains_key(id))
+        .into_values()
+        .collect()
+}
+
+/// A dry run of building every package `repository` has a recipe for.
+fn every_recipe(repository: &Path, work: &Path) -> Result<building::Dry, String> {
+    let ids = recipe_ids(repository)?;
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    building::Dry::of(&Lab::new(work), repository, &ids)
+}
+
+/// The key of each package in `built` that `wanted` says, by package.
+fn keys(built: &Built, wanted: impl Fn(&str) -> bool) -> BTreeMap<String, String> {
+    built
+        .records
         .iter()
-        .filter(|id| !tried.paths.contains_key(*id))
-        .map(String::as_str)
-        .collect();
-    if missed.is_empty() {
-        // What it's built with is found where it can be too, as the system shares whatever of it
-        // runs, such as gcc's libraries; a tool that only built it isn't in the store, so nothing
-        // could share it.
-        return Ok((tried, true));
-    }
-    let worked_out = built_with(&packages, &missed)?;
-    let mut built = chain::built_from_seed(&seed);
-    for package in packages.iter().filter(|p| !worked_out.contains(&p.id)) {
-        chain::found_by_recipe(lab, package, &keys[&package.id], false, &mut built)?;
-    }
-    Ok((built, false))
+        .filter(|(id, _)| wanted(id))
+        .map(|(id, record)| (id.clone(), record.key.clone()))
+        .collect()
 }
 
-/// `missed` and everything among `packages` they're built with, all the way down.
-fn built_with(packages: &[chain::Package], missed: &[&str]) -> Result<BTreeSet<String>, String> {
-    let by_id: BTreeMap<&str, &chain::Package> =
-        packages.iter().map(|p| (p.id.as_str(), p)).collect();
-    let mut reached = BTreeSet::new();
-    let mut next: Vec<String> = missed.iter().map(|id| (*id).to_owned()).collect();
-    while let Some(id) = next.pop() {
-        if !reached.insert(id.clone()) {
-            continue;
+/// Works out the key of every package the system `model` describes, its builds among them, from
+/// the recipes and what the packages they're built with hold, in the store, in the listings kept
+/// beside it or in a cache's traces, building nothing (0050). Gives the dry run and the packages
+/// the system uses. What no store or cache has is among the dry run's `missing`, as is a package
+/// the system runs that's recorded but whose programs nothing could bring into the store.
+fn worked_out(
+    lab: &Lab,
+    repository: &Path,
+    model: &Value,
+) -> Result<(building::Dry, BTreeSet<String>), String> {
+    let wanted = system_packages(model);
+    let mut dry = building::Dry::of(lab, repository, &names_of(&wanted))?;
+    let mut loaded = dry.loaded.clone();
+    loaded.extend(build_base_recipes(lab, repository, model)?);
+    let mut ids: BTreeSet<String> = wanted.into_iter().collect();
+    for variant in variants(lab, repository, &loaded, model)? {
+        if !dry.built.paths.contains_key(&variant.id) {
+            dry.add(lab, repository, &variant)?;
         }
-        if let Some(package) = by_id.get(id.as_str()) {
-            next.extend(package.dep_ids()?);
+        ids.insert(variant.id.clone());
+    }
+    for id in &ids {
+        let unreachable = dry.built.paths.contains_key(id)
+            && !dry.missing.contains_key(id)
+            && !dry
+                .built
+                .run_outputs(id)
+                .iter()
+                .all(|path| there(lab, path));
+        if unreachable {
+            dry.missing.insert(id.clone(), building::Why::Nowhere);
         }
     }
-    Ok(reached)
+    Ok((dry, ids))
 }
 
 /// Builds what the model's `builds` ask for: each a recipe built under the build's name with the
@@ -2873,16 +2829,16 @@ pub fn system(
     kept: &Kept,
 ) -> Result<System, String> {
     let lab = Lab::new(work);
-    let built = match found_by_recipe(&lab, repository, model)? {
-        (built, true) => built,
-        (found, false) => {
-            let wanted = system_packages(model);
-            let (mut built, seed, mut recipes) =
-                building::build_onto(&lab, repository, Some(&names_of(&wanted)), found)?;
-            recipes.extend(build_base_recipes(&lab, repository, model)?);
-            build_variants(&lab, repository, &recipes, &seed, &mut built, model)?;
-            built
-        }
+    let (dry, _) = worked_out(&lab, repository, model)?;
+    let built = if dry.missing.is_empty() {
+        dry.built
+    } else {
+        let wanted = system_packages(model);
+        let (mut built, seed, mut recipes) =
+            building::build_some(&lab, repository, Some(&names_of(&wanted)))?;
+        recipes.extend(build_base_recipes(&lab, repository, model)?);
+        build_variants(&lab, repository, &recipes, &seed, &mut built, model)?;
+        built
     };
     let mut db = Db::open(&db_path(&lab))?;
     record_packages(&mut db, &built)?;
@@ -2890,10 +2846,13 @@ pub fn system(
     // What it runs is in the store, fetched where a package was found but only traced.
     chain::runtime_closure(&lab, &StorePath::from_hash(&system.generation))?;
     if let Some(name) = system.path.file_name() {
-        let keys = built
-            .records
-            .values()
-            .map(|record| (record.unresolved.as_str(), record.resolved.as_str()));
+        let keys = built.records.iter().map(|(id, record)| {
+            let paths = match built.outputs.get(id) {
+                Some(outputs) => outputs.values().cloned().collect(),
+                None => vec![built.paths[id].clone()],
+            };
+            (record.key.as_str(), paths)
+        });
         let system_path = StorePath::from_hash(&name.to_string_lossy());
         crate::records::keep(&lab, &system_path, keys, &system.outcome.outputs)?;
     }
@@ -2931,31 +2890,7 @@ pub enum Seed {
 /// for traces, and nothing else.
 pub fn system_takes(repository: &Path, work: &Path, model: &Value) -> Result<Takes, String> {
     let lab = Lab::new(work);
-    // Found by recipe, nothing is built; what runs may still come from a cache.
-    let (found, complete) = found_by_recipe(&lab, repository, model)?;
-    if complete {
-        let mut paths = BTreeSet::new();
-        for id in system_packages(model)
-            .iter()
-            .filter(|id| found.paths.contains_key(*id))
-        {
-            for path in found.run_outputs(id).into_iter().filter(|p| there(&lab, p)) {
-                paths.extend(chain::traced_closure(&lab, &path)?);
-            }
-        }
-        return takes(&lab, BTreeMap::new(), &paths);
-    }
-    let wanted = system_packages(model);
-    let mut dry = building::Dry::onto(&lab, repository, &names_of(&wanted), found)?;
-    let mut ids: BTreeSet<String> = wanted.iter().cloned().collect();
-    let mut loaded = dry.loaded.clone();
-    loaded.extend(build_base_recipes(&lab, repository, model)?);
-    for variant in variants(&lab, repository, &loaded, model)? {
-        if !dry.built.paths.contains_key(&variant.id) {
-            dry.add(&lab, repository, &variant)?;
-        }
-        ids.insert(variant.id.clone());
-    }
+    let (dry, ids) = worked_out(&lab, repository, model)?;
     // What runs, and what the builds of what's missing build with.
     let present = ids
         .iter()
@@ -3093,14 +3028,11 @@ pub fn traced_as(
     }))
 }
 
-/// The key every recipe in `repository` has before anything is built, by id.
+/// The key of every package `repository` has a recipe for, and of what builds them, by id, as a
+/// build would work it out now. One built with a package that isn't built yet has no key until
+/// that is, and isn't among them.
 pub fn all_keys(repository: &Path, work: &Path) -> Result<BTreeMap<String, String>, String> {
-    let lab = Lab::new(work);
-    let mut packages = Vec::new();
-    for file in recipe_files(repository)? {
-        packages.extend(chain::load_styled(&lab, repository, &file)?);
-    }
-    chain::keys_of(&lab, repository, packages)
+    Ok(keys(&every_recipe(repository, work)?.built, |_| true))
 }
 
 /// Styles every recipe whose lock doesn't record what its style makes now, recording it, and
@@ -3170,37 +3102,6 @@ mod tests {
         assert_eq!(
             found,
             BTreeSet::from([btrfs.to_owned(), cryptsetup.to_owned()])
-        );
-    }
-
-    #[test]
-    fn what_isnt_found_is_worked_out_with_what_it_builds_with_and_nothing_above() {
-        let package = |id: &str, deps: &str| {
-            chain::recipe_from_str(&format!(
-                "[[package]]\nid = \"{id}\"\nscope = \"runtime\"\ntoolchain = \"seed\"\n\
-                 script = \"\"\ndeps = [{deps}]\n"
-            ))
-        };
-        let packages = [
-            package("zlib", ""),
-            package("oniguruma", ""),
-            package("jq", "\"oniguruma\""),
-            package("curl", "\"zlib\""),
-            package("git", "\"curl\", \"zlib\""),
-        ];
-        let ids = |set: BTreeSet<String>| set.into_iter().collect::<Vec<_>>();
-
-        assert_eq!(
-            ids(built_with(&packages, &["curl"]).unwrap()),
-            ["curl", "zlib"]
-        );
-        assert_eq!(
-            ids(built_with(&packages, &["jq", "git"]).unwrap()),
-            ["curl", "git", "jq", "oniguruma", "zlib"]
-        );
-        assert_eq!(
-            ids(built_with(&packages, &[]).unwrap()),
-            Vec::<String>::new()
         );
     }
 
@@ -3292,7 +3193,7 @@ mod tests {
         PackageRef {
             outputs: vec![path.clone()],
             path,
-            unresolved: format!("unresolved-{name}"),
+            key: format!("key-{name}"),
             indexes: Vec::new(),
         }
     }
@@ -3630,7 +3531,7 @@ mod tests {
     fn a_systems_initrd_changes_when_its_disks_do() {
         let (_dir, lab, packages) = setup();
         let mut model = model(80, false);
-        let key = |model: &Value| boot_files(&lab, model, &packages).unwrap().resolved;
+        let key = |model: &Value| boot_files(&lab, model, &packages).unwrap().record;
         let before = key(&model);
         model["base"]["storage"] = json!({
             "partitions": [{"encrypt": true, "label": "main0-system"}],
@@ -3645,9 +3546,12 @@ mod tests {
         let model = model(80, false);
         let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
         for action in &lowered.actions {
-            for record in [&action.resolved, &action.unresolved] {
-                assert_eq!(record["lowering"], json!(lowering()), "{}", action.origin);
-            }
+            assert_eq!(
+                action.record["lowering"],
+                json!(lowering()),
+                "{}",
+                action.origin
+            );
         }
     }
 
@@ -4065,7 +3969,7 @@ mod tests {
         with_schemas(&lab, &packages, "web", &["a.gschema.xml"]);
         let actions = index_actions("packages", &lab, &["bash", "web"], &packages).unwrap();
         assert_eq!(actions.len(), 1);
-        let record = &actions[0].resolved;
+        let record = &actions[0].record;
         assert_eq!(record["kind"], "index");
         assert_eq!(record["order"], json!(["web"]));
         let deps: Vec<&String> = record["deps"].as_object().unwrap().keys().collect();
@@ -4317,8 +4221,8 @@ mod tests {
             serde_json::from_str(&read(PACKAGE_KEYS)).unwrap();
         assert_eq!(
             built_from.get("web"),
-            Some(&packages["web"].unresolved),
-            "the generation says which key each package it uses had"
+            Some(&packages["web"].key),
+            "the generation says which key each package it uses was built under"
         );
         assert!(built_from.contains_key("systemd"));
     }
@@ -4482,6 +4386,6 @@ mod tests {
         let (_dir, _lab, packages) = setup();
         let one = text("here", "etc/x", 0o644, "x".into(), &[], &packages).unwrap();
         let two = text("there", "etc/x", 0o644, "x".into(), &[], &packages).unwrap();
-        assert_eq!(key_of(&one.resolved), key_of(&two.resolved));
+        assert_eq!(key_of(&one.record), key_of(&two.record));
     }
 }

@@ -891,7 +891,7 @@ mod tests {
         let records = Lab::new(from.join("wrath/work"));
         let (b, d) = (hash('b'), hash('d'));
         let system = StorePath::from_hash(&hash('a'));
-        let keys = [("u1", b.as_str()), ("u2", d.as_str())];
+        let keys = [(b.as_str(), Vec::new()), (d.as_str(), Vec::new())];
         wrath_build::records::keep(&records, &system, keys, &Default::default()).unwrap();
         let target = tempfile::tempdir().unwrap();
         let inside = PathBuf::from(format!("/wrath/store/{}", hash('a')));

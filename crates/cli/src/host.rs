@@ -635,7 +635,7 @@ fn switch_steps(sent: Option<&str>, system: &StorePath, how: Switch) -> String {
             "staged=$(mktemp -d /wrath/incoming.XXXXXX) && tar -C $staged -xf {dir}/system.tar && \
              for path in $staged/store/*; do \
              test -e /wrath/store/${{path##*/}} || mv $path /wrath/store/ || exit; \
-             done && for kind in fixed refs hints actions e2e/objects builds; do \
+             done && for kind in fixed refs listings actions e2e/objects builds; do \
              test -d $staged/$kind || continue; mkdir -p /wrath/work/$kind || exit; \
              for record in $staged/$kind/*; do \
              test -e /wrath/work/$kind/${{record##*/}} || mv $record /wrath/work/$kind/ || exit; \
@@ -850,7 +850,7 @@ mod tests {
              tar -C $staged -xf /var/tmp/wrath.Ab12/system.tar && \
              for path in $staged/store/*; do \
              test -e /wrath/store/${path##*/} || mv $path /wrath/store/ || exit; \
-             done && for kind in fixed refs hints actions e2e/objects builds; do \
+             done && for kind in fixed refs listings actions e2e/objects builds; do \
              test -d $staged/$kind || continue; mkdir -p /wrath/work/$kind || exit; \
              for record in $staged/$kind/*; do \
              test -e /wrath/work/$kind/${record##*/} || mv $record /wrath/work/$kind/ || exit; \
