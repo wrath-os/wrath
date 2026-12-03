@@ -2796,20 +2796,9 @@ pub(crate) fn begin(
     }
     let inside = StorePath::temporary_named(&package.store_name()).inside();
     let env = build_env(lab, package, seed, built, &deps, searched, inside)?;
-    // What the build runs with is in its key as it runs, whatever made it so: the script around
-    // the recipe's (which the recipe's parts have), every variable but how many jobs it may run,
-    // such as the search paths and the flags the compiler wrapper adds, and the sandbox around it.
+    let description = Description { env };
     let mut built_from = recipe.clone();
-    let mut keyed = env.clone();
-    keyed.remove("NPROC");
-    built_from.push(
-        format!(
-            "step {:?} {keyed:?} {}",
-            wrapped("$WRATH_SCRIPT"),
-            sandbox::fixed()
-        )
-        .into_bytes(),
-    );
+    built_from.push(description.part());
     // A package that stays at its build's path is known to its dependents by that path, so what's
     // done to it after its build is part of its key.
     if !content_addressed(package) {
@@ -3002,17 +2991,13 @@ pub(crate) fn begin(
     let view = View { dir: view_dir };
     let step = Step {
         name: package.id.clone(),
-        argv: vec![
-            "/bin/sh".to_owned(),
-            "-euc".to_owned(),
-            wrapped(&package.script),
-        ],
+        argv: description.argv(&package.script),
         inputs: closure.iter().cloned().collect(),
         output: Some(out.clone()),
         view: Some(view.clone()),
         build_dir: build_dir.clone(),
         log,
-        env,
+        env: description.env(),
         limits,
         links: Vec::new(),
         at: Some((out.clone(), out.temporary())),
@@ -3076,7 +3061,6 @@ fn build_env(
         ("OUT".to_owned(), inside),
         ("PREFIX".to_owned(), prefix),
         ("DEST".to_owned(), dest),
-        ("NPROC".to_owned(), Identity::current().jobs.to_string()),
         ("WRATH_ARM".to_owned(), ARM.to_owned()),
         ("WRATH_SEED".to_owned(), seed.inside()),
         ("WRATH_REAL_BIN".to_owned(), real_bin.to_owned()),
@@ -3122,6 +3106,36 @@ fn build_env(
     };
     env.insert("PATH".to_owned(), path_var);
     Ok(env)
+}
+
+/// How a build runs, for its key and its sandbox alike, so neither has anything the other hasn't:
+/// the script around the recipe's, its variables and the sandbox. How many jobs it may run is
+/// left to the machine, and a build mustn't depend on it. The recipe's own script is in the key
+/// with the rest of the recipe, or as the digest of what its style made, which the build checks
+/// before it runs.
+struct Description {
+    env: BTreeMap<String, String>,
+}
+
+impl Description {
+    /// What the key has of it.
+    fn part(&self) -> Vec<u8> {
+        let Self { env } = self;
+        let around = wrapped("$WRATH_SCRIPT");
+        format!("step {around:?} {env:?} {}", sandbox::fixed()).into_bytes()
+    }
+
+    /// What the sandbox runs for the recipe's `script`.
+    fn argv(&self, script: &str) -> Vec<String> {
+        vec!["/bin/sh".to_owned(), "-euc".to_owned(), wrapped(script)]
+    }
+
+    /// The variables the sandbox runs with, with as many jobs as this machine gives a build.
+    fn env(&self) -> BTreeMap<String, String> {
+        let mut env = self.env.clone();
+        env.insert("NPROC".to_owned(), Identity::current().jobs.to_string());
+        env
+    }
 }
 
 /// The script a build runs: the recipe's, from the source, and what a `/usr` prefix installed
@@ -6142,5 +6156,28 @@ mod found_tests {
         built.paths.insert("gone".into(), dev);
         fs::remove_dir(lab.on_host(&built.paths["gone"])).unwrap();
         assert!(!readable(&lab, &built, "gone"));
+    }
+}
+
+#[cfg(test)]
+mod description_tests {
+    use super::*;
+
+    #[test]
+    fn a_build_runs_what_its_key_has_and_only_the_jobs_besides() {
+        let env = BTreeMap::from([("OUT".to_owned(), "/wrath/store/x".to_owned())]);
+        let description = Description { env: env.clone() };
+        let part = String::from_utf8(description.part()).unwrap();
+        assert!(part.contains(sandbox::fixed()), "{part}");
+        assert!(part.contains(&format!("{env:?}")), "{part}");
+        assert!(
+            part.contains(&format!("{:?}", wrapped("$WRATH_SCRIPT"))),
+            "{part}"
+        );
+
+        let mut run = description.env();
+        assert!(run.remove("NPROC").is_some());
+        assert_eq!(run, env);
+        assert_eq!(description.argv("make")[2], wrapped("make"));
     }
 }

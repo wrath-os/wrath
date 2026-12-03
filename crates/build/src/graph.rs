@@ -171,8 +171,9 @@ fn action_records(
     ))
 }
 
-/// The hash of the code that turns a model into actions, in every action's key: what an action
-/// makes is decided there as much as by its inputs, so changing that code reruns the actions.
+/// The hash of the code that turns a model into actions, and of the sandbox some of them run in, in
+/// every action's key: what an action makes is decided there as much as by its inputs, so
+/// changing that code reruns the actions.
 fn lowering() -> &'static str {
     static LOWERING: OnceLock<String> = OnceLock::new();
     LOWERING.get_or_init(|| {
@@ -181,7 +182,7 @@ fn lowering() -> &'static str {
             include_str!("initrd.rs"),
             include_str!("early.rs"),
         ];
-        digest(code.concat().as_bytes())
+        digest(format!("{} {}", code.concat(), crate::sandbox::fixed()).as_bytes())
     })
 }
 

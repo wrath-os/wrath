@@ -6,11 +6,12 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::progress::{self, Mode, Tail};
 use crate::store::{Lab, StorePath, with_path};
@@ -148,19 +149,30 @@ const FIXED_ENVIRONMENT: [(&str, &str); 11] = [
     ("TZ", "UTC"),
 ];
 
-/// The filesystem every step sees, as [`bwrap_args`] lays it out: change it with the layout, since
-/// builds' keys have it.
-const LAYOUT: &str = "1";
+/// How every step runs besides what it's given, for the keys of what steps make: the digest of the
+/// code that sets up its sandbox and composes its view, so a change to how a step runs changes
+/// every key, with nothing to remember. Comments and tests are left out, since they change nothing
+/// that runs. Who it runs as isn't in the code's text, as builds mustn't depend on it.
+pub(crate) fn fixed() -> &'static str {
+    static FIXED: OnceLock<String> = OnceLock::new();
+    FIXED.get_or_init(|| {
+        let mut hasher = Sha256::new();
+        for text in [include_str!("sandbox.rs"), include_str!("view.rs")] {
+            hasher.update(code(text));
+        }
+        crate::store::hex(&hasher.finalize())
+    })
+}
 
-/// Every step runs with its memory at the same addresses each time, as `setarch -R` arranges: an
-/// interpreter that orders things by where they are in memory then orders them the same way.
-const ADDRESSES: &str = "fixed";
-
-/// What every step has besides what it's given, for builds' keys: its fixed environment, its
-/// `/etc` and how its filesystem is laid out. Who it runs as is left out, as builds mustn't depend
-/// on it.
-pub(crate) fn fixed() -> String {
-    format!("{FIXED_ENVIRONMENT:?} {PASSWD:?} {GROUP:?} {HOSTS:?} {LAYOUT} {ADDRESSES}")
+/// The code in a Rust source's `text`: its lines up to its tests, without comments or trailing
+/// space.
+fn code(text: &str) -> String {
+    let before_tests = text.split("\n#[cfg(test)]").next().unwrap_or(text);
+    before_tests
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .fold(String::new(), |code, line| code + line + "\n")
 }
 
 fn arg(args: &mut Vec<String>, parts: &[&str]) {
@@ -171,7 +183,7 @@ fn host(path: &Path) -> String {
     path.display().to_string()
 }
 
-/// What to pass `bwrap` for `step`. A change to the filesystem it lays out changes [`LAYOUT`].
+/// What to pass `bwrap` for `step`.
 fn bwrap_args(lab: &Lab, step: &Step, etc: &Path) -> Vec<String> {
     let mut args = Vec::new();
     let identity = Identity::current();
@@ -336,6 +348,8 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
 
     crate::store::usual_umask();
     let start = Instant::now();
+    // With its memory at the same addresses each time, as `setarch -R` arranges, an interpreter that
+    // orders things by where they are in memory orders them the same way every build.
     let mut child = Command::new("setarch")
         .args(["-R", "bwrap"])
         .args(bwrap_args(lab, step, &etc))
@@ -421,4 +435,17 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
     let json = serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?;
     fs::write(&record, json + "\n").map_err(with_path(&record))?;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_code_a_key_has_leaves_out_comments_and_tests_and_nothing_else() {
+        let text = "fn run() {\n    // why\n    go(1);   \n}\n/// docs\n#[cfg(test)]\nmod t {}\n";
+        assert_eq!(code(text), "fn run() {\n    go(1);\n}\n");
+        assert_eq!(code(text), code(&text.replace("why", "because")));
+        assert_ne!(code(text), code(&text.replace("go(1)", "go(2)")));
+    }
 }
