@@ -26,3 +26,6 @@ pub mod store;
 pub mod uki;
 pub mod upstream;
 pub mod view;
+
+#[cfg(test)]
+mod sim;
