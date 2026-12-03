@@ -1,0 +1,8 @@
+[system]
+hostname = "native"
+
+[users.john]
+extra_groups = ["wheel"]
+
+[programs.podman]
+enable = true

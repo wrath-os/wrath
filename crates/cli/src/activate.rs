@@ -38,8 +38,8 @@ pub enum Mode {
 }
 
 /// Accounts are copied into /etc rather than linked, so systemd-sysusers can add the system's
-/// own users to them.
-const ACCOUNTS: [&str; 3] = ["passwd", "group", "shadow"];
+/// own users to them, and newuidmap, which won't read subordinate ids through a link, reads them.
+const ACCOUNTS: [&str; 5] = ["passwd", "group", "shadow", "subuid", "subgid"];
 
 /// Switches the machine at `root`, normally `/`, to `system`. Needs root.
 pub fn activate(system: &Path, mode: Mode, root: &Path) -> Result<(), String> {
@@ -2716,6 +2716,7 @@ mod tests {
                 fs::write(path, *file).unwrap();
             }
             fs::write(dir.join("etc/passwd"), "root:x:0:0::/root:/bin/sh\n").unwrap();
+            fs::write(dir.join("etc/subuid"), "ann:100000:65536\n").unwrap();
             dir
         };
         let old = system("old", &["hostname", "ssh/sshd_config", "gone.conf"]);
@@ -2744,6 +2745,9 @@ mod tests {
             fs::read_to_string(passwd).unwrap(),
             "root:x:0:0::/root:/bin/sh\n"
         );
+        let subuid = etc.join("subuid");
+        assert!(!fs::symlink_metadata(&subuid).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(subuid).unwrap(), "ann:100000:65536\n");
     }
 
     #[test]

@@ -1,0 +1,14 @@
+title = "root and a user each run a container with podman, with its own network"
+
+[vm]
+config = "fixtures/configs/native"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { apply_config = "scenarios/fixtures/native-podman", expect_plan = ["+ podman", "+ /etc/containers/policy.json"] },
+  # A container of the store itself: an empty root, with the store mounted where programs expect.
+  { run = "mkdir -p /var/empty-root && podman network create web >/dev/null && podman run --rm --network web -v /wrath/store:/wrath/store:ro --rootfs /var/empty-root $(readlink -f /run/system/bin/cat) /proc/self/uid_map", stdout_contains = "0          0 4294967295" },
+  { run = "grep john /etc/subuid", stdout_contains = "john:100000:65536" },
+  { run = "su - john -c 'mkdir -p root && podman run --rm --cgroup-manager=cgroupfs -v /wrath/store:/wrath/store:ro --rootfs ~/root $(readlink -f /run/system/bin/cat) /proc/self/uid_map' | awk 'NR==2 {print $2, $3}'", stdout_contains = "100000 65536" },
+]
+timeout_secs = 1800
