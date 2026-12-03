@@ -365,10 +365,10 @@ pub fn build_image(
     Ok(out)
 }
 
-/// What today's recipes rebuild in a system built from `built_from`, the text of its
-/// [`wrath_build::graph::PACKAGE_KEYS`], as changes for a plan. `None`, with a note saying why,
-/// when that can't be told: the system doesn't say what it was built from, or there are no
-/// recipes here to compare with.
+/// What today's recipes and wrath rebuild, and why, in a system built from `built_from`, the
+/// text of its [`wrath_build::graph::PACKAGE_KEYS`], as changes for a plan. `None`, with a note
+/// saying why, when that can't be told: the system doesn't say what it was built from, or there
+/// are no recipes here to compare with.
 pub(crate) fn rebuilt(model: &Model, built_from: Option<&str>) -> Option<Vec<wrath_model::Change>> {
     let Some(before) = built_from.and_then(|text| serde_json::from_str(text).ok()) else {
         crate::style::note(
@@ -379,8 +379,9 @@ pub(crate) fn rebuilt(model: &Model, built_from: Option<&str>) -> Option<Vec<wra
     };
     let repository = crate::places::grapes().ok()?.canonicalize().ok()?;
     let value = serde_json::from_str(&model.canonical()).ok()?;
-    match wrath_build::graph::package_keys(&repository, &crate::places::work(), &value) {
-        Ok(after) => Some(wrath_model::rebuilt(model, &before, &after)),
+    let work = crate::places::work();
+    match wrath_build::graph::package_keys(&repository, &work, &value, &before) {
+        Ok((after, reasons)) => Some(wrath_model::rebuilt(model, &before, &after, &reasons)),
         Err(message) => {
             crate::style::warning(&format!(
                 "cannot tell what a newer wrath rebuilds: {message}"

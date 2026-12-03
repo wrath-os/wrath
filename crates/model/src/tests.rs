@@ -1099,7 +1099,8 @@ fn a_newer_wrath_rebuilds_what_its_recipes_changed_with_the_tier_each_takes() {
         ("systemd", "s2"),
         ("jq", "j2"),
     ]);
-    let changes = crate::rebuilt(&model, &before, &after);
+    let reasons = BTreeMap::from([("linux".to_owned(), "its recipe changed".to_owned())]);
+    let changes = crate::rebuilt(&model, &before, &after, &reasons);
     let tiers: Vec<(&str, Option<crate::Tier>)> = changes
         .iter()
         .map(|change| (change.name.as_str(), change.tier))
@@ -1114,6 +1115,7 @@ fn a_newer_wrath_rebuilds_what_its_recipes_changed_with_the_tier_each_takes() {
         "unchanged packages and ones today's recipes don't have are left out"
     );
     assert_eq!(changes[0].details, ["rebuilt"]);
+    assert_eq!(changes[1].details, ["its recipe changed"]);
 }
 
 #[test]

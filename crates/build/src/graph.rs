@@ -2661,23 +2661,91 @@ fn variants(
         .collect()
 }
 
+/// Each package's key, and why each one a system built from other keys builds again, by package.
+pub type KeysAndReasons = (BTreeMap<String, String>, BTreeMap<String, String>);
+
 /// The key of each package the system `model` describes builds, the toolchain and its builds
 /// among them, as [`PACKAGE_KEYS`] records them: worked out from today's recipes and what the
 /// packages they're built with hold. One built with a package that isn't built yet has no key
 /// until that is, so it has an empty one, which differs from every key a system was built from.
+/// With them, why each package whose key isn't the one in `before` builds again, as far as what
+/// its old key was worked out from is kept here.
 pub fn package_keys(
     repository: &Path,
     work: &Path,
     model: &Value,
-) -> Result<BTreeMap<String, String>, String> {
-    let (dry, _) = worked_out(&Lab::new(work), repository, model)?;
+    before: &BTreeMap<String, String>,
+) -> Result<KeysAndReasons, String> {
+    let lab = Lab::new(work);
+    let (dry, _) = worked_out(&lab, repository, model)?;
     let mut keys = keys(&dry.built, |_| true);
+    let mut reasons = BTreeMap::new();
     for (id, why) in &dry.missing {
-        if matches!(why, building::Why::BuiltWith(_)) {
+        if let building::Why::BuiltWith(dep) = why {
             keys.entry(id.clone()).or_default();
+            reasons.insert(id.clone(), format!("built with {dep}, which builds first"));
         }
     }
-    Ok(keys)
+    for (id, record) in &dry.built.records {
+        let Some(old) = before.get(id).filter(|old| **old != record.key) else {
+            continue;
+        };
+        let old = crate::records::described(&lab, old);
+        reasons.insert(id.clone(), why_rebuilt(old.as_ref(), &record.described));
+    }
+    Ok((keys, reasons))
+}
+
+/// Why a build worked out from `new` isn't the one worked out from `old`, both as
+/// [`chain::PackageRecord::described`] has them: its recipe, what it's built with, or how wrath
+/// builds.
+fn why_rebuilt(old: Option<&Value>, new: &Value) -> String {
+    let Some(old) = old else {
+        return "rebuilt".to_owned();
+    };
+    let mut reasons = Vec::new();
+    if old["recipe"] != new["recipe"] {
+        reasons.push("its recipe changed".to_owned());
+    }
+    let empty = Map::new();
+    let old_deps = old["deps"].as_object().unwrap_or(&empty);
+    let new_deps = new["deps"].as_object().unwrap_or(&empty);
+    let changed: Vec<&String> = new_deps
+        .keys()
+        .chain(old_deps.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|id| old_deps.get(*id) != new_deps.get(*id))
+        .collect();
+    if let Some((first, rest)) = changed.split_first() {
+        let more = match rest.len() {
+            0 => String::new(),
+            1 => format!(" and {}", rest[0]),
+            n => format!(" and {n} more"),
+        };
+        reasons.push(format!("{first}{more} changed"));
+    }
+    let how = [
+        ("sandbox", "the sandbox"),
+        ("around", "the script around recipes"),
+        ("settled", "what's done after a build"),
+    ];
+    let mut wrath: Vec<&str> = how
+        .iter()
+        .filter(|(field, _)| old[*field] != new[*field])
+        .map(|(_, what)| *what)
+        .collect();
+    // A dependency's path is in its variables, so they change with it.
+    if changed.is_empty() && old["env"] != new["env"] {
+        wrath.push("its variables");
+    }
+    if !wrath.is_empty() {
+        reasons.push(format!("wrath builds it differently: {}", wrath.join(", ")));
+    }
+    if reasons.is_empty() {
+        return "rebuilt".to_owned();
+    }
+    reasons.join("; ")
 }
 
 /// The key of every package grapes has a recipe for, and of what builds them, as `build --all`
@@ -2846,6 +2914,9 @@ pub fn system(
     // What it runs is in the store, fetched where a package was found but only traced.
     chain::runtime_closure(&lab, &StorePath::from_hash(&system.generation))?;
     if let Some(name) = system.path.file_name() {
+        for record in built.records.values() {
+            crate::records::describe(&lab, &record.key, &record.described);
+        }
         let keys = built.records.iter().map(|(id, record)| {
             let paths = match built.outputs.get(id) {
                 Some(outputs) => outputs.values().cloned().collect(),
@@ -4387,5 +4458,77 @@ mod tests {
         let one = text("here", "etc/x", 0o644, "x".into(), &[], &packages).unwrap();
         let two = text("there", "etc/x", 0o644, "x".into(), &[], &packages).unwrap();
         assert_eq!(key_of(&one.record), key_of(&two.record));
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    fn described() -> Value {
+        json!({
+            "recipe": "r1",
+            "deps": {"glibc": "g1", "zlib": "z1", "pcre": "p1", "seed": "s"},
+            "env": {"OUT": "o1", "WRATH_DEP_zlib": "z1"},
+            "sandbox": "s1",
+            "around": "a1",
+            "settled": null,
+        })
+    }
+
+    fn why(change: impl Fn(&mut Value)) -> String {
+        let mut new = described();
+        change(&mut new);
+        why_rebuilt(Some(&described()), &new)
+    }
+
+    #[test]
+    fn a_rebuild_says_what_changed_of_what_its_key_was_worked_out_from() {
+        assert_eq!(why_rebuilt(None, &described()), "rebuilt");
+        assert_eq!(why(|_| {}), "rebuilt");
+        assert_eq!(why(|d| d["recipe"] = json!("r2")), "its recipe changed");
+        assert_eq!(why(|d| d["deps"]["zlib"] = json!("z2")), "zlib changed");
+        let two = |d: &mut Value| {
+            d["deps"]["zlib"] = json!("z2");
+            d["deps"]["glibc"] = json!("g2");
+        };
+        assert_eq!(why(two), "glibc and zlib changed");
+        let three = |d: &mut Value| {
+            d["deps"]["zlib"] = json!("z2");
+            d["deps"]["glibc"] = json!("g2");
+            d["deps"]["pcre"] = json!("p2");
+        };
+        assert_eq!(why(three), "glibc and 2 more changed");
+        assert_eq!(why(|d| d["deps"]["jq"] = json!("j1")), "jq changed");
+        assert_eq!(
+            why(|d| d["sandbox"] = json!("s2")),
+            "wrath builds it differently: the sandbox"
+        );
+        let wrath = |d: &mut Value| {
+            d["around"] = json!("a2");
+            d["settled"] = json!("rules");
+        };
+        assert_eq!(
+            why(wrath),
+            "wrath builds it differently: the script around recipes, what's done after a build"
+        );
+        assert_eq!(
+            why(|d| d["env"]["OUT"] = json!("o2")),
+            "wrath builds it differently: its variables"
+        );
+        // A dependency's path is in its variables, so they aren't a reason of their own.
+        let dep_and_env = |d: &mut Value| {
+            d["deps"]["zlib"] = json!("z2");
+            d["env"]["WRATH_DEP_zlib"] = json!("z2");
+        };
+        assert_eq!(why(dep_and_env), "zlib changed");
+        let both = |d: &mut Value| {
+            d["recipe"] = json!("r2");
+            d["sandbox"] = json!("s2");
+        };
+        assert_eq!(
+            why(both),
+            "its recipe changed; wrath builds it differently: the sandbox"
+        );
     }
 }

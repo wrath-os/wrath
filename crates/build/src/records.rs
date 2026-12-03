@@ -26,6 +26,10 @@ const REFS: &str = "refs";
 /// [`crate::cache::keep_listing`] writes it.
 pub(crate) const LISTINGS: &str = "listings";
 
+/// Where what each build's key was worked out from is kept, under the work directory, a file named
+/// by the key, so a plan can say why a package builds again.
+const DESCRIBED: &str = "described";
+
 /// Where what each action of a system made is kept, under the work directory: a file named by
 /// its key, holding the files it made, as the action database has them. A machine
 /// installed from an image has no database yet, and without these it would run every action again,
@@ -46,6 +50,26 @@ pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let partial = path.with_extension(format!("tmp{}", std::process::id()));
     fs::write(&partial, text)?;
     fs::rename(&partial, path)
+}
+
+/// Keeps what the build with `key` was worked out from beside the store. A store that can't be
+/// written to, as on a machine for a plan without root, only can't say why later.
+pub fn describe(lab: &Lab, key: &str, described: &serde_json::Value) {
+    let path = lab.work.join(DESCRIBED).join(key);
+    if key.contains('/') || path.is_file() {
+        return;
+    }
+    let _ = fs::create_dir_all(lab.work.join(DESCRIBED))
+        .and_then(|()| replace(&path, &described.to_string()));
+}
+
+/// What the build with `key` was worked out from, when that's kept.
+pub fn described(lab: &Lab, key: &str) -> Option<serde_json::Value> {
+    if key.contains('/') {
+        return None;
+    }
+    let text = fs::read_to_string(lab.work.join(DESCRIBED).join(key)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 /// What the action with the `key` made, as kept beside the store, if it was.
@@ -72,6 +96,7 @@ pub fn keep<'a>(
             [
                 format!("{FIXED}/{key}-{moved}"),
                 format!("{FIXED}/{key}-built"),
+                format!("{DESCRIBED}/{key}"),
             ]
             .into_iter()
             .filter(|record| lab.work.join(record).is_file())
@@ -118,7 +143,7 @@ pub fn of(
     match fs::read_to_string(lab.work.join(&list)) {
         Ok(text) => {
             found.extend(text.lines().map(PathBuf::from).filter(|record| {
-                [FIXED, LISTINGS, ACTIONS, OBJECTS]
+                [FIXED, LISTINGS, DESCRIBED, ACTIONS, OBJECTS]
                     .iter()
                     .any(|kind| record.starts_with(kind))
                     && lab.work.join(record).is_file()
@@ -239,6 +264,30 @@ mod tests {
                 PathBuf::from(format!("refs/{ZOXIDE}")),
             ]
         );
+    }
+
+    #[test]
+    fn what_a_build_was_worked_out_from_comes_along_with_its_record() {
+        let (_dir, lab) = work();
+        let described = serde_json::json!({"recipe": "r1"});
+        describe(&lab, ZOXIDE_KEY, &described);
+        describe(
+            &lab,
+            ZOXIDE_KEY,
+            &serde_json::json!({"recipe": "kept first"}),
+        );
+        describe(&lab, "../escape", &described);
+        assert_eq!(super::described(&lab, ZOXIDE_KEY), Some(described));
+        assert_eq!(super::described(&lab, "../escape"), None);
+        keep(
+            &lab,
+            &system(),
+            [(ZOXIDE_KEY, Vec::new())],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let records = of(&lab, &system(), &BTreeSet::new()).unwrap();
+        assert!(records.contains(&PathBuf::from(format!("described/{ZOXIDE_KEY}"))));
     }
 
     #[test]

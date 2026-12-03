@@ -904,12 +904,14 @@ fn unit_details(before: Option<&Unit>, after: Option<&Unit>) -> Vec<String> {
 }
 
 /// The packages a newer wrath rebuilds: those `before`, the keys a system was built from, has
-/// with another key in `after`, today's recipes. The kernel, its microcode and firmware take a
-/// reboot, what the base system runs takes a soft reboot, and the rest is live.
+/// with another key in `after`, today's, each saying why as `reasons` has it. The kernel, its
+/// microcode and firmware take a reboot, what the base system runs takes a soft reboot, and the
+/// rest is live.
 pub fn rebuilt(
     model: &Model,
     before: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,
+    reasons: &BTreeMap<String, String>,
 ) -> Vec<Change> {
     fn field<'a>(table: Option<&'a Value>, key: &str) -> Option<&'a Value> {
         match table {
@@ -948,7 +950,7 @@ pub fn rebuilt(
             Change {
                 kind: ChangeKind::Changed,
                 name: id.clone(),
-                details: vec!["rebuilt".to_owned()],
+                details: vec![reasons.get(id).map_or("rebuilt", String::as_str).to_owned()],
                 tier: Some(tier),
             }
         })

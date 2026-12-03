@@ -11,6 +11,7 @@ use wrath_starlark::style::{self, Style};
 
 use memchr::memmem;
 use serde::Deserialize;
+use sha2::Digest as _;
 
 use crate::requires;
 use crate::sandbox::{self, Identity, Limits, Status, Step, View};
@@ -696,6 +697,8 @@ fn loader_name() -> &'static str {
 /// A package's action, as a record, under its key.
 #[derive(Debug, Clone)]
 pub struct PackageRecord {
+    /// What its key was worked out from, as [`Description::described`] gives it.
+    pub described: serde_json::Value,
     pub key: String,
     pub text: serde_json::Value,
 }
@@ -2663,17 +2666,20 @@ pub(crate) fn begin(
     let inside = StorePath::temporary_named(&package.store_name()).inside();
     let env = build_env(lab, package, seed, built, &deps, searched, inside)?;
     let description = Description { env };
-    let mut built_from = recipe;
-    built_from.push(description.part());
     // A package that stays at its build's path is known to its dependents by that path, so what's
     // done to it after its build is part of its key.
-    if !content_addressed(package) {
-        built_from.push(format!("settled {}", crate::settle::rules()).into_bytes());
+    let settled = (!content_addressed(package)).then(crate::settle::rules);
+    let described = description.described(&recipe, &deps, built, settled);
+    let mut built_from = recipe;
+    built_from.push(description.part());
+    if let Some(rules) = settled {
+        built_from.push(format!("settled {rules}").into_bytes());
     }
     let out = package_key("build", &built_from, &deps, |dep| built.reference(&dep.id))
         .named(&package.store_name());
     let record = PackageRecord {
         key: out.hash().to_owned(),
+        described,
         text: serde_json::json!({
             "kind": "package",
             "id": package.id,
@@ -2975,6 +2981,41 @@ impl Description {
         let Self { env } = self;
         let around = wrapped("$WRATH_SCRIPT");
         format!("step {around:?} {env:?} {}", sandbox::fixed()).into_bytes()
+    }
+
+    /// What a key was worked out from, in parts a plan can compare to say why a package builds
+    /// again: its recipe, what each dependency is, each variable, the sandbox, the script around
+    /// the recipe's and what's done to it after its build, each by a short digest where it's long.
+    fn described(
+        &self,
+        recipe: &[Vec<u8>],
+        deps: &[Dep],
+        built: &Built,
+        settled: Option<&str>,
+    ) -> serde_json::Value {
+        let short = |bytes: &[u8]| store::hex(&sha2::Sha256::digest(bytes))[..16].to_owned();
+        let mut whole = sha2::Sha256::new();
+        for part in recipe {
+            whole.update((part.len() as u64).to_le_bytes());
+            whole.update(part);
+        }
+        let deps: BTreeMap<&str, String> = deps
+            .iter()
+            .map(|dep| (dep.id.as_str(), built.reference(&dep.id)))
+            .collect();
+        let env: BTreeMap<&String, String> = self
+            .env
+            .iter()
+            .map(|(name, value)| (name, short(value.as_bytes())))
+            .collect();
+        serde_json::json!({
+            "recipe": store::hex(&whole.finalize())[..16],
+            "deps": deps,
+            "env": env,
+            "sandbox": sandbox::fixed(),
+            "around": short(wrapped("$WRATH_SCRIPT").as_bytes()),
+            "settled": settled,
+        })
     }
 
     /// What the sandbox runs for the recipe's `script`.
@@ -5950,5 +5991,46 @@ mod description_tests {
         assert!(run.remove("NPROC").is_some());
         assert_eq!(run, env);
         assert_eq!(description.argv("make")[2], wrapped("make"));
+    }
+}
+
+#[cfg(test)]
+mod described_tests {
+    use super::*;
+
+    fn dep(id: &str) -> Dep {
+        Dep {
+            id: id.to_owned(),
+            view: true,
+            rpath: true,
+            skip: Vec::new(),
+            propagate: Propagate::All,
+            exclude: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_a_key_was_worked_out_from_tells_each_part_apart() {
+        let mut built = Built::default();
+        let zlib = StorePath::from_hash("1111111111111111111111111111111111111111-zlib");
+        built.paths.insert("zlib".into(), zlib.clone());
+        let env = BTreeMap::from([("OUT".to_owned(), "/wrath/store/x".to_owned())]);
+        let description = Description { env };
+        let recipe = vec![b"make".to_vec()];
+        let deps = [dep("zlib")];
+        let described = description.described(&recipe, &deps, &built, None);
+        assert_eq!(described["deps"]["zlib"], zlib.hash());
+        assert_eq!(described["sandbox"], sandbox::fixed());
+        assert!(described["settled"].is_null());
+        assert_eq!(described["env"]["OUT"].as_str().unwrap().len(), 16);
+
+        let other = description.described(&[b"make install".to_vec()], &deps, &built, None);
+        assert_ne!(other["recipe"], described["recipe"]);
+        assert_eq!(other["env"], described["env"]);
+        // Parts are told apart by their lengths, so moving bytes between them changes it.
+        let split = description.described(&[b"ma".to_vec(), b"ke".to_vec()], &deps, &built, None);
+        assert_ne!(split["recipe"], described["recipe"]);
+        let settled = description.described(&recipe, &deps, &built, Some("rules"));
+        assert_eq!(settled["settled"], "rules");
     }
 }
