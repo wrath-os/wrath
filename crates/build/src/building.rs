@@ -73,6 +73,18 @@ fn run_final(
     })
 }
 
+/// Lists, for each program in `bin` and `libexec`, the libraries its loader can't find from where
+/// the package is installed, and fails if there are any. A program's own build tools can take
+/// entries out of its run path as they install it, which only running it shows.
+const FINDS_LIBRARIES: &str = r#"sh: cd "$OUT"
+missing=$(for file in bin/* libexec/* libexec/*/*; do
+  [ -f "$file" ] || continue
+  loader=$(readelf -l "$file" 2>/dev/null | sed -n 's/.*program interpreter: \(.*\)]$/\1/p')
+  [ -n "$loader" ] || continue
+  "$loader" --list "$file" 2>&1 | grep 'not found' | sed "s#^#$file: #" || true
+done)
+[ -z "$missing" ] || { echo "$missing"; exit 1; }"#;
+
 /// Prints a suite's own logs when it fails, since the build tree doesn't outlive the step.
 const SHOW_TEST_LOGS: &str = concat!(
     r#"trap 'status=$?; [ $status -eq 0 ] || PATH=$PATH:/usr/bin find /build "#,
@@ -289,6 +301,10 @@ pub fn check_packages(
             let name = format!("{id}-smoke-{index}");
             checks.push(run_final(&lab, &seed, &built.paths[*id], &name, command)?);
         }
+        let name = format!("{id}-libraries");
+        let mut libraries = run_final(&lab, &seed, &built.paths[*id], &name, FINDS_LIBRARIES)?;
+        libraries.what = "every program finds its libraries".to_owned();
+        checks.push(libraries);
         if package.check.is_some()
             && let Some(prepared) =
                 chain::rebuild_one(&lab, repository, package, &seed, &mut sources, &mut built)?
