@@ -7,7 +7,7 @@ store = "wrath"
 wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
 steps = [
   # The records of the image's own build came along, and the machine finds its system by them.
-  { run = "ls /wrath/work/hints | wc -l | grep -qv '^0$' && test -n \"$(ls /wrath/work/builds)\" && echo records", stdout_contains = "records" },
+  { run = "ls /wrath/work/listings | wc -l | grep -qv '^0$' && test -n \"$(ls /wrath/work/builds)\" && echo records", stdout_contains = "records" },
   { run = "cp -r /run/wrath-share/configs/native-host /tmp/image && wrath --source grapes=/run/system/grapes -C /tmp/image plan 2>&1", stdout_contains = "no changes" },
   { run = "command -v jq || echo no jq", stdout_contains = "no jq" },
   # Wanting it here, with no cache and no seed to build from, says what to do instead.
