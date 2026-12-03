@@ -16,6 +16,7 @@ pub mod progress;
 pub mod records;
 pub mod repro;
 pub mod requires;
+pub mod running;
 pub mod runpath;
 pub mod sandbox;
 pub mod seed;

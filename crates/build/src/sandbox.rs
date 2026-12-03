@@ -1,41 +1,23 @@
-//! Running one step of a build in a rootless sandbox. The sandbox's root is empty apart from what
-//! the step declares, it has no network, and its environment is fixed.
+//! The sandbox one step of a build runs in: rootless, its root empty apart from what the step
+//! declares, with no network and a fixed environment. Everything here goes into every build's key
+//! (see [`fixed`]), so what shapes what a build sees belongs here, and only that: running a step
+//! and showing it is in [`crate::running`].
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::sync::{Mutex, OnceLock};
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::progress::{self, Mode, Tail};
+pub use crate::running::{Limits, Outcome, Status, run, run_shown};
 use crate::store::{Lab, StorePath, with_path};
 
 /// A composed view, mounted at `/usr` in the sandbox.
 #[derive(Debug, Clone)]
 pub struct View {
     pub dir: PathBuf,
-}
-
-/// How long a step may take, when there's a limit at all, and how long it may go without
-/// printing anything, which is how a step that hangs is told from one that takes a while.
-#[derive(Debug, Clone, Copy)]
-pub struct Limits {
-    pub total: Option<Duration>,
-    pub silence: Duration,
-}
-
-impl Limits {
-    /// No limit on time, and an hour without output.
-    pub const DEFAULT: Self = Self {
-        total: None,
-        silence: Duration::from_secs(60 * 60),
-    };
 }
 
 #[derive(Debug, Clone)]
@@ -69,23 +51,6 @@ impl Step {
             _ => path.inside(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Status {
-    Passed,
-    Failed,
-    Timeout,
-    Silent,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Outcome {
-    pub name: String,
-    pub status: Status,
-    pub exit_code: Option<i32>,
-    pub milliseconds: u128,
 }
 
 /// Who a build runs as, which a build shouldn't be able to tell from any other.
@@ -150,9 +115,10 @@ const FIXED_ENVIRONMENT: [(&str, &str); 11] = [
 ];
 
 /// How every step runs besides what it's given, for the keys of what steps make: the digest of the
-/// code that sets up its sandbox and composes its view, so a change to how a step runs changes
-/// every key, with nothing to remember. Comments and tests are left out, since they change nothing
-/// that runs. Who it runs as isn't in the code's text, as builds mustn't depend on it.
+/// code that sets up its sandbox and composes its view, this file and [`crate::view`], so a change
+/// to how a step runs changes every key, with nothing to remember. Comments and tests are left
+/// out, since they change nothing that runs. Who it runs as isn't in the code's text, as builds
+/// mustn't depend on it.
 pub(crate) fn fixed() -> &'static str {
     static FIXED: OnceLock<String> = OnceLock::new();
     FIXED.get_or_init(|| {
@@ -284,50 +250,11 @@ fn bwrap_args(lab: &Lab, step: &Step, etc: &Path) -> Vec<String> {
     args
 }
 
-/// Where what a step prints goes: its log, the time it last printed, and its last line.
-#[derive(Clone)]
-struct Output {
-    log: Arc<Mutex<File>>,
-    last: Arc<Mutex<Instant>>,
-    tail: Arc<Mutex<Tail>>,
-    /// Whether it's also copied to stderr, as `--verbose` asks.
-    echo: bool,
-}
-
-/// Copies `from` to the log, noting the time of everything read and its last line.
-fn pump(mut from: impl Read + Send + 'static, output: Output) -> thread::JoinHandle<()> {
-    thread::spawn(move || {
-        let mut buffer = [0; 8192];
-        while let Ok(count) = from.read(&mut buffer) {
-            if count == 0 {
-                break;
-            }
-            let read = &buffer[..count];
-            *output.last.lock().unwrap() = Instant::now();
-            output.tail.lock().unwrap().push(read);
-            let _ = output.log.lock().unwrap().write_all(read);
-            if output.echo {
-                let _ = std::io::stderr().lock().write_all(read);
-            }
-        }
-    })
-}
-
-/// Runs `step` and writes what happened next to its log, as `<log>.json`.
-pub fn run(lab: &Lab, step: &Step) -> Result<Outcome, String> {
-    run_shown(lab, step, None)
-}
-
-/// Runs `step` as [`run`] does, showing it on stderr by `verbs`, such as `("build", "built")` for
-/// while it runs and once it has, the way the progress mode says: a line as it starts, a status
-/// line kept up to date, or all it prints.
-pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<Outcome, String> {
-    progress::clear();
-    let mode = progress::mode();
-    let live = verbs.filter(|_| mode == Mode::Live);
-    if let Some((verb, _)) = verbs.filter(|_| mode != Mode::Live) {
-        eprintln!("  {verb}  {}", step.name);
-    }
+/// Gets the sandbox ready for `step` and gives the command that runs it there, set up in full:
+/// all a runner may do is start it and read what it prints. With its memory at the same
+/// addresses each time, as `setarch -R` arranges, an interpreter that orders things by where they
+/// are in memory orders them the same way every build.
+pub(crate) fn command(lab: &Lab, step: &Step) -> Result<Command, String> {
     let etc = lab.work.join("sandbox-etc");
     fs::create_dir_all(&etc).map_err(with_path(&etc))?;
     let uid = Identity::current().uid.to_string();
@@ -335,106 +262,20 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
         fs::write(etc.join(name), text.replace("1000", &uid))
             .map_err(|e| format!("{name}: {e}"))?;
     }
+    crate::store::usual_umask();
     fs::create_dir_all(&step.build_dir).map_err(with_path(&step.build_dir))?;
     if let Some(output) = &step.output {
         let dir = lab.on_host(output);
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
     }
-    if let Some(parent) = step.log.parent() {
-        fs::create_dir_all(parent).map_err(with_path(parent))?;
-    }
-    let log = File::create(&step.log).map_err(with_path(&step.log))?;
-    let log = Arc::new(Mutex::new(log));
-
-    crate::store::usual_umask();
-    let start = Instant::now();
-    // With its memory at the same addresses each time, as `setarch -R` arranges, an interpreter that
-    // orders things by where they are in memory orders them the same way every build.
-    let mut child = Command::new("setarch")
+    let mut command = Command::new("setarch");
+    command
         .args(["-R", "bwrap"])
         .args(bwrap_args(lab, step, &etc))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            format!(
-                "cannot run setarch: {e}; builds run in a sandbox that bubblewrap makes, started \
-                 by setarch from util-linux, so both need to be installed"
-            )
-        })?;
-    let output = Output {
-        log,
-        last: Arc::new(Mutex::new(Instant::now())),
-        tail: Arc::default(),
-        echo: verbs.is_some() && mode == Mode::Verbose,
-    };
-    let pumps = [
-        pump(child.stdout.take().expect("piped"), output.clone()),
-        pump(child.stderr.take().expect("piped"), output.clone()),
-    ];
-    let width = progress::width();
-    let mut drawn: Option<Instant> = None;
-
-    let (status, exit_code) = loop {
-        if let Some(exit) = child.try_wait().map_err(|e| format!("waiting: {e}"))? {
-            let status = if exit.success() {
-                Status::Passed
-            } else {
-                Status::Failed
-            };
-            break (status, exit.code());
-        }
-        let stopped = if step
-            .limits
-            .total
-            .is_some_and(|total| start.elapsed() > total)
-        {
-            Some(Status::Timeout)
-        } else if output.last.lock().unwrap().elapsed() > step.limits.silence {
-            Some(Status::Silent)
-        } else {
-            None
-        };
-        if let Some(status) = stopped {
-            // Everything else in the sandbox goes with it, through --die-with-parent.
-            let _ = child.kill();
-            let _ = child.wait();
-            break (status, None);
-        }
-        if let Some((verb, _)) = live
-            && drawn.is_none_or(|at| at.elapsed() >= Duration::from_millis(250))
-        {
-            let tail = output.tail.lock().unwrap().line().to_owned();
-            let line = progress::status(verb, &step.name, start.elapsed(), &tail, width);
-            progress::show(&line);
-            drawn = Some(Instant::now());
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-    for pump in pumps {
-        let _ = pump.join();
-    }
-    if let Some((_, done)) = verbs.filter(|_| mode != Mode::Lines) {
-        let how = match status {
-            Status::Passed => String::new(),
-            other => format!("  {other:?}").to_lowercase(),
-        };
-        let time = progress::clock(start.elapsed());
-        progress::clear();
-        eprintln!("  {done}  {}  {time}{how}", step.name);
-    }
-
-    let outcome = Outcome {
-        name: step.name.clone(),
-        status,
-        exit_code,
-        milliseconds: start.elapsed().as_millis(),
-    };
-    let record = PathBuf::from(format!("{}.json", step.log.display()));
-    let json = serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?;
-    fs::write(&record, json + "\n").map_err(with_path(&record))?;
-    Ok(outcome)
+        .stderr(Stdio::piped());
+    Ok(command)
 }
 
 #[cfg(test)]
@@ -447,5 +288,39 @@ mod tests {
         assert_eq!(code(text), "fn run() {\n    go(1);\n}\n");
         assert_eq!(code(text), code(&text.replace("why", "because")));
         assert_ne!(code(text), code(&text.replace("go(1)", "go(2)")));
+    }
+
+    /// What runs a step isn't in its key, so it may only start the command made here, read what it
+    /// prints and keep its log outside the sandbox, by its name, log and limits: anything that
+    /// changes what a step sees has to be here, where it is.
+    #[test]
+    fn running_a_step_changes_nothing_it_sees() {
+        let running = code(include_str!("running.rs"));
+        let shapes = [
+            "Command",
+            ".arg",
+            ".env",
+            "current_dir",
+            "Stdio",
+            "umask",
+            "pre_exec",
+            "setenv",
+            "Identity",
+            "sandbox-etc",
+        ];
+        for word in shapes {
+            assert!(!running.contains(word), "running.rs shouldn't use {word}");
+        }
+        for (at, _) in running.match_indices("step.") {
+            let field: String = running[at + "step.".len()..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            assert!(
+                ["name", "log", "limits"].contains(&field.as_str()),
+                "running.rs reads step.{field}"
+            );
+        }
+        assert!(running.contains("sandbox::command(lab, step)?"));
     }
 }

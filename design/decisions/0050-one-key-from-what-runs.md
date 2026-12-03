@@ -47,7 +47,9 @@ a hint once it was written. A generation recorded its packages' unresolved keys,
   stops there.
 - Working out every key costs about a millisecond a package on a builder: 0.3 seconds for the
   Framework's 196 packages, 0.45 for all of grapes, where finding them by hints took about the same.
-- An edit to the sandbox's code, comments and tests aside, rebuilds everything.
+- An edit to the code that sets up the sandbox or composes the view, comments and tests aside,
+  rebuilds everything. Running a build and showing it are kept apart from that code, so work on
+  output and progress rebuilds nothing; a test keeps the runner from changing what a build sees.
 - A machine whose image came from before listings, with no cache, can't tell the tools its system
   was built with, and builds them. A cache, or a new image, fixes that.
 - The hint code, two of the three hand-written keys and the actions' second keys are gone.
