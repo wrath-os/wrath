@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use wrath_model::{Lock, Source};
+use wrath_model::{Lock, Model, Source};
 
 pub use wrath_starlark::HOST_API;
 
@@ -354,6 +354,18 @@ fn whole_set(dir: &Path) -> bool {
         && ["recipes", "styles", "modules"]
             .iter()
             .all(|sub| dir.join(sub).is_dir())
+}
+
+/// The running system's model and the grapes it was built with, when it carries the whole set:
+/// what a following machine runs packages from, with no configuration on its disk to read.
+pub fn running_system() -> Option<(Model, PathBuf)> {
+    let running = Path::new(RUNNING_SYSTEM);
+    let grapes = running.join(GRAPES_LINK);
+    if !whole_set(&grapes) {
+        return None;
+    }
+    let model = crate::read_model(&running.join(RUNNING_MODEL)).ok()?;
+    Some((model, grapes))
 }
 
 fn given_dir(dir: PathBuf) -> Result<PathBuf, String> {

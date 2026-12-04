@@ -599,14 +599,26 @@ fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let root = find_root(cli.root, std::env::var_os("WRATH_ROOT").map(PathBuf::from));
-    let dirs = match source_dirs(&cli.sources) {
+    let mut dirs = match source_dirs(&cli.sources) {
         Ok(dirs) => dirs,
         Err(message) => {
             style::error(&message);
             return ExitCode::FAILURE;
         }
     };
-    let configured = find_config(cli.config.as_deref()).ok();
+    // A following machine runs packages as its running system has them, from the grapes it was
+    // built with, so nothing is fetched where it follows.
+    let running_system = (follows.is_some()
+        && matches!(cli.command, Command::Run { .. } | Command::Shell { .. }))
+    .then(places::running_system)
+    .flatten()
+    .map(|(model, grapes)| {
+        dirs.grapes.get_or_insert(grapes);
+        model
+    });
+    let configured = find_config(cli.config.as_deref())
+        .ok()
+        .filter(|_| running_system.is_none());
     places::init(
         &root,
         dirs.grapes,
@@ -814,8 +826,10 @@ fn run() -> ExitCode {
         } => generations::parse_duration(&unused_for)
             .and_then(|unused_for| generations::clean(keep, unused_for, yes, raw)),
         Command::Rollback { generation } => generations::rollback(generation),
-        Command::Run { package, args } => package_context(cli.config.as_deref(), &modules)
-            .and_then(|(model, _)| run::run(model, &package, &args)),
+        Command::Run { package, args } => {
+            package_context_with(running_system, cli.config.as_deref(), &modules)
+                .and_then(|(model, _)| run::run(model, &package, &args))
+        }
         Command::Up => {
             package_context(cli.config.as_deref(), &modules).and_then(|(model, project)| {
                 let project =
@@ -823,8 +837,10 @@ fn run() -> ExitCode {
                 run::up(model, &project)
             })
         }
-        Command::Shell { packages } => package_context(cli.config.as_deref(), &modules)
-            .and_then(|(model, project)| run::shell(model, &packages, project.as_deref())),
+        Command::Shell { packages } => {
+            package_context_with(running_system, cli.config.as_deref(), &modules)
+                .and_then(|(model, project)| run::shell(model, &packages, project.as_deref()))
+        }
         Command::Add { packages, home } => {
             config().and_then(|config| edit::add(&config, &modules, home.as_deref(), &packages))
         }
@@ -1142,6 +1158,18 @@ fn package_context(
     given: Option<&Path>,
     modules: &Path,
 ) -> Result<(Model, Option<PathBuf>), String> {
+    package_context_with(None, given, modules)
+}
+
+/// [`package_context`], or the running system's model, `running`, when packages come from it.
+fn package_context_with(
+    running: Option<Model>,
+    given: Option<&Path>,
+    modules: &Path,
+) -> Result<(Model, Option<PathBuf>), String> {
+    if let Some(model) = running {
+        return Ok((model, None));
+    }
     if given.is_none()
         && current_project().is_none()
         && !config_from::holds_configuration(Path::new(SYSTEM_CONFIG))
