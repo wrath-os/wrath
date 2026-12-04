@@ -261,14 +261,33 @@ pub fn name_of(shown: &str) -> String {
 /// Makes builds fetch from the caches a configuration declares, trusting the keys it gives them.
 /// A cache's directory is relative to the configuration at `config`, when it has one.
 pub fn use_configured(declared: &BTreeMap<String, DeclaredCache>, config: Option<&Path>) {
+    let caches = declared
+        .iter()
+        .map(|(name, cache)| (name, cache.url.as_str(), cache.keys.as_slice()));
+    use_these(caches, config);
+}
+
+/// Makes builds fetch from the caches the running system was built with, as its model records
+/// them.
+pub fn use_running(caches: &BTreeMap<String, wrath_model::Cache>) {
+    let caches = caches
+        .iter()
+        .map(|(name, cache)| (name, cache.url.as_str(), cache.keys.as_slice()));
+    use_these(caches, None);
+}
+
+fn use_these<'a>(
+    caches: impl Iterator<Item = (&'a String, &'a str, &'a [String])>,
+    config: Option<&Path>,
+) {
     if offline() {
         return;
     }
     let mut names = NAMES.lock().expect("the cache names are writable");
     let mut locations = Vec::new();
     let mut trusted = Vec::new();
-    for (name, cache) in declared {
-        let location = match (Location::parse(&cache.url), config) {
+    for (name, url, keys) in caches {
+        let location = match (Location::parse(url), config) {
             (Location::Dir(dir), Some(config)) if dir.is_relative() => {
                 Location::Dir(config.join(dir))
             }
@@ -284,7 +303,7 @@ pub fn use_configured(declared: &BTreeMap<String, DeclaredCache>, config: Option
         }
         names.insert(location.shown(), name.clone());
         locations.push(location);
-        trusted.extend(cache.keys.iter().filter_map(|key| {
+        trusted.extend(keys.iter().filter_map(|key| {
             TrustedKey::parse(key)
                 .inspect_err(|e| crate::style::warning(e))
                 .ok()

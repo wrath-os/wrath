@@ -16,6 +16,8 @@ steps = [
   { run = "wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | tail -3", stdout_contains = "it would trust" },
   { run = "command -v jq || echo no jq", stdout_contains = "no jq" },
   { run = "wrath --source grapes=/run/system/grapes apply --yes 2>&1 | tail -3; jq --version", stdout_contains = "jq-" },
+  # A package it doesn't have runs from the cache the running system trusts.
+  { run = "HOME=/root wrath run ripgrep -- --version 2>/dev/null | head -1", stdout_contains = "ripgrep " },
   # Trusted now, the next automatic upgrade has nothing to hold for.
   { run = "wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | tail -3", stdout_contains = "" },
   { run = "wrath status 2>&1 | grep -o 'the last automatic upgrade, .*'", stdout_contains = "up to date with" },

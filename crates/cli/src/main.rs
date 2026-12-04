@@ -1168,6 +1168,7 @@ fn package_context_with(
     modules: &Path,
 ) -> Result<(Model, Option<PathBuf>), String> {
     if let Some(model) = running {
+        cache::use_running(&model.caches);
         return Ok((model, None));
     }
     if given.is_none()
