@@ -223,9 +223,9 @@ pub fn grapes_url(config: &Path) -> String {
 fn resolve(given: Option<&Path>, config: Option<&Path>) -> Result<PathBuf, String> {
     let dir = match origin(given, config) {
         Origin::Given(dir) => {
-            if config.is_some_and(pins_grapes) {
+            if let Some(pin) = config.and_then(grapes_pin) {
                 crate::style::note(&format!(
-                    "grapes from {}, not the version the lock pins",
+                    "grapes from {}, not {pin}, the version the lock pins",
                     dir.display()
                 ));
             }
@@ -243,13 +243,34 @@ fn resolve(given: Option<&Path>, config: Option<&Path>) -> Result<PathBuf, Strin
     Ok(dir)
 }
 
-/// Whether the lock of the configuration at `config` pins a version of grapes, which a given
-/// directory then builds in place of.
-fn pins_grapes(config: &Path) -> bool {
-    crate::read_lock(config)
-        .ok()
-        .flatten()
-        .is_some_and(|lock| lock.sources.contains_key(GRAPES_SOURCE))
+/// The version of grapes the lock of the configuration at `config` pins, as
+/// `d204e8e85e0c (2026-12-03)`, which a given directory builds in place of.
+fn grapes_pin(config: &Path) -> Option<String> {
+    let lock = crate::read_lock(config).ok()??;
+    lock.sources.get(GRAPES_SOURCE).map(shown_pin)
+}
+
+fn shown_pin(pin: &Source) -> String {
+    let rev = pin
+        .rev
+        .as_deref()
+        .map_or("an unnamed version", |rev| &rev[..rev.len().min(12)]);
+    match &pin.date {
+        Some(date) => format!("{rev} ({date})"),
+        None => rev.to_owned(),
+    }
+}
+
+/// What to say after the configuration at `config` names an option grapes doesn't have, when
+/// grapes is the version its lock pins: the option may be newer than that version.
+pub fn unknown_option_note(config: &Path) -> Option<String> {
+    if given() {
+        return None;
+    }
+    let pin = grapes_pin(config)?;
+    Some(format!(
+        "the lock pins grapes at {pin}; if the option is newer, `wrath update` moves grapes to it"
+    ))
 }
 
 /// Keeps grapes' pin in `sources`, a lock being written from what the configuration names. One
@@ -456,6 +477,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_is_shown_by_its_short_revision_and_date() {
+        let pin = |rev: Option<&str>, date: Option<&str>| Source {
+            url: GRAPES_URL.to_owned(),
+            rev: rev.map(str::to_owned),
+            hash: "sha256-x".to_owned(),
+            date: date.map(str::to_owned),
+        };
+        let rev = "d204e8e85e0c99a68a5b87264469d9c782b76cfc";
+        assert_eq!(
+            shown_pin(&pin(Some(rev), Some("2026-12-03"))),
+            "d204e8e85e0c (2026-12-03)"
+        );
+        assert_eq!(shown_pin(&pin(Some("abc"), None)), "abc");
+        assert_eq!(shown_pin(&pin(None, None)), "an unnamed version");
+    }
+
+    #[test]
     fn a_copy_of_wrath_outside_the_store_builds_into_the_machines_store() {
         let installed = Path::new("/wrath/store/x-wrath/share/wrath");
         let copied = Path::new("/home/me/wrath-1234/share/wrath");
@@ -521,7 +559,7 @@ mod tests {
     #[test]
     fn a_given_directory_is_noted_only_where_the_lock_pins_another_grapes() {
         let config = config("[system]\nhostname = \"a\"\n");
-        assert!(!pins_grapes(config.path()));
+        assert_eq!(grapes_pin(config.path()), None);
         let mut lock = wrath_model::Lock::default();
         lock.sources.insert(
             "grapes".into(),
@@ -533,7 +571,7 @@ mod tests {
             },
         );
         std::fs::write(config.path().join("wrath.lock"), lock.to_toml()).unwrap();
-        assert!(pins_grapes(config.path()));
+        assert!(grapes_pin(config.path()).is_some());
     }
 
     fn pin(url: &str, rev: &str) -> Source {

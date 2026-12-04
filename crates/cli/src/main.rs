@@ -1743,7 +1743,14 @@ fn evaluate(config: &Path, modules: &Path) -> Option<Evaluation> {
 
 fn evaluate_as(config: &Path, modules: &Path, role: Option<&str>) -> Option<Evaluation> {
     system::evaluate_dir(config, modules, system::ModuleOrder::Sorted, role)
-        .inspect_err(|errors| style::print_report(&ending_a_line(errors)))
+        .inspect_err(|errors| {
+            style::print_report(&ending_a_line(errors));
+            if errors.contains("unknown option `")
+                && let Some(note) = places::unknown_option_note(config)
+            {
+                style::note(&note);
+            }
+        })
         .ok()
 }
 
