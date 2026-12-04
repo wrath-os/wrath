@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -269,6 +270,12 @@ pub(crate) fn command(lab: &Lab, step: &Step) -> Result<Command, String> {
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
     }
     let mut command = Command::new("setarch");
+    if let Some(uid) = host_uid(step) {
+        for dir in written(lab, step) {
+            own(&dir, uid)?;
+        }
+        command.uid(uid).gid(uid);
+    }
     command
         .args(["-R", "bwrap"])
         .args(bwrap_args(lab, step, &etc))
@@ -278,9 +285,74 @@ pub(crate) fn command(lab: &Lab, step: &Step) -> Result<Command, String> {
     Ok(command)
 }
 
+/// Where the uids builds run as start when root builds, and how many there are: a range nothing
+/// else hands out, with no accounts, above where containers' ranges end.
+const BUILD_UIDS: u32 = 0x7000_0000;
+const BUILD_UID_COUNT: u32 = 1 << 24;
+
+/// The uid `step` runs as on the host when root builds, so a build that got out of its sandbox
+/// owns nothing but what it's making. Builds side by side almost always get different ones, and
+/// two that share one still can't reach each other from their own namespaces. A build run by
+/// anyone else runs as them.
+fn host_uid(step: &Step) -> Option<u32> {
+    rustix::process::geteuid()
+        .is_root()
+        .then(|| build_uid(&step.build_dir))
+}
+
+/// The uid a build in `dir` gets from [`BUILD_UIDS`].
+fn build_uid(dir: &Path) -> u32 {
+    use std::os::unix::ffi::OsStrExt;
+    let digest = Sha256::digest(dir.as_os_str().as_bytes());
+    let slot = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    BUILD_UIDS + slot % BUILD_UID_COUNT
+}
+
+/// What `step` writes on the host: where it runs, and its output.
+fn written(lab: &Lab, step: &Step) -> Vec<PathBuf> {
+    let output = step.output.as_ref().map(|output| lab.on_host(output));
+    [Some(step.build_dir.clone()), output]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Gives `path` and everything under it to `uid`, never following a link.
+fn own(path: &Path, uid: u32) -> Result<(), String> {
+    std::os::unix::fs::lchown(path, Some(uid), Some(uid)).map_err(with_path(path))?;
+    if path.symlink_metadata().map_err(with_path(path))?.is_dir() {
+        for entry in fs::read_dir(path).map_err(with_path(path))? {
+            own(&entry.map_err(with_path(path))?.path(), uid)?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives back to root what `step` wrote as its own uid, once it has stopped.
+pub(crate) fn reclaim(lab: &Lab, step: &Step) -> Result<(), String> {
+    if host_uid(step).is_none() {
+        return Ok(());
+    }
+    written(lab, step).iter().try_for_each(|dir| own(dir, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_build_uid_is_one_nothing_else_hands_out() {
+        let uids: std::collections::BTreeSet<u32> = (0..1000)
+            .map(|n| build_uid(Path::new(&format!("/wrath/work/build/{n}"))))
+            .collect();
+        assert_eq!(uids.len(), 1000);
+        // Above containers' ranges, below the foreign image range and 2^31.
+        assert!(
+            uids.iter()
+                .all(|uid| (0x7000_0000..0x7FFE_0000).contains(uid))
+        );
+        assert_eq!(build_uid(Path::new("/b/x")), build_uid(Path::new("/b/x")));
+    }
 
     #[test]
     fn the_code_a_key_has_leaves_out_comments_and_tests_and_nothing_else() {

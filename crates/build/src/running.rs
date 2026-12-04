@@ -159,6 +159,7 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
     for pump in pumps {
         let _ = pump.join();
     }
+    sandbox::reclaim(lab, step)?;
     if let Some((_, done)) = verbs.filter(|_| mode != Mode::Lines) {
         let how = match status {
             Status::Passed => String::new(),
