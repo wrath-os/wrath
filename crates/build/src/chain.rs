@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use wrath_starlark::style::{self, Style};
@@ -1024,6 +1025,14 @@ pub fn planned_locks() {
 
 fn locks() -> Locks {
     LOCKS.get().copied().unwrap_or(Locks::Written)
+}
+
+/// Set when this command only fetches: what no cache has is an error, never built.
+static FETCH_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Makes this command take packages only from caches, building nothing.
+pub fn fetch_only() {
+    FETCH_ONLY.store(true, Ordering::Relaxed);
 }
 
 /// The error for `url` missing from `lock`, which is only read for `why`.
@@ -2864,6 +2873,12 @@ pub(crate) fn begin(
     let Some(lock) = lock else {
         return Ok(Begun::Missing(closure));
     };
+    if FETCH_ONLY.load(Ordering::Relaxed) {
+        return Err(format!(
+            "no cache this machine trusts has `{}`, and nothing is built here for it",
+            package.id
+        ));
+    }
     // Only a build runs the seed, so a machine that fetches everything never needs it.
     seed::prepare(lab)?;
     // What it builds with is in the store, though its key only needed what a cache traced of it.

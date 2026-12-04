@@ -39,6 +39,7 @@ mod platforms;
 mod project;
 mod recovery;
 mod reference;
+mod roots;
 mod run;
 mod schema;
 mod secret;
@@ -209,7 +210,8 @@ enum Command {
         /// How many generations before the current one to keep
         #[arg(long, default_value_t = 3)]
         keep: usize,
-        /// On a builder, keep what builds used within this long, such as 14d or 12h
+        /// Keep what builds used within this long on a builder, and on a machine the packages
+        /// people asked for, such as 14d or 12h
         #[arg(long, default_value = "14d", value_name = "DURATION")]
         unused_for: String,
         /// Remove them without asking first
@@ -353,6 +355,22 @@ enum Command {
         /// What opened the stream, and so who calls
         #[arg(long, value_enum, default_value = "root")]
         front: agent::Front,
+    },
+    /// Fetch or build packages from the running system's grapes into its store for someone, as
+    /// the agent asks, and say where each is as JSON
+    #[command(hide = true)]
+    Provide {
+        /// The packages, such as `jq`
+        packages: Vec<String>,
+        /// Whose they are, for `clean`
+        #[arg(long)]
+        uid: u32,
+        /// A link that keeps them while it points at them
+        #[arg(long)]
+        keep: Option<PathBuf>,
+        /// Only fetch from the caches the running system trusts; build nothing
+        #[arg(long)]
+        fetch_only: bool,
     },
     /// Switch the machine to a built system
     #[command(hide = true)]
@@ -607,13 +625,19 @@ fn run() -> ExitCode {
         }
     };
     // A following machine runs packages as its running system has them, from the grapes it was
-    // built with, so nothing is fetched where it follows.
-    let running_system = (follows.is_some()
-        && matches!(cli.command, Command::Run { .. } | Command::Shell { .. }))
+    // built with, so nothing is fetched where it follows. What the agent provides always comes
+    // from there.
+    let providing = matches!(cli.command, Command::Provide { .. });
+    let running_system = (providing
+        || follows.is_some() && matches!(cli.command, Command::Run { .. } | Command::Shell { .. }))
     .then(places::running_system)
     .flatten()
     .map(|(model, grapes)| {
-        dirs.grapes.get_or_insert(grapes);
+        if providing {
+            dirs.grapes = Some(grapes);
+        } else {
+            dirs.grapes.get_or_insert(grapes);
+        }
         model
     });
     let configured = find_config(cli.config.as_deref())
@@ -758,7 +782,7 @@ fn run() -> ExitCode {
                 } else {
                     packages
                 };
-                run::built(&model, &packages)
+                run::built(&model, &packages, None)
             })
             .and_then(|built| {
                 let paths = built.paths.iter().map(|path| built.store.join(path.hash()));
@@ -841,6 +865,17 @@ fn run() -> ExitCode {
             package_context_with(running_system, cli.config.as_deref(), &modules)
                 .and_then(|(model, project)| run::shell(model, &packages, project.as_deref()))
         }
+        Command::Provide {
+            packages,
+            uid,
+            keep,
+            fetch_only,
+        } => running_system
+            .ok_or_else(|| "the running system has no grapes to provide packages from".to_owned())
+            .and_then(|model| {
+                cache::use_running(&model.caches);
+                run::provide(&model, &packages, uid, keep.as_deref(), fetch_only)
+            }),
         Command::Add { packages, home } => {
             config().and_then(|config| edit::add(&config, &modules, home.as_deref(), &packages))
         }
@@ -1617,6 +1652,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Cache { .. }
         | Command::Dev { .. }
         | Command::Agent { .. }
+        | Command::Provide { .. }
         | Command::Activate { .. }
         | Command::FillTemplates { .. } => false,
     }

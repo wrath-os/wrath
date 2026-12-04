@@ -468,9 +468,14 @@ fn stop_trial() {
 }
 
 /// Removes generations `numbers` from the machine at `root`, and every path in its store that no
-/// generation left, the running system or one being tried uses. Returns how many paths went.
-/// The current generation can't be removed.
-pub fn remove(root: &Path, numbers: &[u32], grace: Duration) -> Result<usize, String> {
+/// generation left, the running system, one being tried or what people keep (`people`) uses.
+/// Returns how many paths went. The current generation can't be removed.
+pub fn remove(
+    root: &Path,
+    numbers: &[u32],
+    grace: Duration,
+    people: &BTreeSet<StorePath>,
+) -> Result<usize, String> {
     let (_, current) = generations(root)?;
     if numbers.contains(&current) {
         return Err(format!("generation {current} is the current one"));
@@ -493,6 +498,11 @@ pub fn remove(root: &Path, numbers: &[u32], grace: Duration) -> Result<usize, St
         };
         if let Some(path) = store_path(&target) {
             used.extend(wrath_build::chain::runtime_closure(&lab, &path)?);
+        }
+    }
+    for path in people {
+        if lab.on_host(path).exists() && !used.contains(path) {
+            used.extend(wrath_build::chain::runtime_closure(&lab, path)?);
         }
     }
     let store = root.join("wrath/store");
@@ -534,12 +544,14 @@ fn store_path(target: &Path) -> Option<StorePath> {
 }
 
 /// Removes generations `numbers` from this machine, writes the boot entries again and collects
-/// what nothing uses. Needs root.
-pub fn clean(numbers: &[u32]) -> Result<String, String> {
+/// what nothing uses, keeping what people asked for within `unused_for` or still use. Needs
+/// root.
+pub fn clean(numbers: &[u32], unused_for: Duration) -> Result<String, String> {
     require_generations()?;
     let root = Path::new(ROOT);
     let _held = lock(root)?;
-    let removed = remove(root, numbers, GRACE)?;
+    let (people, _recording) = crate::roots::kept(root, Path::new("/proc"), unused_for)?;
+    let removed = remove(root, numbers, GRACE, &people)?;
     if !numbers.is_empty() {
         switch(&root.join(CURRENT), "boot")?;
     }
@@ -826,17 +838,41 @@ mod tests {
         for name in [hash('c'), hash('d'), hash('e')] {
             fs::create_dir_all(root.join("wrath/store").join(name)).unwrap();
         }
-        assert_eq!(remove(root, &[1], Duration::ZERO).unwrap(), 3);
+        assert_eq!(
+            remove(root, &[1], Duration::ZERO, &BTreeSet::new()).unwrap(),
+            3
+        );
         let left: BTreeSet<String> = fs::read_dir(root.join("wrath/store"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, BTreeSet::from([hash('b'), hash('c')]));
         assert!(
-            remove(root, &[2], Duration::ZERO)
+            remove(root, &[2], Duration::ZERO, &BTreeSet::new())
                 .unwrap_err()
                 .contains("current")
         );
+    }
+
+    #[test]
+    fn what_people_keep_survives_a_clean_with_what_it_uses() {
+        let dir = machine(&[&hash('a')]);
+        let root = dir.path();
+        // Someone's `jq`, `c`, uses `d`; `e` nobody keeps.
+        let jq = root.join("wrath/store").join(hash('c'));
+        fs::create_dir_all(&jq).unwrap();
+        fs::write(
+            jq.join("jq"),
+            format!("/wrath/store/{}/lib/libonig.so\n", hash('d')),
+        )
+        .unwrap();
+        for name in [hash('d'), hash('e')] {
+            fs::create_dir_all(root.join("wrath/store").join(name)).unwrap();
+        }
+        let people = BTreeSet::from([StorePath::from_hash(&hash('c'))]);
+        assert_eq!(remove(root, &[], Duration::ZERO, &people).unwrap(), 1);
+        assert!(!root.join("wrath/store").join(hash('e')).exists());
+        assert!(root.join("wrath/store").join(hash('d')).exists());
     }
 
     #[test]
@@ -845,9 +881,15 @@ mod tests {
         let root = dir.path();
         // Copied in for a switch that hasn't made it a generation yet.
         fs::create_dir_all(root.join("wrath/store").join(hash('f'))).unwrap();
-        assert_eq!(remove(root, &[], Duration::from_secs(3600)).unwrap(), 0);
+        assert_eq!(
+            remove(root, &[], Duration::from_secs(3600), &BTreeSet::new()).unwrap(),
+            0
+        );
         assert!(root.join("wrath/store").join(hash('f')).exists());
-        assert_eq!(remove(root, &[], Duration::ZERO).unwrap(), 1);
+        assert_eq!(
+            remove(root, &[], Duration::ZERO, &BTreeSet::new()).unwrap(),
+            1
+        );
     }
 
     #[test]

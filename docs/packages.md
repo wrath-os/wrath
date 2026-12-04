@@ -48,6 +48,11 @@ They build the package if it isn't built yet, so the first time can take a while
 Each one says on stderr where the package came from, so you always know which jq you got. It's
 the one your configuration would give you, never whatever happens to be newest today.
 
+On a wrath machine anyone the configuration declares can do this without sudo. Only root writes
+the store, so wrath asks the machine's agent to fetch the package from the caches the machine
+trusts, or build it, and the shell itself still runs as you. `agent.provide.build = "fetched"`
+keeps the agent to fetching, and `agent.provide.people = false` turns this off.
+
 ## Building one
 
 ```sh

@@ -285,8 +285,10 @@ its own: the machine boots the last one that worked, makes it current again, and
 `wrath clean` removes old generations and what only they used. It keeps the current one, the
 one running and the one that booted (after a boot fell back, those differ), plus the three before
 the current one by default, and asks first. Anything copied into the store in the last hour stays
-too, in case a switch is about to use it. Disk images `wrath build --image` made go with their
-systems, except the copy `-o` put where you asked.
+too, in case a switch is about to use it. Packages people got with `wrath shell` or `wrath run`
+stay while a running program uses them or a project links to them, and for two weeks after
+they were last asked for (`--unused-for` sets how long). Disk images `wrath build --image` made
+go with their systems, except the copy `-o` put where you asked.
 On a machine building from a wrath checkout, `wrath clean` removes from its store what no
 build used in the last two weeks instead; `--unused-for` sets how long.
 

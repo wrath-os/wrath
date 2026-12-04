@@ -1029,7 +1029,8 @@ pub(crate) fn duration(seconds: u64) -> String {
 /// Removes old generations, keeping the current one and the `keep` before it, and what only
 /// they used, after saying which and asking, then what the builder left in its work directory.
 /// A builder's own store, such as a checkout's, loses what no build used within `unused_for`
-/// seconds.
+/// seconds; on a machine, packages people asked for longer ago than that go once nothing uses
+/// or links to them.
 pub fn clean(keep: usize, unused_for: u64, yes: bool, raw: bool) -> Result<ExitCode, String> {
     if here::here_in_store() {
         let generations = here::history()?;
@@ -1047,7 +1048,7 @@ pub fn clean(keep: usize, unused_for: u64, yes: bool, raw: bool) -> Result<ExitC
                 return Ok(ExitCode::SUCCESS);
             }
         }
-        let freed = here::clean(&old)?;
+        let freed = here::clean(&old, std::time::Duration::from_secs(unused_for))?;
         println!("{freed}");
     }
     // What builds here made before their fix-ups goes with the last package made from it, or
@@ -1078,7 +1079,7 @@ pub fn clean(keep: usize, unused_for: u64, yes: bool, raw: bool) -> Result<ExitC
 }
 
 /// Whether `work`'s store is this machine's, which its generations keep.
-fn in_machine_store(work: &Path) -> bool {
+pub(crate) fn in_machine_store(work: &Path) -> bool {
     std::fs::canonicalize(work.join("store"))
         .is_ok_and(|store| store == Path::new(wrath_build::store::STORE_DIR))
 }

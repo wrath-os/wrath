@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use serde_json::{Value, json};
-use wrath_build::store::{STORE_DIR, is_entry};
+use wrath_build::store::{STORE_DIR, StorePath, is_entry};
 
 use crate::activate::Unfinished;
 
@@ -27,7 +27,7 @@ const ALLOW_FILE: &str = "etc/wrath/agent.json";
 /// The verbs that only read.
 const READING: &[&str] = &["facts", "status", "have", "logs"];
 /// The verbs that change the machine.
-const CHANGING: &[&str] = &["send", "apply", "keep", "rollback", "reboot"];
+const CHANGING: &[&str] = &["send", "apply", "keep", "rollback", "reboot", "provide"];
 
 /// The build records that come with sent store paths, kept beside the store.
 const RECORDS: &[&str] = &[
@@ -46,6 +46,17 @@ pub enum Front {
     Root,
     /// A starmole service with `identity = true`: its first line says which machine calls.
     Starmole,
+    /// The socket people on the machine reach: the kernel says which user calls.
+    Local,
+}
+
+/// What opened the stream, with what it says of who calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    Root,
+    Starmole,
+    /// A local user, by the uid the kernel gave for the other end of the socket.
+    Local(u32),
 }
 
 /// Who's calling, as the front says.
@@ -57,9 +68,47 @@ struct Caller {
     tags: Vec<String>,
     user: Option<String>,
     groups: Vec<String>,
+    /// The uid of a local user, whose name and groups come from the machine's user database.
+    uid: Option<u32>,
 }
 
 impl Caller {
+    /// The local user with `uid`, named and grouped by the machine at `root`'s `/etc/passwd` and
+    /// `/etc/group`, or by number when they don't have it.
+    fn local(root: &Path, uid: u32) -> Self {
+        let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap_or_default();
+        let account = passwd.lines().find_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            (fields.len() >= 4 && fields[2].parse() == Ok(uid))
+                .then(|| (fields[0].to_owned(), fields[3].to_owned()))
+        });
+        let Some((name, gid)) = account else {
+            return Self {
+                name: uid.to_string(),
+                uid: Some(uid),
+                ..Self::default()
+            };
+        };
+        let group = fs::read_to_string(root.join("etc/group")).unwrap_or_default();
+        let groups = group
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split(':').collect();
+                let [group, _, id, members] = fields[..] else {
+                    return None;
+                };
+                (id == gid || members.split(',').any(|member| member == name))
+                    .then(|| group.to_owned())
+            })
+            .collect();
+        Self {
+            name,
+            groups,
+            uid: Some(uid),
+            ..Self::default()
+        }
+    }
+
     /// starmole's identity line: the calling machine's certificate.
     fn from_identity(line: &str) -> Result<Self, String> {
         let value: Value =
@@ -72,19 +121,34 @@ impl Caller {
             tags: strings(&value["tags"]),
             user: text("user"),
             groups: strings(&value["groups"]),
+            uid: None,
         })
     }
 
-    /// Whether `from`, as a rule says it (`tag:admin`, `group:ops`, `user:NAME`, `name:NAME`,
-    /// `node:ID`), is this caller.
+    /// Whether `from`, as a rule says it, is this caller: a calling machine by `tag:admin`,
+    /// `group:ops`, `user:NAME`, `name:NAME` or `node:ID`, and a local user by `local:NAME` or
+    /// `local-group:NAME`. Neither is ever taken for the other.
     fn is(&self, from: &str) -> bool {
-        match from.split_once(':') {
-            Some(("tag", tag)) => self.tags.iter().any(|t| t == tag),
-            Some(("group", group)) => self.groups.iter().any(|g| g == group),
-            Some(("user", user)) => self.user.as_deref() == Some(user),
-            Some(("name", name)) => !self.name.is_empty() && self.name == name,
-            Some(("node", node)) => self.node == node,
+        let Some((kind, value)) = from.split_once(':') else {
+            return false;
+        };
+        match (self.uid, kind) {
+            (Some(_), "local") => self.name == value,
+            (Some(_), "local-group") | (None, "group") => self.groups.iter().any(|g| g == value),
+            (None, "tag") => self.tags.iter().any(|t| t == value),
+            (None, "user") => self.user.as_deref() == Some(value),
+            (None, "name") => !self.name.is_empty() && self.name == value,
+            (None, "node") => self.node == value,
             _ => false,
+        }
+    }
+
+    /// The rule that would name this caller.
+    fn rule_name(&self) -> String {
+        match self.uid {
+            Some(_) => format!("local:{}", self.name),
+            None if self.name.is_empty() => format!("node:{}", self.node),
+            None => format!("name:{}", self.name),
         }
     }
 
@@ -95,6 +159,9 @@ impl Caller {
             } else {
                 self.name.clone()
             };
+        }
+        if self.uid.is_some() {
+            return self.rule_name();
         }
         let name = if self.name.is_empty() {
             &self.node
@@ -115,22 +182,47 @@ struct Rule {
     verbs: Vec<String>,
 }
 
-fn read_rules(root: &Path) -> Result<Vec<Rule>, String> {
+/// What `provide` may build for a caller, `[agent.provide] build`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Building {
+    /// What no trusted cache has is built, in the sandbox.
+    #[default]
+    Yes,
+    /// Only what a trusted cache has.
+    Fetched,
+    /// Only what the running system's grapes has, and only from a trusted cache.
+    System,
+}
+
+/// The configuration's `[agent]`: who may do what, and what `provide` builds.
+fn read_config(root: &Path) -> Result<(Vec<Rule>, Building), String> {
     let path = root.join(ALLOW_FILE);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let value: Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let rules = value["allow"].as_array().into_iter().flatten();
-    Ok(rules
+    let rules = rules
         .map(|rule| Rule {
             from: rule["from"].as_str().unwrap_or_default().to_owned(),
             verbs: strings(&rule["verbs"]),
         })
-        .collect())
+        .collect();
+    let building = match value["provide"]["build"].as_str() {
+        None | Some("yes") => Building::Yes,
+        Some("fetched") => Building::Fetched,
+        Some("system") => Building::System,
+        Some(other) => {
+            return Err(format!(
+                "{}: `provide.build` is `yes`, `fetched` or `system`, not `{other}`",
+                path.display()
+            ));
+        }
+    };
+    Ok((rules, building))
 }
 
 /// The strings in a JSON array, skipping anything else; none when it isn't an array.
@@ -147,39 +239,43 @@ struct Agent {
     root: PathBuf,
     caller: Caller,
     rules: Vec<Rule>,
+    building: Building,
 }
 
 /// Serves requests from `input` until it closes, answering on `output`. The machine is at
 /// `root`, `/` but in tests.
 pub fn serve(
     root: &Path,
-    front: Front,
+    opened: Opened,
     mut input: impl BufRead,
     output: impl Write + Send + 'static,
 ) -> Result<(), String> {
-    let caller = match front {
+    let caller = match opened {
         // Over SSH, sudo says whose login it was.
-        Front::Root => Caller {
+        Opened::Root => Caller {
             root: true,
             name: std::env::var("SUDO_USER").unwrap_or_default(),
             ..Caller::default()
         },
-        Front::Starmole => {
+        Opened::Starmole => {
             let mut line = String::new();
             input
                 .read_line(&mut line)
                 .map_err(|e| format!("reading who calls: {e}"))?;
             Caller::from_identity(line.trim_end())?
         }
+        Opened::Local(uid) => Caller::local(root, uid),
+    };
+    let (rules, building) = if caller.root {
+        Default::default()
+    } else {
+        read_config(root)?
     };
     let agent = Agent {
         root: root.to_owned(),
-        rules: if caller.root {
-            Vec::new()
-        } else {
-            read_rules(root)?
-        },
         caller,
+        rules,
+        building,
     };
     let mut out = Out::new(output);
     let mut line = String::new();
@@ -270,6 +366,7 @@ impl Agent {
                 };
                 Ok(out.run(self.systemd("systemctl").arg(how)))
             }
+            "provide" => self.provide(request, out),
             _ => unreachable!("checked above"),
         };
         match answered {
@@ -290,11 +387,7 @@ impl Agent {
     }
 
     fn refusal(&self, verb: &str) -> String {
-        let from = if self.caller.name.is_empty() {
-            format!("node:{}", self.caller.node)
-        } else {
-            format!("name:{}", self.caller.name)
-        };
+        let from = self.caller.rule_name();
         format!(
             "{} may not `{verb}` here; the machine's configuration allows it with \
              `[agent] allow = [{{ from = \"{from}\", verbs = [\"{verb}\"] }}]`",
@@ -452,6 +545,50 @@ impl Agent {
         Ok(command)
     }
 
+    /// Fetches or builds the packages a request names, from the running system's grapes with
+    /// the running system's wrath, for the caller, and says where each is. One request per
+    /// caller runs at a time.
+    fn provide(&self, request: &Value, out: &Out) -> Result<i32, String> {
+        let packages = strings(&request["packages"]);
+        if packages.is_empty() {
+            return Err("`provide` lists `packages`".into());
+        }
+        if let Some(other) = packages.iter().find(|name| !is_package_name(name)) {
+            return Err(format!(
+                "`{other}`: the agent provides packages as the running system's grapes names \
+                 them, such as `jq`"
+            ));
+        }
+        let uid = self.caller.uid.unwrap_or(0);
+        let mut command = self.wrath();
+        command.args(["provide", "--uid", &uid.to_string()]);
+        if let Some(link) = request.get("keep").filter(|keep| !keep.is_null()) {
+            let link = link
+                .as_str()
+                .filter(|link| link.starts_with('/'))
+                .ok_or("`keep` is an absolute path")?;
+            command.args(["--keep", link]);
+        }
+        if self.building != Building::Yes {
+            command.arg("--fetch-only");
+        }
+        command.arg("--").args(&packages);
+        let _turn = self.turn(uid)?;
+        let (exit, printed) = out.run_capturing(&mut command);
+        if exit == 0 {
+            let paths: Value = serde_json::from_str(printed.trim())
+                .map_err(|e| format!("the running wrath said where they are oddly: {e}"))?;
+            out.data(paths);
+        }
+        Ok(exit)
+    }
+
+    /// Waits for `uid`'s turn to have packages provided.
+    fn turn(&self, uid: u32) -> Result<fs::File, String> {
+        let dir = crate::roots::user_dir(&self.root, uid)?;
+        crate::roots::lock_file(&dir.join("lock"))
+    }
+
     /// The journal, for a unit or a boot.
     fn logs(&self, request: &Value) -> Result<Command, String> {
         let mut command = self.systemd("journalctl");
@@ -473,6 +610,17 @@ impl Agent {
         }
         Ok(command)
     }
+}
+
+/// Whether `name` is a package as grapes names it, `jq` or `wrath#jq`, and nothing a command
+/// line could take for anything else.
+fn is_package_name(name: &str) -> bool {
+    let name = name.strip_prefix("wrath#").unwrap_or(name);
+    name.len() <= 128
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
 }
 
 /// Moves what's in `from` that `into` lacks into it, by rename, taking only names `wanted`.
@@ -592,6 +740,40 @@ impl Out {
     /// Runs `command`, passing on what it prints as it prints it, and returns its exit status.
     fn run(&self, command: &mut Command) -> i32 {
         self.run_and(command, false)
+    }
+
+    /// Runs `command`, passing on what it prints on stderr as it prints it, and returns its exit
+    /// status with what it printed on stdout.
+    fn run_capturing(&self, command: &mut Command) -> (i32, String) {
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(e) => {
+                let program = command.get_program().to_string_lossy().into_owned();
+                self.send(json!({ "err": format!("cannot run {program}: {e}") }));
+                return (127, String::new());
+            }
+        };
+        let lines = self.lines.clone();
+        let stderr = child.stderr.take().expect("piped");
+        let passing = std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = lines.send(json!({ "err": line }));
+            }
+        });
+        let mut printed = String::new();
+        let _ = child
+            .stdout
+            .take()
+            .expect("piped")
+            .read_to_string(&mut printed);
+        let _ = passing.join();
+        let exit = child.wait().map_or(1, |status| status.code().unwrap_or(1));
+        (exit, printed)
     }
 
     /// As [`Out::run`], but stops `command` once the caller is gone.
@@ -739,9 +921,69 @@ pub fn run(front: Front) -> Result<std::process::ExitCode, String> {
     if !rustix::process::geteuid().is_root() {
         return Err("the agent runs as root".into());
     }
+    let opened = match front {
+        Front::Root => Opened::Root,
+        Front::Starmole => Opened::Starmole,
+        // The kernel's word for who's at the other end, never anything the caller sends.
+        Front::Local => {
+            let peer = rustix::net::sockopt::socket_peercred(io::stdin())
+                .map_err(|e| format!("the local front is a unix socket on standard input: {e}"))?;
+            Opened::Local(peer.uid.as_raw())
+        }
+    };
     let input = BufReader::new(io::stdin());
-    serve(Path::new("/"), front, input, io::stdout())?;
+    serve(Path::new("/"), opened, input, io::stdout())?;
     Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// Has the machine's agent at `socket` fetch or build `packages` for this user, passing on what
+/// it says as it goes, and returns where each is in the store, in the same order.
+pub fn provide_through(
+    socket: &Path,
+    packages: &[String],
+    keep: Option<&Path>,
+) -> Result<Vec<StorePath>, String> {
+    let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| {
+        format!(
+            "only root writes this machine's store, and there's no agent at {} to ask for \
+             packages ({e}); the configuration turns it on with the `agent` module",
+            socket.display()
+        )
+    })?;
+    let reading = stream.try_clone().map_err(gone)?;
+    let mut client = Client::new(BufReader::new(reading), stream);
+    let mut paths = Value::Null;
+    let request = json!({ "verb": "provide", "packages": packages, "keep": keep });
+    let ended = client.call(&request, |said| match said {
+        Said::Out(line) | Said::Err(line) => eprintln!("{line}"),
+        Said::Data(data) => paths = data,
+    })?;
+    if let Some(error) = ended.error {
+        if error.starts_with("there's no verb") {
+            return Err(format!(
+                "the machine's agent is older than this wrath and can't provide packages; \
+                 the running system's wrath, /run/system/bin/wrath, matches it ({error})"
+            ));
+        }
+        return Err(error);
+    }
+    if ended.exit != 0 {
+        return Err(format!(
+            "the agent couldn't provide {}",
+            packages.join(", ")
+        ));
+    }
+    packages
+        .iter()
+        .map(|name| {
+            paths[name]
+                .as_str()
+                .and_then(|path| path.strip_prefix(&format!("{STORE_DIR}/")))
+                .filter(|hash| is_entry(hash))
+                .map(StorePath::from_hash)
+                .ok_or_else(|| format!("the agent didn't say where `{name}` is"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -784,11 +1026,11 @@ mod tests {
 
     /// A client connected to an agent serving the machine at `root`, sent `identity` first when
     /// there is one.
-    fn connect(root: &Path, front: Front, identity: Option<Value>) -> Connected {
+    fn connect(root: &Path, opened: Opened, identity: Option<Value>) -> Connected {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let root = root.to_owned();
         let output = theirs.try_clone().unwrap();
-        std::thread::spawn(move || serve(&root, front, BufReader::new(theirs), output));
+        std::thread::spawn(move || serve(&root, opened, BufReader::new(theirs), output));
         let mut writer = ours.try_clone().unwrap();
         if let Some(identity) = identity {
             writeln!(writer, "{identity}").unwrap();
@@ -816,7 +1058,7 @@ mod tests {
     #[test]
     fn what_the_running_wrath_prints_comes_back_as_it_goes_with_its_exit_status() {
         let root = machine();
-        let mut client = connect(root.path(), Front::Root, None);
+        let mut client = connect(root.path(), Opened::Root, None);
         let (said, ended) = call(&mut client, json!({ "verb": "status" }));
         let wrath = root.path().join("run/system/bin/wrath");
         // Each stream comes in order, but the two can interleave either way.
@@ -845,7 +1087,7 @@ mod tests {
                 { "from": "tag:admin", "verbs": ["*"] },
             ]),
         );
-        let mut ops = connect(root.path(), Front::Starmole, laptop(&[], &["ops"]));
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
         assert_eq!(call(&mut ops, json!({ "verb": "status" })).1.exit, 3);
         let (said, ended) = call(&mut ops, json!({ "verb": "keep" }));
         assert!(said.is_empty());
@@ -864,17 +1106,17 @@ mod tests {
             )]
         );
 
-        let mut admin = connect(root.path(), Front::Starmole, laptop(&["admin"], &[]));
+        let mut admin = connect(root.path(), Opened::Starmole, laptop(&["admin"], &[]));
         assert_eq!(call(&mut admin, json!({ "verb": "keep" })).1.exit, 3);
 
-        let mut nobody = connect(root.path(), Front::Starmole, laptop(&["dev"], &["dev"]));
+        let mut nobody = connect(root.path(), Opened::Starmole, laptop(&["dev"], &["dev"]));
         assert_eq!(call(&mut nobody, json!({ "verb": "status" })).1.exit, 1);
     }
 
     #[test]
     fn without_rules_a_calling_machine_may_do_nothing() {
         let root = machine();
-        let mut client = connect(root.path(), Front::Starmole, laptop(&["admin"], &["ops"]));
+        let mut client = connect(root.path(), Opened::Starmole, laptop(&["admin"], &["ops"]));
         let (said, _) = call(&mut client, json!({ "verb": "hello" }));
         assert_eq!(
             said,
@@ -889,14 +1131,19 @@ mod tests {
         let (theirs, mut ours) = UnixStream::pair().unwrap();
         writeln!(ours, "{{\"verb\":\"status\"}}").unwrap();
         let output = theirs.try_clone().unwrap();
-        let served = serve(root.path(), Front::Starmole, BufReader::new(theirs), output);
+        let served = serve(
+            root.path(),
+            Opened::Starmole,
+            BufReader::new(theirs),
+            output,
+        );
         assert_eq!(served, Err("the identity line names no node".into()));
     }
 
     #[test]
     fn an_unknown_verb_or_a_line_that_isnt_a_request_is_refused_and_the_stream_goes_on() {
         let root = machine();
-        let mut client = connect(root.path(), Front::Root, None);
+        let mut client = connect(root.path(), Opened::Root, None);
         let (_, ended) = call(&mut client, json!({ "verb": "shell" }));
         assert_eq!(
             ended,
@@ -912,7 +1159,7 @@ mod tests {
     #[test]
     fn facts_are_the_model_that_runs_and_the_system_it_is() {
         let root = machine();
-        let mut client = connect(root.path(), Front::Root, None);
+        let mut client = connect(root.path(), Opened::Root, None);
         let (said, _) = call(&mut client, json!({ "verb": "facts" }));
         let [Said::Data(facts)] = said.as_slice() else {
             panic!("{said:?}")
@@ -942,7 +1189,7 @@ mod tests {
     #[test]
     fn what_the_machine_lacks_is_sent_into_its_store_and_then_switched_to_with_its_own_wrath() {
         let root = machine();
-        let mut client = connect(root.path(), Front::Root, None);
+        let mut client = connect(root.path(), Opened::Root, None);
         let running = "0".repeat(40) + "-running";
         let (said, _) = call(
             &mut client,
@@ -986,7 +1233,7 @@ mod tests {
     #[test]
     fn only_a_system_in_the_store_is_switched_to() {
         let root = machine();
-        let mut client = connect(root.path(), Front::Root, None);
+        let mut client = connect(root.path(), Opened::Root, None);
         let missing = format!("{SYSTEM} isn't a system in the store here; send it first");
         for (system, error) in [
             ("../../bin", "`apply` names a system in the store"),
@@ -1004,6 +1251,7 @@ mod tests {
             root: root.path().to_owned(),
             caller: Caller::default(),
             rules: Vec::new(),
+            building: Building::Yes,
         };
         let command = agent
             .logs(&json!({ "unit": "sshd.service", "boot": -1 }))
@@ -1048,6 +1296,7 @@ mod tests {
             root: root.path().to_owned(),
             caller: Caller::from_identity(&laptop(&[], &[]).unwrap().to_string()).unwrap(),
             rules: Vec::new(),
+            building: Building::Yes,
         };
         let command = agent.wrath();
         let envs: Vec<_> = command.get_envs().collect();
@@ -1058,5 +1307,219 @@ mod tests {
                 Some(std::ffi::OsStr::new("laptop (mr9k)"))
             )]
         );
+    }
+
+    const JQ: &str = "0123456789abcdef0123456789abcdef01234567-jq-1.8.1";
+
+    /// A machine with people and a service account, whose running wrath provides `jq` after a
+    /// line of progress, and writes down how it was asked in `asked`.
+    fn with_people() -> tempfile::TempDir {
+        let root = machine();
+        let etc = root.path().join("etc");
+        fs::create_dir_all(&etc).unwrap();
+        fs::write(
+            etc.join("passwd"),
+            "root:x:0:0:root:/root:/bin/sh\nmr9k:x:1000:100::/home/mr9k:/bin/sh\n\
+             svc:x:990:990::/:/bin/sh\n",
+        )
+        .unwrap();
+        fs::write(
+            etc.join("group"),
+            "users:x:100:\nwheel:x:10:mr9k\nsvc:x:990:\n",
+        )
+        .unwrap();
+        let wrath = fs::canonicalize(root.path().join("run/system/bin/wrath")).unwrap();
+        let asked = root.path().join("asked");
+        fs::write(
+            &wrath,
+            format!(
+                "#!/bin/sh\necho \"$*\" > {}\necho '  fetch  jq' >&2\n\
+                 echo '{{\"jq\": \"/wrath/store/{JQ}\"}}'\n",
+                asked.display()
+            ),
+        )
+        .unwrap();
+        allow(
+            root.path(),
+            json!([{ "from": "local-group:users", "verbs": ["hello", "provide"] }]),
+        );
+        root
+    }
+
+    fn hello(client: &mut Connected) -> Value {
+        let (said, _) = call(client, json!({ "verb": "hello" }));
+        let [Said::Data(data)] = said.as_slice() else {
+            panic!("{said:?}")
+        };
+        data["verbs"].clone()
+    }
+
+    #[test]
+    fn a_local_user_is_named_and_grouped_by_the_machine() {
+        let root = with_people();
+        let mr9k = Caller::local(root.path(), 1000);
+        assert_eq!(mr9k.name, "mr9k");
+        assert_eq!(mr9k.groups, ["users", "wheel"]);
+        assert_eq!(mr9k.describe(), "local:mr9k");
+        let unknown = Caller::local(root.path(), 4242);
+        assert_eq!((unknown.name.as_str(), unknown.groups.len()), ("4242", 0));
+    }
+
+    #[test]
+    fn local_rules_are_for_local_users_and_machine_rules_for_machines() {
+        let root = with_people();
+        let mut mr9k = connect(root.path(), Opened::Local(1000), None);
+        assert_eq!(hello(&mut mr9k), json!(["provide"]));
+        let mut svc = connect(root.path(), Opened::Local(990), None);
+        assert_eq!(hello(&mut svc), json!([]));
+        let (_, ended) = call(&mut svc, json!({ "verb": "provide", "packages": ["jq"] }));
+        assert_eq!(
+            ended.error.as_deref(),
+            Some(
+                "local:svc may not `provide` here; the machine's configuration allows it with \
+                 `[agent] allow = [{ from = \"local:svc\", verbs = [\"provide\"] }]`"
+            )
+        );
+        // A machine whose certificate says `users` is still a machine.
+        let mut laptop = connect(root.path(), Opened::Starmole, laptop(&[], &["users"]));
+        assert_eq!(hello(&mut laptop), json!([]));
+        allow(
+            root.path(),
+            json!([{ "from": "group:users", "verbs": ["provide"] }]),
+        );
+        let mut mr9k = connect(root.path(), Opened::Local(1000), None);
+        assert_eq!(hello(&mut mr9k), json!([]));
+    }
+
+    #[test]
+    fn provide_has_the_running_wrath_fetch_for_the_caller_and_says_where_it_went() {
+        let root = with_people();
+        let mut mr9k = connect(root.path(), Opened::Local(1000), None);
+        let (said, ended) = call(
+            &mut mr9k,
+            json!({ "verb": "provide", "packages": ["jq"], "keep": "/home/mr9k/p/.wrath/shell" }),
+        );
+        assert_eq!(
+            ended,
+            Ended {
+                exit: 0,
+                error: None
+            }
+        );
+        assert_eq!(
+            said,
+            [
+                Said::Err("  fetch  jq".into()),
+                Said::Data(json!({ "jq": format!("/wrath/store/{JQ}") }))
+            ]
+        );
+        let asked = fs::read_to_string(root.path().join("asked")).unwrap();
+        assert_eq!(
+            asked,
+            "provide --uid 1000 --keep /home/mr9k/p/.wrath/shell -- jq\n"
+        );
+        let turns = root.path().join(crate::roots::ROOTS).join("1000");
+        let mode = fs::metadata(turns).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn provide_only_fetches_where_the_configuration_says_so() {
+        let root = with_people();
+        fs::write(
+            root.path().join(ALLOW_FILE),
+            json!({
+                "allow": [{ "from": "local:mr9k", "verbs": ["provide"] }],
+                "provide": { "build": "fetched" },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut mr9k = connect(root.path(), Opened::Local(1000), None);
+        call(
+            &mut mr9k,
+            json!({ "verb": "provide", "packages": ["wrath#jq"] }),
+        );
+        let asked = fs::read_to_string(root.path().join("asked")).unwrap();
+        assert_eq!(asked, "provide --uid 1000 --fetch-only -- wrath#jq\n");
+    }
+
+    #[test]
+    fn provide_takes_names_and_nothing_a_command_line_could_mistake() {
+        let root = with_people();
+        let mut mr9k = connect(root.path(), Opened::Local(1000), None);
+        for packages in [
+            json!([]),
+            json!(["--uid=0"]),
+            json!(["jq x"]),
+            json!(["../jq"]),
+        ] {
+            let (_, ended) = call(
+                &mut mr9k,
+                json!({ "verb": "provide", "packages": packages }),
+            );
+            assert_eq!(ended.exit, 1, "{packages}");
+        }
+        let (_, ended) = call(
+            &mut mr9k,
+            json!({ "verb": "provide", "packages": ["jq"], "keep": "relative/link" }),
+        );
+        assert_eq!(ended.error.as_deref(), Some("`keep` is an absolute path"));
+        assert!(!root.path().join("asked").exists());
+    }
+
+    /// An agent listening at a socket in `dir`, serving `root` for the local user `uid`.
+    fn listening(dir: &Path, root: &Path, uid: u32) -> PathBuf {
+        let socket = dir.join("agent.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let root = root.to_owned();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let output = stream.try_clone().unwrap();
+            serve(&root, Opened::Local(uid), BufReader::new(stream), output)
+        });
+        socket
+    }
+
+    #[test]
+    fn a_user_who_cant_write_the_store_gets_packages_through_the_agent() {
+        let root = with_people();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = listening(dir.path(), root.path(), 1000);
+        let paths = provide_through(&socket, &["jq".into()], None).unwrap();
+        assert_eq!(paths, [StorePath::from_hash(JQ)]);
+
+        fs::create_dir(dir.path().join("svc")).unwrap();
+        let refused = listening(&dir.path().join("svc"), root.path(), 990);
+        let error = provide_through(&refused, &["jq".into()], None).unwrap_err();
+        assert!(
+            error.starts_with("local:svc may not `provide` here"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn without_an_agent_or_with_an_older_one_the_error_says_what_to_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = provide_through(&dir.path().join("none"), &["jq".into()], None).unwrap_err();
+        assert!(error.contains("the `agent` module"), "{error}");
+
+        let socket = dir.path().join("old.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            writeln!(
+                stream,
+                "{}",
+                json!({ "exit": 2, "error": "there's no verb `provide`" })
+            )
+            .unwrap();
+        });
+        let error = provide_through(&socket, &["jq".into()], None).unwrap_err();
+        assert!(error.contains("older than this wrath"), "{error}");
     }
 }

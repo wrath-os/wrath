@@ -7,7 +7,7 @@ store = "wrath"
 cache = true
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
-  { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-follow-cache /srv/m/box && sed -i '1i packages = [\"jq\", \"libX11\"]' /srv/m/box/system.toml && cat /run/wrath-share/cache.toml >> /srv/m/box/system.toml && echo ready", stdout_contains = "ready" },
+  { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-follow-cache /srv/m/box && sed -i '1i packages = [\"jq\", \"libX11\"]' /srv/m/box/system.toml && cat /run/wrath-share/cache.toml >> /srv/m/box/system.toml && printf '\\n[agent]\\nallow = [{ from = \"local-group:users\", verbs = [\"provide\"] }]\\n' >> /srv/m/box/system.toml && echo ready", stdout_contains = "ready" },
   { run = "command -v jq || echo no jq", stdout_contains = "no jq" },
   # The plan fetches jq, and libX11, whose main output a split leaves empty, and builds nothing.
   { run = "wrath --source grapes=/run/system/grapes plan 2>&1 | grep -o 'to get there: .*'", stdout_contains = "to get there: fetch" },
@@ -18,6 +18,12 @@ steps = [
   { run = "wrath --source grapes=/run/system/grapes apply --yes 2>&1 | tail -3; jq --version", stdout_contains = "jq-" },
   # A package it doesn't have runs from the cache the running system trusts.
   { run = "HOME=/root wrath run ripgrep -- --version 2>/dev/null | head -1", stdout_contains = "ripgrep " },
+  # Someone without sudo, in the group a rule lets ask the agent, gets one from it the same way,
+  # and clean keeps it until it goes unused for longer than `--unused-for`.
+  { run = "useradd -m -u 1000 -g users ada && sudo -u ada env HOME=/home/ada wrath run fd -- --version 2>&1 | tail -1", stdout_contains = "fd 10" },
+  { run = "journalctl --no-pager | grep -o 'local:ada asked for provide' | head -1", stdout_contains = "local:ada asked for provide" },
+  { run = "wrath clean --yes >/dev/null 2>&1; echo records: $(ls /wrath/work/roots/1000 | grep -c json)", stdout_contains = "records: 1" },
+  { run = "sleep 2; wrath clean --yes --unused-for 1s >/dev/null 2>&1; echo records: $(ls /wrath/work/roots/1000 | grep -c json)", stdout_contains = "records: 0" },
   # Trusted now, the next automatic upgrade has nothing to hold for.
   { run = "wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | tail -3", stdout_contains = "" },
   { run = "wrath status 2>&1 | grep -o 'the last automatic upgrade, .*'", stdout_contains = "up to date with" },

@@ -17,7 +17,7 @@ protocol, and each front is trusted only for the identity it passes.
 
 What a user gets this way should be what they'd get with sudo: a package from any grapes, any
 revision of it, or a repository's own recipes, as `wrath shell github:owner/repo#app` or
-`wrath shell grapes@2026-10-01#kubectl`. Settling for the running system's grapes alone would
+`wrath shell github:wrath-os/grapes/1d06008#kubectl`. Settling for the running system's grapes alone would
 leave out the part people use most once they have it.
 
 That is safe in a shared store because of how it's addressed and built:
@@ -39,7 +39,7 @@ Letting a caller add one would let them put content under a key without building
 
 ### One more front, for people on the machine
 
-`wrath agent` gets a `local` front: `/run/wrath/agent.sock`, mode 0666, started by systemd per
+`wrath agent` gets a `local` front: `/run/wrath-agent-local.sock`, mode 0666, started by systemd per
 connection like the starmole one, with `MaxConnections=` set. The caller is the uid the kernel
 reports (`SO_PEERCRED`), never something it says, named `local:NAME`; its groups come from the
 user database by that uid, as `local-group:NAME`. Each front has its own socket, so a local user
@@ -51,18 +51,19 @@ nothing a rule doesn't give it, like anyone else.
 ### `provide`: references in, store paths out
 
 ```json
-{"verb": "provide", "packages": ["kubectl", "grapes@2026-10-01#helm", "github:owner/repo#app"]}
+{"verb": "provide", "packages": ["kubectl", "github:wrath-os/grapes/1d06008#helm"]}
 ```
 
 ```json
-{"err": "fetched 2 paths (31 MB) from wrath, built 1"}
-{"data": {"kubectl": "/wrath/store/…-kubectl-1.34.2", "…#helm": "/wrath/store/…-helm-3.17.1",
-          "github:owner/repo#app": "/wrath/store/…-app-0.4.0"}}
+{"err": "fetched 2 paths (31 MB) from wrath"}
+{"data": {"kubectl": "/wrath/store/…-kubectl-1.34.2",
+          "github:wrath-os/grapes/1d06008#helm": "/wrath/store/…-helm-3.17.1"}}
 {"exit": 0}
 ```
 
 A reference is what `wrath shell` takes: a bare name from the running system's grapes, a source
-the configuration declares, another revision of one, or a repository URL, each with `#NAME`.
+the configuration declares, or a URL with the commit it's at, `github:owner/repo/REF#NAME`,
+which is how another revision of grapes is named too.
 The agent fetches a repository by commit over https, reads its lock and recipes, works out the
 keys and makes the paths exist. Its lock must pin every source it uses: the agent writes no
 locks, so an unpinned source is an error naming the recipe, as it is for any read-only lock.
@@ -99,24 +100,28 @@ their own decision; this one makes them possible.
 
 ### What `clean` keeps
 
-`clean` on a machine already keeps what its generations reach, following references. Three
-kinds of root join them, so clean removes nothing a user is using:
+`clean` on a machine already keeps what its generations reach, following references. What people
+keep joins them, so clean removes nothing someone is using:
 
-- Paths in use: before it removes anything, clean reads every process's executable, memory
-  maps, open files and working directory under `/proc` and keeps what they reach. A daemon
+- Paths in use: clean reads every process's executable, memory maps, open files, working and
+  root directories and environment under `/proc` and keeps the store paths they name. A daemon
   started from a shell that has since exited keeps its paths.
-- Links a user keeps: `wrath shell --keep`, `wrath up` and a home's generations register a link
-  under `/wrath/work/roots/<uid>/`, and clean keeps what a registered link points at for as long
-  as the link exists, whatever its age. A link the user deletes stops counting at the next
-  clean.
-- Recent requests: `provide` records what it made under `/wrath/work/roots/<uid>/` before it
-  fetches anything, holding the lock clean takes, so nothing goes between the fetch and the
-  shell starting. Once no process uses those paths and nothing links them, they go when older
-  than clean's `--unused-for`, which clean on a machine honours for them (today it ignores it
-  there). A shell started again after that gets them back from the cache.
+- Sets in use: each set of packages someone asked for is recorded as
+  `/wrath/work/roots/<uid>/<set>.json`, with its store paths. `wrath shell` and `wrath run` link
+  a set's programs into `~/.cache/wrath/environments/<set>`, so a process whose environment names
+  that directory, such as a shell whose `PATH` has it, keeps the set even while it runs nothing
+  from it.
+- Links a user keeps: a project's `.wrath/shell` and `wrath up`'s link are recorded with the set,
+  and keep it for as long as they point at its directory, whatever its age. A link the user
+  deletes or points elsewhere stops counting at the next clean.
+- Recent requests: a set nothing holds goes once it was last asked for longer ago than clean's
+  `--unused-for`, which clean on a machine honours for sets. A shell started again after that
+  gets them back from the cache.
 
-Age only decides when a shell nobody runs and nobody linked is fetched again. The roots
-directory is 0700 per uid; clean is the only reader besides its owner.
+Recording a set and collecting take turns under one lock, and what came into the store in the
+last hour stays anyway, so nothing goes between its fetch and its record. Age only decides when a
+shell nobody runs and nobody linked is fetched again. The roots directory is 0700 per uid and
+written only by root.
 
 ### The CLI asks the agent only when it has to
 
@@ -133,17 +138,20 @@ work out; `wrath shell` says so once.
 ### Who may
 
 ```toml
-[agent]
-allow = [
-  { from = "local-group:users", verbs = ["hello", "provide"] },
-]
+[agent.provide]
+people = true    # the default
+build = "yes"
 ```
 
-That's the default on machines: the people the configuration declares, never service accounts.
+By default everyone the configuration declares, but system accounts, may `provide`: the agent
+module writes a `local:NAME` rule for each. A group would let in service accounts that share it.
+`[agent] allow` adds rules, by `local:NAME` or `local-group:NAME` for people on the machine;
+rules for calling machines never match them, nor theirs a machine.
+
 Every call goes to the journal with the caller, the references and what was fetched or built.
-The per-connection unit's cgroup limits memory and CPU like any service; one `provide` per
-caller runs at a time, under a lock per uid. Builds share the store's lock per key, so two users
-asking for the same package build it once.
+The per-connection unit runs at a lower CPU and IO weight, so what people ask for waits for what
+the machine itself does; one `provide` per caller runs at a time, under a lock per uid. Builds
+share the store's lock per key, so two users asking for the same package build it once.
 
 ### Later: the same agent everywhere
 

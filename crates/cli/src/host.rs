@@ -751,7 +751,7 @@ mod tests {
         std::thread::spawn(move || {
             crate::agent::serve(
                 &served,
-                crate::agent::Front::Root,
+                crate::agent::Opened::Root,
                 BufReader::new(theirs),
                 output,
             )

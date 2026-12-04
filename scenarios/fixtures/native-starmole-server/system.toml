@@ -22,5 +22,4 @@ address_lookup = false
 port = 7777
 
 [agent]
-enable = true
 allow = [{ from = "tag:admin", verbs = ["*"] }]

@@ -13,7 +13,7 @@ use crate::project;
 /// Runs `package`'s program with `args`, in place of this process: the one named like the
 /// package, or its only one.
 pub fn run(model: Model, package: &str, args: &[String]) -> Result<ExitCode, String> {
-    let environment = Environment::build(&model, &[package.to_owned()])?;
+    let environment = Environment::build(&model, &[package.to_owned()], None)?;
     let name = &environment.packages[0];
     let programs = environment.programs();
     let program = if programs.contains(name) {
@@ -56,10 +56,11 @@ pub fn shell(
     if wanted.is_empty() {
         return Err("name the packages the shell should have".into());
     }
-    let environment = Environment::build(&model, &wanted)?;
+    let kept = project.map(|dir| dir.join(".wrath/shell"));
+    let environment = Environment::build(&model, &wanted, kept.as_deref())?;
     let inherited = inherited_path();
-    if let Some(dir) = project {
-        keep(&environment.path, &dir.join(".wrath/shell"));
+    if let Some(link) = &kept {
+        keep(&environment.path, link);
         let shadowed = project::shadows(
             &environment.bin(),
             &environment.programs(),
@@ -100,8 +101,9 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
     let variables = project::variables(&model, lookup);
     let mut wanted: Vec<String> = model.packages.iter().cloned().collect();
     wanted.push(PROCESS_COMPOSE.to_owned());
-    let environment = Environment::build(&model, &wanted)?;
-    keep(&environment.path, &state.join("up"));
+    let link = state.join("up");
+    let environment = Environment::build(&model, &wanted, Some(&link))?;
+    keep(&environment.path, &link);
     let bin = environment.bin();
     let path = path_with(&bin, &inherited_path())?;
     Err(exec(
@@ -146,8 +148,63 @@ pub struct Built {
     pub store: PathBuf,
 }
 
-/// Builds `references`, such as `jq`, from grapes' recipes.
-pub fn built(model: &Model, references: &[String]) -> Result<Built, String> {
+/// Builds `references`, such as `jq`, from grapes' recipes, or has the machine's agent fetch or
+/// build them when this command can't write the machine's store. On a machine the set is
+/// recorded, so `clean` keeps it while it's used and while `keep` links to it.
+pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Result<Built, String> {
+    let work = crate::places::work();
+    if crate::generations::in_machine_store(&work)
+        && rustix::fs::access(&work, rustix::fs::Access::WRITE_OK).is_err()
+    {
+        let packages = references
+            .iter()
+            .map(|reference| package_name(model, reference))
+            .collect::<Result<Vec<_>, _>>()?;
+        let paths = crate::agent::provide_through(Path::new(AGENT_SOCKET), &packages, keep)?;
+        return Ok(Built {
+            packages,
+            paths,
+            store: PathBuf::from(STORE),
+        });
+    }
+    let uid = rustix::process::geteuid().as_raw();
+    built_for(model, references, uid, keep)
+}
+
+/// Where people on a machine ask its agent for packages.
+pub const AGENT_SOCKET: &str = "/run/wrath-agent-local.sock";
+
+/// `wrath provide`: fetches or builds `references` into the machine's store for `uid`, as the
+/// agent asks, and prints where each is as JSON. With `fetch_only`, what no cache has is an
+/// error.
+pub fn provide(
+    model: &Model,
+    references: &[String],
+    uid: u32,
+    keep: Option<&Path>,
+    fetch_only: bool,
+) -> Result<ExitCode, String> {
+    if fetch_only {
+        wrath_build::chain::fetch_only();
+    }
+    let built = built_for(model, references, uid, keep)?;
+    let paths: serde_json::Map<String, serde_json::Value> = built
+        .packages
+        .iter()
+        .zip(&built.paths)
+        .map(|(name, path)| (name.clone(), format!("{STORE}/{}", path.hash()).into()))
+        .collect();
+    println!("{}", serde_json::Value::Object(paths));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// [`built`], here, with the set recorded for `uid` on a machine.
+fn built_for(
+    model: &Model,
+    references: &[String],
+    uid: u32,
+    keep: Option<&Path>,
+) -> Result<Built, String> {
     let packages = references
         .iter()
         .map(|reference| package_name(model, reference))
@@ -160,6 +217,10 @@ pub fn built(model: &Model, references: &[String]) -> Result<Built, String> {
     let names: Vec<&str> = packages.iter().map(String::as_str).collect();
     let paths = wrath_build::graph::packages(&repository, &work, &names)?;
     crate::cache::say_fetched();
+    if crate::generations::in_machine_store(&work) {
+        let name = crate::roots::set_name(&packages);
+        crate::roots::record(Path::new("/"), uid, &name, &paths, keep)?;
+    }
     Ok(Built {
         packages,
         paths,
@@ -181,13 +242,13 @@ struct Environment {
 
 impl Environment {
     /// Builds `references` from wrath's recipes and links their programs into a directory under
-    /// the user's cache, one for each set of packages.
-    fn build(model: &Model, references: &[String]) -> Result<Self, String> {
+    /// the user's cache, one for each set of packages, which `keep` will link to.
+    fn build(model: &Model, references: &[String], keep: Option<&Path>) -> Result<Self, String> {
         let Built {
             packages,
             paths,
             store,
-        } = built(model, references)?;
+        } = built(model, references, keep)?;
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
         let path = environment_dir(&packages)?;
         let bin = path.join("bin");
@@ -311,32 +372,9 @@ fn environment_dir(names: &[String]) -> Result<PathBuf, String> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))
         .ok_or("neither XDG_CACHE_HOME nor HOME is set, so there's nowhere to keep it")?;
-    let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
-    sorted.sort_unstable();
     Ok(cache
-        .join("wrath/environments")
-        .join(root_name(&sorted.join(" "))))
-}
-
-/// A file name for a set of package names: readable when they're plain, and with a short hash so
-/// different sets never share one.
-fn root_name(names: &str) -> String {
-    let readable: String = names
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(60)
-        .collect();
-    // FNV-1a, stable across Rust versions, unlike the standard hasher.
-    let hash = names.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("{readable}-{:08x}", hash as u32)
+        .join(crate::roots::ENVIRONMENTS)
+        .join(crate::roots::set_name(names)))
 }
 
 /// Links `link` to the environment at `path`, so a project shows what its shell has. Failing to
@@ -440,13 +478,6 @@ mod tests {
                 .unwrap_err()
                 .contains("version index")
         );
-    }
-
-    #[test]
-    fn each_set_of_packages_has_its_own_directory() {
-        assert_eq!(root_name("jq ripgrep"), root_name("jq ripgrep"));
-        assert_ne!(root_name("jq ripgrep"), root_name("jq_ripgrep"));
-        assert!(root_name("jq ripgrep").starts_with("jq_ripgrep-"));
     }
 
     #[test]
