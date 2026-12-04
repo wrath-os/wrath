@@ -903,6 +903,52 @@ fn copy_settled(from: &Path, to: &Path) -> Result<(), String> {
     filetime::set_file_mtime(to, time).map_err(with_path(to))
 }
 
+/// What sources are fetched over: their hashes pin them, so plain http is as safe as https. Tests
+/// fetch from local files too.
+#[cfg(not(test))]
+const WEB_PROTOCOLS: &str = "https,http";
+#[cfg(test)]
+const WEB_PROTOCOLS: &str = "https,http,file";
+
+/// [`WEB_PROTOCOLS`] as git's settings. A test's own repository is a file, though a submodule
+/// that is still isn't fetched, as git leaves file submodules out by default.
+const GIT_PROTOCOLS: &[&str] = &[
+    "protocol.allow=never",
+    "protocol.https.allow=always",
+    "protocol.http.allow=always",
+    #[cfg(test)]
+    "protocol.file.allow=user",
+];
+
+/// Whether `url` is fetched over one of [`WEB_PROTOCOLS`].
+fn on_the_web(url: &str) -> bool {
+    WEB_PROTOCOLS
+        .split(',')
+        .any(|protocol| url.starts_with(&format!("{protocol}://")))
+}
+
+/// `name`, a path a recipe gives under `dir`, when it stays inside `base`, its repository:
+/// relative, without `..`, and not leading out through a link. A recipe never reads the rest of
+/// the host.
+fn inside(base: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
+    let named = Path::new(name);
+    let outside = || format!("`{name}` isn't inside {}", base.display());
+    if named
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(outside());
+    }
+    let path = dir.join(named);
+    let real = path.canonicalize().map_err(with_path(&path))?;
+    let base_real = base.canonicalize().map_err(with_path(base))?;
+    if real.starts_with(&base_real) {
+        Ok(path)
+    } else {
+        Err(outside())
+    }
+}
+
 /// `names` in `from`, packed into `to` the same way whenever their files are the same: sorted, with
 /// no times, owners or version control, under one top directory as a downloaded source is. `skip`
 /// names directories to leave out wherever they are.
@@ -1325,17 +1371,20 @@ impl Sources {
         tree: &str,
         include: &[String],
     ) -> Result<(PathBuf, String), String> {
-        let repository = &self.repository;
-        let from = match tree.strip_prefix(WRATH_TREE) {
+        let (base, tree) = match tree.strip_prefix(WRATH_TREE) {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                wrath_tree()?.join(rest.trim_start_matches('/'))
+                (wrath_tree()?, rest.trim_start_matches('/'))
             }
-            Some(_) | None => repository.join(tree),
+            Some(_) | None => (self.repository.clone(), tree),
         };
+        let from = inside(&base, &base, tree)?;
         let mut include = include.to_vec();
         include.sort();
         if let Some(missing) = include.iter().find(|name| !from.join(name).exists()) {
             return Err(format!("{} has no `{missing}`", from.display()));
+        }
+        for name in &include {
+            inside(&base, &from, name)?;
         }
         let dir = lab.work.join("sources");
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
@@ -1365,9 +1414,8 @@ impl Sources {
             .strip_prefix("git+")
             .and_then(|rest| rest.split_once('#'))
             .ok_or_else(|| format!("{url} names no commit after `#`"))?;
-        // git would read either as an option, such as `--upload-pack=COMMAND`.
-        if repository.starts_with('-') {
-            return Err(format!("{url}: a repository can't start with `-`"));
+        if !on_the_web(repository) {
+            return Err(format!("{url}: a repository is fetched over https or http"));
         }
         let is_hash = matches!(commit.len(), 40 | 64)
             && commit
@@ -1390,6 +1438,8 @@ impl Sources {
                     .arg("-C")
                     .arg(&checkout)
                     .args(["-c", "advice.detachedHead=false"])
+                    // Submodules too come over the web, never from files, SSH or a command.
+                    .args(GIT_PROTOCOLS.iter().flat_map(|setting| ["-c", setting]))
                     .args(args)
                     // The host's own settings, such as `insteadOf` or filters, change nothing.
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1444,11 +1494,17 @@ impl Sources {
         {
             return Ok((dir.join(hash), hash.to_owned()));
         }
+        if !on_the_web(url) {
+            return Err(format!("{url}: a source is fetched over https or http"));
+        }
         eprintln!("  fetch  {}", url.rsplit('/').next().unwrap_or(url));
         let partial = dir.join(format!("partial.{}", std::process::id()));
         run_host(
             Command::new("curl")
                 .args(["-q", "--fail", "--location", "--silent", "--show-error"])
+                // Never a local file, SSH or another protocol, even where a redirect points.
+                .args(["--proto", &format!("={WEB_PROTOCOLS}")])
+                .args(["--proto-redir", &format!("={WEB_PROTOCOLS}")])
                 .args(["--max-time", "1800", "--retry", "3", "--output"])
                 .arg(&partial)
                 .arg(url),
@@ -3981,12 +4037,15 @@ mod tree_tests {
         dir
     }
 
-    fn fetch(dir: &Path, include: &[&str]) -> (PathBuf, String) {
-        let repository = dir.join("build");
-        let lab = Lab::new(repository.join("work"));
-        let mut sources = Sources::load(&repository).unwrap();
+    fn fetch_from(dir: &Path, tree: &str, include: &[&str]) -> Result<(PathBuf, String), String> {
+        let lab = Lab::new(dir.join("build/work"));
+        let mut sources = Sources::load(dir).unwrap();
         let include: Vec<String> = include.iter().map(|s| (*s).to_owned()).collect();
-        sources.fetch_tree(&lab, "../project", &include).unwrap()
+        sources.fetch_tree(&lab, tree, &include)
+    }
+
+    fn fetch(dir: &Path, include: &[&str]) -> (PathBuf, String) {
+        fetch_from(dir, "project", include).unwrap()
     }
 
     fn listing(tar: &Path) -> String {
@@ -4039,13 +4098,34 @@ mod tree_tests {
     #[test]
     fn a_missing_include_is_an_error() {
         let dir = repository();
-        let repository = dir.path().join("build");
-        let lab = Lab::new(repository.join("work"));
-        let mut sources = Sources::load(&repository).unwrap();
-        let error = sources
-            .fetch_tree(&lab, "../project", &["nothing".to_owned()])
-            .unwrap_err();
+        let error = fetch_from(dir.path(), "project", &["nothing"]).unwrap_err();
         assert!(error.contains("nothing"), "{error}");
+    }
+
+    #[test]
+    fn a_tree_reads_nothing_outside_its_repository() {
+        let dir = repository();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret"), "s\n").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("project/out")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secret"),
+            dir.path().join("project/secret"),
+        )
+        .unwrap();
+        let absolute = outside.path().to_str().unwrap();
+        for (tree, include) in [
+            (absolute, "secret"),
+            ("..", "etc"),
+            ("project/..", "project"),
+            ("project", "../project/Cargo.toml"),
+            ("project/out", "secret"),
+            ("project", "secret"),
+            ("project", "out"),
+        ] {
+            let error = fetch_from(dir.path(), tree, &[include]).unwrap_err();
+            assert!(error.contains("isn't inside"), "{tree} {include}: {error}");
+        }
     }
 }
 
@@ -4343,6 +4423,45 @@ mod crate_tests {
     }
 
     #[test]
+    fn sources_come_only_over_the_web() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path().join("work"));
+        let mut sources = Sources::load(dir.path()).unwrap();
+        for url in [
+            "scp://host/x.tar.gz",
+            "sftp://host/x.tar.gz",
+            "dict://localhost:11211/",
+            "host:/etc/shadow",
+            "git+ssh://git@host/repo#",
+            "git+ext::sh -c touch% /tmp/x#",
+            "git+-uploadpack=x#",
+            "git+host:repo#",
+        ] {
+            let url = if url.ends_with('#') {
+                format!("{url}{}", "0".repeat(40))
+            } else {
+                url.to_owned()
+            };
+            let source = Source {
+                url,
+                into: None,
+                include: Vec::new(),
+                sha256: Some("00".repeat(32)),
+                integrity: None,
+                file: false,
+            };
+            let error = sources
+                .fetch_source(&lab, &source, &test_lock())
+                .unwrap_err();
+            assert!(
+                error.contains("over https or http"),
+                "{}: {error}",
+                source.url
+            );
+        }
+    }
+
+    #[test]
     fn a_known_hash_is_taken_without_fetching() {
         let dir = tempfile::tempdir().unwrap();
         let lab = Lab::new(dir.path().join("work"));
@@ -4471,7 +4590,7 @@ mod crate_tests {
         let error = sources
             .fetch_source(&lab, &source(option), &test_lock())
             .unwrap_err();
-        assert!(error.contains("can't start with `-`"), "{error}");
+        assert!(error.contains("over https or http"), "{error}");
         assert!(!ran.exists());
         for commit in ["main", "--tags", "abc123"] {
             let url = format!("git+https://example.org/repo#{commit}");
