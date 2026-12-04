@@ -138,33 +138,37 @@ fn exec(command: &mut Command) -> String {
     format!("cannot run {program}: {}", command.exec())
 }
 
-/// Packages built from wrath's recipes, as named, with where each is.
+/// Packages built from a set's recipes, as named, with where each is.
 pub struct Built {
-    /// Each package's name, in the order asked for.
+    /// Each package's name in its set, in the order asked for.
     pub packages: Vec<String>,
     /// Each package's main output, in the same order.
     pub paths: Vec<wrath_build::store::StorePath>,
     /// The store they were built into, on this machine.
     pub store: PathBuf,
+    /// Where they came from, as `grapes 1d06008, 2026-10-30`.
+    pub from: String,
 }
 
-/// Builds `references`, such as `jq`, from grapes' recipes, or has the machine's agent fetch or
-/// build them when this command can't write the machine's store. On a machine the set is
-/// recorded, so `clean` keeps it while it's used and while `keep` links to it.
+/// Builds `references`, such as `jq` or `github:acme/set/1d06008#jq`, from their set's recipes,
+/// or has the machine's agent fetch or build them when this command can't write the machine's
+/// store. On a machine the set is recorded, so `clean` keeps it while it's used and while `keep`
+/// links to it.
 pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Result<Built, String> {
     let work = crate::places::work();
     if crate::generations::in_machine_store(&work)
         && rustix::fs::access(&work, rustix::fs::Access::WRITE_OK).is_err()
     {
-        let packages = references
-            .iter()
-            .map(|reference| package_name(model, reference))
-            .collect::<Result<Vec<_>, _>>()?;
-        let paths = crate::agent::provide_through(Path::new(AGENT_SOCKET), &packages, keep)?;
+        let (origin, packages) = origins(model, references)?;
+        let paths = crate::agent::provide_through(Path::new(AGENT_SOCKET), references, keep)?;
         return Ok(Built {
             packages,
             paths,
             store: PathBuf::from(STORE),
+            from: match origin {
+                Origin::Grapes => describe(model),
+                Origin::Set { url, .. } => url,
+            },
         });
     }
     let uid = rustix::process::geteuid().as_raw();
@@ -175,8 +179,9 @@ pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Resul
 pub const AGENT_SOCKET: &str = "/run/wrath-agent-local.sock";
 
 /// `wrath provide`: fetches or builds `references` into the machine's store for `uid`, as the
-/// agent asks, and prints where each is as JSON. With `fetch_only`, what no cache has is an
-/// error.
+/// agent asks, and prints where each is as JSON, by reference. With `fetch_only`, what no cache
+/// has is an error. A repository is fetched with no GitHub token: the machine's must never read
+/// one for someone else.
 pub fn provide(
     model: &Model,
     references: &[String],
@@ -187,12 +192,14 @@ pub fn provide(
     if fetch_only {
         wrath_build::chain::fetch_only();
     }
+    crate::trees::without_token();
+    // The running system's grapes is read as it is, like any pinned set.
+    wrath_build::chain::read_only_locks();
     let built = built_for(model, references, uid, keep)?;
-    let paths: serde_json::Map<String, serde_json::Value> = built
-        .packages
+    let paths: serde_json::Map<String, serde_json::Value> = references
         .iter()
         .zip(&built.paths)
-        .map(|(name, path)| (name.clone(), format!("{STORE}/{}", path.hash()).into()))
+        .map(|(reference, path)| (reference.clone(), format!("{STORE}/{}", path.hash()).into()))
         .collect();
     println!("{}", serde_json::Value::Object(paths));
     Ok(ExitCode::SUCCESS)
@@ -205,26 +212,30 @@ fn built_for(
     uid: u32,
     keep: Option<&Path>,
 ) -> Result<Built, String> {
-    let packages = references
-        .iter()
-        .map(|reference| package_name(model, reference))
-        .collect::<Result<Vec<_>, _>>()?;
-    let grapes = crate::places::grapes()?;
-    let repository = grapes
-        .canonicalize()
-        .map_err(|e| format!("cannot find the recipes in {}: {e}", grapes.display()))?;
+    let (origin, packages) = origins(model, references)?;
+    let (repository, from) = match origin {
+        Origin::Grapes => {
+            let grapes = crate::places::grapes()?;
+            let repository = grapes
+                .canonicalize()
+                .map_err(|e| format!("cannot find the recipes in {}: {e}", grapes.display()))?;
+            (repository, describe(model))
+        }
+        Origin::Set { url, pin } => crate::places::other_set(&url, pin.as_ref())?,
+    };
     let work = crate::places::work();
     let names: Vec<&str> = packages.iter().map(String::as_str).collect();
     let paths = wrath_build::graph::packages(&repository, &work, &names)?;
     crate::cache::say_fetched();
     if crate::generations::in_machine_store(&work) {
-        let name = crate::roots::set_name(&packages);
+        let name = crate::roots::set_name(references);
         crate::roots::record(Path::new("/"), uid, &name, &paths, keep)?;
     }
     Ok(Built {
         packages,
         paths,
         store: work.join("store"),
+        from,
     })
 }
 
@@ -248,15 +259,15 @@ impl Environment {
             packages,
             paths,
             store,
+            from,
         } = built(model, references, keep)?;
         let names: Vec<&str> = packages.iter().map(String::as_str).collect();
-        let path = environment_dir(&packages)?;
+        let path = environment_dir(references)?;
         let bin = path.join("bin");
         if path.exists() {
             std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-        let from = describe(model);
         for (name, built) in names.iter().zip(&paths) {
             for dir in ["bin", "sbin"] {
                 let Ok(entries) = std::fs::read_dir(store.join(built.hash()).join(dir)) else {
@@ -392,22 +403,63 @@ fn keep(path: &Path, link: &Path) {
     }
 }
 
-/// The recipe a package the command line names comes from. Packages come from wrath's own
-/// recipes; other sources of packages come later.
-fn package_name(model: &Model, reference: &str) -> Result<String, String> {
+/// The set a package comes from.
+#[derive(Clone, Debug, PartialEq)]
+enum Origin {
+    /// The grapes the configuration builds on.
+    Grapes,
+    /// Another set: a source the configuration declares, at the version its lock pins, or a URL
+    /// such as `github:acme/set/1d06008`, at the commit it names or else its newest.
+    Set {
+        url: String,
+        pin: Option<wrath_model::Source>,
+    },
+}
+
+/// Where a package the command line names comes from, and its name there: `jq` and `wrath#jq`
+/// from grapes, `acme#jq` from the source the configuration calls `acme`, `github:acme/set#jq`
+/// from that repository.
+fn origin(model: &Model, reference: &str) -> Result<(Origin, String), String> {
     let (source, attribute) = package_source(reference);
     refuse_version(reference, attribute)?;
-    if source == WRATH_SOURCE {
-        return Ok(attribute.to_owned());
+    let name = attribute.to_owned();
+    if source == WRATH_SOURCE || source == crate::places::GRAPES_SOURCE {
+        return Ok((Origin::Grapes, name));
     }
-    if reference.contains('#') && !model.sources.contains_key(source) && !source.contains(':') {
-        let known = model.sources.keys().map(String::as_str);
-        return Err(no_such_source(source, attribute, known));
+    if let Some(declared) = model.sources.get(source) {
+        let pin = declared.is_locked().then(|| declared.clone());
+        let url = declared.url.clone();
+        return Ok((Origin::Set { url, pin }, name));
     }
-    Err(format!(
-        "`{reference}`: packages come from wrath's recipes for now, and other sources of \
-         packages come later"
-    ))
+    if source.contains(':') {
+        let url = source.to_owned();
+        return Ok((Origin::Set { url, pin: None }, name));
+    }
+    let known = model.sources.keys().map(String::as_str);
+    Err(no_such_source(source, attribute, known))
+}
+
+/// The one set `references` come from, and each one's name there. A command builds from one set
+/// at a time, since each set brings its own seed.
+fn origins(model: &Model, references: &[String]) -> Result<(Origin, Vec<String>), String> {
+    let mut found: Option<(Origin, &str)> = None;
+    let mut names = Vec::with_capacity(references.len());
+    for reference in references {
+        let (origin, name) = self::origin(model, reference)?;
+        match &found {
+            Some((first, from)) if *first != origin => {
+                return Err(format!(
+                    "`{from}` and `{reference}` come from different sets; ask for packages from \
+                     one set at a time"
+                ));
+            }
+            Some(_) => {}
+            None => found = Some((origin, reference)),
+        }
+        names.push(name);
+    }
+    let (origin, _) = found.ok_or("name the packages")?;
+    Ok((origin, names))
 }
 
 /// Refuses a package that picks a version, such as `jq@1.7`.
@@ -451,30 +503,61 @@ mod tests {
     }
 
     #[test]
-    fn packages_come_from_wraths_recipes() {
+    fn packages_come_from_grapes_a_declared_source_or_a_url() {
+        let mut model = with_acme();
+        let grapes = |name: &str| Ok((Origin::Grapes, name.to_owned()));
+        assert_eq!(origin(&model, "jq"), grapes("jq"));
+        assert_eq!(origin(&model, "wrath#jq"), grapes("jq"));
+        assert_eq!(origin(&model, "grapes#jq"), grapes("jq"));
+        let set = |url: &str, pin: Option<Source>| Origin::Set {
+            url: url.to_owned(),
+            pin,
+        };
+        assert_eq!(
+            origin(&model, "acme#jq"),
+            Ok((set("github:acme/recipes", None), "jq".to_owned()))
+        );
+        assert_eq!(
+            origin(&model, "github:wrath-os/grapes/1d06008#helm"),
+            Ok((
+                set("github:wrath-os/grapes/1d06008", None),
+                "helm".to_owned()
+            ))
+        );
+        // A declared source the lock pins is built at that version.
+        let pinned = Source {
+            url: "github:acme/recipes".into(),
+            rev: Some("abc".into()),
+            hash: "sha256-x".into(),
+            date: None,
+        };
+        model.sources.insert("acme".into(), pinned.clone());
+        let (origin, _) = origin(&model, "acme#jq").unwrap();
+        assert_eq!(origin, set("github:acme/recipes", Some(pinned)));
+    }
+
+    #[test]
+    fn a_command_builds_from_one_set() {
         let model = with_acme();
-        assert_eq!(package_name(&model, "jq").unwrap(), "jq");
-        assert_eq!(package_name(&model, "wrath#jq").unwrap(), "jq");
-        for other in ["acme#jq", "github:jqlang/jq#jq"] {
-            assert!(
-                package_name(&model, other)
-                    .unwrap_err()
-                    .contains("other sources of packages come later"),
-                "{other}"
-            );
-        }
+        let refs = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let (origin, names) = origins(&model, &refs(&["jq", "wrath#ripgrep"])).unwrap();
+        assert_eq!((origin, names), (Origin::Grapes, refs(&["jq", "ripgrep"])));
+        assert_eq!(
+            origins(&model, &refs(&["jq", "acme#fd"])).unwrap_err(),
+            "`jq` and `acme#fd` come from different sets; ask for packages from one set at a time"
+        );
     }
 
     #[test]
     fn unknown_sources_and_versions_are_refused() {
         let model = with_acme();
         assert_eq!(
-            package_name(&model, "acem#jq").unwrap_err(),
+            origin(&model, "acem#jq").unwrap_err(),
             "there's no source `acem`; the configuration has wrath, acme, or give a URL such \
              as `github:owner/repo#jq`"
         );
         assert!(
-            package_name(&model, "jq@1.7")
+            origin(&model, "jq@1.7")
                 .unwrap_err()
                 .contains("version index")
         );

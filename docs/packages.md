@@ -53,6 +53,21 @@ the store, so wrath asks the machine's agent to fetch the package from the cache
 trusts, or build it, and the shell itself still runs as you. `agent.provide.build = "fetched"`
 keeps the agent to fetching, and `agent.provide.people = false` turns this off.
 
+## From another set
+
+A package can come from another set of recipes than your grapes: a fork, a set of your own, or
+an older version of grapes, named by the commit it's at.
+
+```console
+$ wrath shell github:wrath-os/grapes/1d06008#helm
+$ wrath run acme#hello
+```
+
+`acme#` is a source your configuration declares, at the version its lock pins. A URL without a
+commit means its newest. One command builds from one set, and a set's locks have to pin every
+source its recipes fetch. On a wrath machine, people without sudo can do this too, unless
+`agent.provide.build = "system"` keeps them to the running system's grapes.
+
 ## Building one
 
 ```sh
@@ -121,5 +136,5 @@ enable = true
 
 - Versions: `jq@1.7` for an older jq from an older version of grapes is planned, but not built.
 - `wrath search` and `wrath info`, for finding packages and seeing what's in one.
-- Recipes from sources other than grapes. `acme#jq` is how it'll be written.
-- A binary cache, so everything builds on your machine.
+- Packages from another set in a configuration's `packages`. On the command line they work
+  already (see above).

@@ -545,19 +545,18 @@ impl Agent {
         Ok(command)
     }
 
-    /// Fetches or builds the packages a request names, from the running system's grapes with
-    /// the running system's wrath, for the caller, and says where each is. One request per
-    /// caller runs at a time.
+    /// Fetches or builds the packages a request names with the running system's wrath, for the
+    /// caller, and says where each is. One request per caller runs at a time.
     fn provide(&self, request: &Value, out: &Out) -> Result<i32, String> {
         let packages = strings(&request["packages"]);
         if packages.is_empty() {
             return Err("`provide` lists `packages`".into());
         }
-        if let Some(other) = packages.iter().find(|name| !is_package_name(name)) {
-            return Err(format!(
-                "`{other}`: the agent provides packages as the running system's grapes names \
-                 them, such as `jq`"
-            ));
+        if let Some(why) = packages
+            .iter()
+            .find_map(|reference| refused(reference, self.building))
+        {
+            return Err(why);
         }
         let uid = self.caller.uid.unwrap_or(0);
         let mut command = self.wrath();
@@ -612,15 +611,44 @@ impl Agent {
     }
 }
 
-/// Whether `name` is a package as grapes names it, `jq` or `wrath#jq`, and nothing a command
-/// line could take for anything else.
-fn is_package_name(name: &str) -> bool {
-    let name = name.strip_prefix("wrath#").unwrap_or(name);
-    name.len() <= 128
-        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+/// Why the agent won't take `reference`, when it won't: it takes a package as a set names it,
+/// `jq`, from grapes (`wrath#jq`, `grapes#jq`), a source the running system declares
+/// (`acme#jq`), or a repository on the web (`github:owner/repo/REF#jq`, `https://…#jq`), and
+/// with `building` at `system`, only from grapes. Nothing in it can be taken for anything else on
+/// a command line, and nothing names a directory on the machine.
+fn refused(reference: &str, building: Building) -> Option<String> {
+    let (source, name) = reference.split_once('#').unwrap_or(("wrath", reference));
+    let plain = |text: &str, also: &str| {
+        text.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || also.contains(c))
+    };
+    if name.len() > 128 || !plain(name, "._+-") {
+        return Some(format!(
+            "`{reference}`: a package is named as its set names it, such as `jq`"
+        ));
+    }
+    let from_grapes = matches!(source, "wrath" | "grapes");
+    if building == Building::System && !from_grapes {
+        return Some(format!(
+            "`{reference}`: this machine's agent provides only packages its running system's \
+             grapes has"
+        ));
+    }
+    let on_the_web = ["github:", "https://"]
+        .iter()
+        .any(|scheme| source.starts_with(scheme))
+        && source.len() <= 512
+        && plain(source, "._~/:%?=&+@-")
+        && !source.split('/').any(|part| part == "..");
+    if from_grapes || on_the_web || (source.len() <= 64 && plain(source, "_-")) {
+        return None;
+    }
+    Some(format!(
+        "`{reference}`: the agent fetches sets from `github:` and `https://`, or a source the \
+         machine's configuration declares"
+    ))
 }
 
 /// Moves what's in `from` that `into` lacks into it, by rename, taking only names `wanted`.
@@ -1038,10 +1066,19 @@ mod tests {
         Client::new(BufReader::new(ours), writer)
     }
 
+    /// Sends `request` and gathers what comes back. A fake program another test's thread forked
+    /// while it was being written can't run until that child execs, so that is tried again.
     fn call(client: &mut Connected, request: Value) -> (Vec<Said>, Ended) {
-        let mut said = Vec::new();
-        let ended = client.call(&request, |line| said.push(line)).unwrap();
-        (said, ended)
+        loop {
+            let mut said = Vec::new();
+            let ended = client.call(&request, |line| said.push(line)).unwrap();
+            let busy = said
+                .iter()
+                .any(|line| matches!(line, Said::Err(text) if text.contains("Text file busy")));
+            if !busy {
+                return (said, ended);
+            }
+        }
     }
 
     fn laptop(tags: &[&str], groups: &[&str]) -> Option<Value> {
@@ -1521,5 +1558,36 @@ mod tests {
         });
         let error = provide_through(&socket, &["jq".into()], None).unwrap_err();
         assert!(error.contains("older than this wrath"), "{error}");
+    }
+
+    #[test]
+    fn the_agent_fetches_sets_from_the_web_or_the_configuration_and_nowhere_else() {
+        for taken in [
+            "jq",
+            "wrath#jq",
+            "grapes#jq",
+            "acme#jq",
+            "github:wrath-os/grapes/1d06008#helm",
+            "https://example.com/set.tar.gz#jq",
+        ] {
+            assert_eq!(refused(taken, Building::Yes), None, "{taken}");
+        }
+        for (reference, why) in [
+            ("path:/root/secrets#jq", "fetches sets from `github:`"),
+            ("file:///etc#jq", "fetches sets from `github:`"),
+            ("git+ssh://host/x#jq", "fetches sets from `github:`"),
+            ("github:a/../../b#jq", "fetches sets from `github:`"),
+            ("github:a/b#--help", "a package is named"),
+            ("-u#jq", "fetches sets from `github:`"),
+        ] {
+            let refusal = refused(reference, Building::Yes).unwrap();
+            assert!(refusal.contains(why), "{reference}: {refusal}");
+        }
+        assert_eq!(refused("grapes#jq", Building::System), None);
+        let only = refused("github:a/b#jq", Building::System).unwrap();
+        assert!(
+            only.contains("only packages its running system's grapes has"),
+            "{only}"
+        );
     }
 }

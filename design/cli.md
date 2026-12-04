@@ -59,7 +59,8 @@ Everywhere a package is named, on the command line and in TOML, it's written the
 |---|---|
 | `jq` | jq from the recipes of the grapes your lock pins |
 | `jq@1.7` | jq 1.7 from the newest version of grapes that had it (planned) |
-| `acme#jq` | jq from the recipes in the source you named `acme` (planned) |
+| `acme#jq` | jq from the recipes in the source you named `acme`, on the command line (in `packages`, planned) |
+| `github:owner/repo/REF#jq` | jq from the set at that commit, such as an older grapes, on the command line |
 
 ### Which jq is `jq`?
 

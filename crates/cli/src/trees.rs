@@ -6,6 +6,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 use wrath_model::Source;
@@ -133,10 +134,22 @@ const GITHUB_API: &str = "https://api.github.com/";
 /// A token typed in on the terminal for this command, when GitHub showed nothing without one.
 static TYPED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
+/// Set when this command fetches for someone else, such as a user the agent provides for: the
+/// machine's token must never read a repository for them.
+static WITHOUT_TOKEN: AtomicBool = AtomicBool::new(false);
+
+/// Makes this command fetch with no GitHub token at all.
+pub fn without_token() {
+    WITHOUT_TOKEN.store(true, Ordering::Relaxed);
+}
+
 /// A token to read GitHub with, for private repositories: one typed in for this command,
 /// `GH_TOKEN` or `GITHUB_TOKEN`, the one the running system's configuration gives in
 /// `updates.token`, or else the one `gh` is logged in with.
 fn github_token() -> Option<&'static str> {
+    if WITHOUT_TOKEN.load(Ordering::Relaxed) {
+        return None;
+    }
     if let Some(typed) = TYPED.get() {
         return Some(typed);
     }
@@ -188,7 +201,8 @@ fn download(url: &str, output: &Path) -> Result<(), String> {
 /// is about. Whether one was typed in.
 fn ask_token(url: &str) -> bool {
     use std::io::IsTerminal;
-    if TYPED.get().is_some() || !std::io::stdin().is_terminal() {
+    let without = WITHOUT_TOKEN.load(Ordering::Relaxed);
+    if TYPED.get().is_some() || without || !std::io::stdin().is_terminal() {
         return false;
     }
     eprintln!(

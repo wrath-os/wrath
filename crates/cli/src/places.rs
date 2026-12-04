@@ -368,6 +368,34 @@ pub fn running_system() -> Option<(Model, PathBuf)> {
     Some((model, grapes))
 }
 
+/// Another set this command builds packages from in place of grapes: the one at `url`, at the
+/// version `pin` holds or else its newest, with its locks read as they are and its own seed.
+/// Returns where it is and how to name it, as `github:acme/set 1d060086d60c (2026-10-30)`.
+pub fn other_set(url: &str, pin: Option<&Source>) -> Result<(PathBuf, String), String> {
+    let (dir, shown) = other_set_dir(url, pin)?;
+    wrath_build::chain::read_only_locks();
+    wrath_build::seed::set_pin(dir.join("seed.pin"));
+    Ok((dir, shown))
+}
+
+fn other_set_dir(url: &str, pin: Option<&Source>) -> Result<(PathBuf, String), String> {
+    let fetched = match pin {
+        Some(pin) => crate::trees::fetch(pin).map(|dir| (dir, pin.clone())),
+        None => crate::trees::follow(url).map(|(source, dir)| (dir, source)),
+    };
+    let (dir, source) = fetched.map_err(|e| format!("cannot fetch {url}: {e}"))?;
+    let dir = given_dir(dir).map_err(|_| {
+        format!("{url} has no recipes; packages come from a set with recipes, as grapes is")
+    })?;
+    check(&dir)?;
+    let shown = if source.rev.is_some() {
+        format!("{url} {}", shown_pin(&source))
+    } else {
+        url.to_owned()
+    };
+    Ok((dir, shown))
+}
+
 fn given_dir(dir: PathBuf) -> Result<PathBuf, String> {
     if dir.join("recipes").is_dir() {
         Ok(dir)
@@ -792,5 +820,22 @@ mod tests {
         assert!(check(dir.path()).unwrap_err().contains("says no `api`"));
         std::fs::remove_file(dir.path().join(SET_FILE)).unwrap();
         assert!(check(dir.path()).unwrap_err().contains("host API it needs"));
+    }
+
+    #[test]
+    fn another_set_is_built_from_when_it_has_recipes_for_this_wrath() {
+        let set = tempfile::tempdir().unwrap();
+        let url = format!("path:{}", set.path().display());
+        let error = other_set_dir(&url, None).unwrap_err();
+        assert_eq!(
+            error,
+            format!("{url} has no recipes; packages come from a set with recipes, as grapes is")
+        );
+        std::fs::create_dir(set.path().join("recipes")).unwrap();
+        std::fs::write(set.path().join(SET_FILE), format!("api = {HOST_API}\n")).unwrap();
+        let (dir, shown) = other_set_dir(&url, None).unwrap();
+        assert_eq!((dir.as_path(), shown.as_str()), (set.path(), url.as_str()));
+        std::fs::write(set.path().join(SET_FILE), "api = 1\n").unwrap();
+        assert!(other_set_dir(&url, None).unwrap_err().contains("host API"));
     }
 }
