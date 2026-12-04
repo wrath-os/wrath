@@ -1526,6 +1526,9 @@ pub(crate) fn load(repository: &Path, recipes: &str) -> Result<Vec<Package>, Str
                 source.url = expand(&source.url, package.version.as_deref(), &arch_name);
             }
             package.script = with_version(&package.script, package.version.as_deref());
+            for smoke in &mut package.smoke {
+                *smoke = with_version(smoke, package.version.as_deref());
+            }
             package
                 .with_option_defaults()
                 .map_err(|e| format!("{}: {e}", path.display()))
@@ -2149,6 +2152,21 @@ mod series_tests {
             "make VERSION=2.1\necho ${version} v2.1\n"
         );
         assert_eq!(super::with_version(script, None), script);
+    }
+
+    #[test]
+    fn a_smoke_has_the_version_where_it_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(super::RECIPES).join("ap/app.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            "[[package]]\nid = \"app\"\nversion = \"2.1\"\nscope = \"runtime\"\nscript = \"\"\n\
+             smoke = [\"bin/app --version | grep -q {version}\"]\n",
+        )
+        .unwrap();
+        let app = super::load(dir.path(), "ap/app.toml").unwrap().remove(0);
+        assert_eq!(app.smoke, ["bin/app --version | grep -q 2.1"]);
     }
 
     #[test]
