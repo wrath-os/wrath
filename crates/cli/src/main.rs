@@ -1090,10 +1090,11 @@ fn find_config(given: Option<&Path>) -> Result<PathBuf, String> {
     if !config.is_dir() {
         return Err(match given {
             Some(_) => format!("{}: no such configuration directory", config.display()),
-            None => {
-                format!("there's no system configuration in {SYSTEM_CONFIG}; give one with -C DIR")
-            }
+            None => no_system_configuration(),
         });
+    }
+    if given.is_none() && found.is_none() && !config_from::holds_configuration(config) {
+        return Err(no_system_configuration());
     }
     if is_home(config) {
         return Err(format!(
@@ -1103,6 +1104,14 @@ fn find_config(given: Option<&Path>) -> Result<PathBuf, String> {
         ));
     }
     Ok(config.to_path_buf())
+}
+
+fn no_system_configuration() -> String {
+    let current = generations::current_generation();
+    config_from::none_in(
+        Path::new(SYSTEM_CONFIG),
+        current.as_ref().and_then(|g| g.from.as_ref()),
+    )
 }
 
 fn is_home(config: &Path) -> bool {
@@ -1133,7 +1142,10 @@ fn package_context(
     given: Option<&Path>,
     modules: &Path,
 ) -> Result<(Model, Option<PathBuf>), String> {
-    if given.is_none() && current_project().is_none() && !Path::new(SYSTEM_CONFIG).is_dir() {
+    if given.is_none()
+        && current_project().is_none()
+        && !config_from::holds_configuration(Path::new(SYSTEM_CONFIG))
+    {
         return Ok((Model::default(), None));
     }
     let config = config_dir(given)?;
@@ -1886,6 +1898,7 @@ fn plan(config: &Path, against: Against, modules: &Path, json: bool) -> Result<E
         return Ok(ExitCode::FAILURE);
     };
     timing::done("evaluating");
+    let running = matches!(against, Against::Running);
     // What the system compared against was built from, for a system that was built.
     let (before, compared, built_from) = match against {
         Against::Nothing => (Model::default(), None, None),
@@ -1934,6 +1947,11 @@ fn plan(config: &Path, against: Against, modules: &Path, json: bool) -> Result<E
         println!("against {compared} (model {})", &before.hash()[..16]);
     }
     crate::print_plan(&plan);
+    if running {
+        for note in config_from::where_notes(Some(&before), &after, Path::new(SYSTEM_CONFIG)) {
+            style::note(&note);
+        }
+    }
     if let Err(e) = generations::print_takes(&after, true) {
         style::warning(&e);
     }

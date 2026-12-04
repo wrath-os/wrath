@@ -205,7 +205,11 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
         // Before switching too, which finds the machine's Secure Boot keys by its name.
         .and_then(|()| record_machine(how))
         .and_then(|()| crate::switching::install(&system, how.target))
-        .and_then(|()| copy_configuration(how))
+        // A machine that follows `updates.from` never reads a copy, which would only go stale.
+        .and_then(|()| match crate::config_from::follows(&model) {
+            Some(_) => Ok(()),
+            None => copy_configuration(how),
+        })
         .and_then(|()| match crate::state::State::of(&model) {
             Some(state) => state.move_into_keep(how.target),
             None => Ok(()),

@@ -1,6 +1,7 @@
 # 0040: Machines follow a configuration
 
-Status: accepted, 2026-11-17.
+Status: accepted, 2026-11-17. Amended by 0051: install no longer copies a configuration that
+names `from` to `/etc/wrath`.
 
 ## Context
 

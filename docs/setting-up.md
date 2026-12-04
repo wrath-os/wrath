@@ -1,8 +1,9 @@
 # Setting up a machine
 
 Once wrath runs a machine (see [Installing](installing.md)), everything about
-it lives in `/etc/wrath`. This page is about what goes in there and the day-to-day loop of
-changing it.
+it lives in `/etc/wrath`, unless its configuration says it upgrades from a repository (see
+[below](#upgrading-from-a-repository)). This page is about what goes in there and the day-to-day
+loop of changing it.
 
 ## The loop
 
@@ -397,9 +398,12 @@ from = "github:you/machines//framework"   # `//framework`: the directory it's in
 automatic = "daily"                         # optional: upgrade on a timer
 ```
 
-A machine installed from a checkout of that repository then needs no checkout to upgrade.
-`wrath plan` and `wrath apply` with no `-C` fetch the newest commit and compare it with what
-runs, and `wrath status` says which commit runs. Any command takes the URL directly too:
+A machine whose configuration says this upgrades from there, however it was installed: from a
+URL, or from a clone of the repository on a USB stick. `wrath plan` and `wrath apply` with no
+`-C` fetch the newest commit and compare it with what runs, and `wrath status` says which commit
+runs. `from` takes a checkout on the machine too, as `path:/home/you/machines/framework`, for a
+machine you edit in place. Nothing goes in `/etc/wrath` either way; if an older install left a
+copy there, `plan` says nothing reads it. Any command takes the URL directly too:
 
 ```sh
 wrath plan -C github:you/machines//framework

@@ -246,7 +246,10 @@ about to do and asks first. A disk that already has partitions is refused unless
 
 Install copies the configuration directory to `/etc/wrath` on the new disks. That's the copy the
 installed machine applies from, so after the first boot you edit it there (or copy your own
-checkout over it) and run `wrath apply`, which builds what's new on the machine itself.
+checkout over it) and run `wrath apply`, which builds what's new on the machine itself. A
+configuration that says where the machine upgrades from (`updates.from`, see
+[Upgrading from a repository](setting-up.md#upgrading-from-a-repository)) isn't copied: the machine reads it
+from there, and `/etc/wrath` stays free of a copy that would go stale.
 
 `--name` records the machine's name on it. It's the hostname when `system.hostname` isn't set,
 and it's how a configuration shared by several machines tells them apart. `--role` picks which

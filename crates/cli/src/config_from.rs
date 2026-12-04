@@ -151,6 +151,48 @@ pub fn changed_elsewhere(url: &str, verb: &str) -> String {
     )
 }
 
+/// Whether `dir` holds a system configuration. A machine's `/etc/wrath` always exists, since its
+/// generation writes files there, so the directory alone says nothing.
+pub fn holds_configuration(dir: &Path) -> bool {
+    dir.join("system.toml").is_file() || dir.join("roles").is_dir()
+}
+
+/// What to say when a command given no configuration finds none in `etc`, on a machine whose
+/// running generation came from `came_from`.
+pub fn none_in(etc: &Path, came_from: Option<&ConfigFrom>) -> String {
+    let shown = etc.display();
+    match came_from.filter(|from| **from != ConfigFrom::Dir(etc.to_path_buf())) {
+        Some(from) => format!(
+            "there's no configuration in {shown}, and the running system, from {from}, names \
+             nothing to upgrade from; give one with -C, or say where with `updates.from`"
+        ),
+        None => format!("there's no system configuration in {shown}; give one with -C DIR"),
+    }
+}
+
+/// What a plan from `before` to `after` on this machine says about where its configuration is:
+/// that plain commands read `etc` once it stops following a URL, or that `etc` holds a
+/// configuration nothing reads while it follows one.
+pub fn where_notes(
+    before: Option<&wrath_model::Model>,
+    after: &wrath_model::Model,
+    etc: &Path,
+) -> Vec<String> {
+    match (before.and_then(follows), follows(after)) {
+        (Some(was), None) => vec![format!(
+            "after this the machine no longer upgrades from {was}; commands given no \
+             configuration read {} instead",
+            etc.display()
+        )],
+        (_, Some(url)) if holds_configuration(etc) => vec![format!(
+            "{} holds a configuration nothing reads, since this machine upgrades from {url}; \
+             delete it to avoid confusion",
+            etc.display()
+        )],
+        _ => Vec::new(),
+    }
+}
+
 /// What to say when a configuration fetched from `url` would need its lock written.
 pub fn unpinned(url: &str) -> String {
     format!(
@@ -338,5 +380,69 @@ mod tests {
         assert_eq!(of(root.path(), 4), None);
         forget(root.path(), 3);
         assert_eq!(of(root.path(), 3), None);
+    }
+
+    fn following(url: Option<&str>) -> wrath_model::Model {
+        let mut model = wrath_model::Model::default();
+        if let Some(url) = url {
+            let value = wrath_eval::Value::Str(url.into());
+            model.options.insert(FOLLOWS.into(), value);
+        }
+        model
+    }
+
+    #[test]
+    fn a_directory_holds_a_configuration_with_a_system_or_roles() {
+        let etc = tempfile::tempdir().unwrap();
+        std::fs::write(etc.path().join("model.json"), "{}").unwrap();
+        assert!(!holds_configuration(etc.path()));
+        std::fs::create_dir(etc.path().join("roles")).unwrap();
+        assert!(holds_configuration(etc.path()));
+        let etc = tempfile::tempdir().unwrap();
+        std::fs::write(etc.path().join("system.toml"), "").unwrap();
+        assert!(holds_configuration(etc.path()));
+    }
+
+    #[test]
+    fn no_configuration_names_where_the_running_system_came_from() {
+        let etc = Path::new("/etc/wrath");
+        let plain = "there's no system configuration in /etc/wrath; give one with -C DIR";
+        assert_eq!(none_in(etc, None), plain);
+        assert_eq!(none_in(etc, Some(&ConfigFrom::Dir(etc.into()))), plain);
+        let url = ConfigFrom::Url {
+            url: "github:you/machines//box".into(),
+            rev: None,
+            date: None,
+        };
+        let said = none_in(etc, Some(&url));
+        assert!(said.contains("from github:you/machines//box"), "{said}");
+        assert!(said.contains("`updates.from`"), "{said}");
+    }
+
+    #[test]
+    fn a_plan_says_when_following_stops_or_a_copy_goes_unread() {
+        let empty = tempfile::tempdir().unwrap();
+        let copied = tempfile::tempdir().unwrap();
+        std::fs::write(copied.path().join("system.toml"), "").unwrap();
+        let url = Some("github:you/machines//box");
+        let (follows, local) = (following(url), following(None));
+
+        let stops = where_notes(Some(&follows), &local, empty.path());
+        assert!(
+            stops.len() == 1 && stops[0].contains("no longer upgrades from"),
+            "{stops:?}"
+        );
+
+        let unread = where_notes(Some(&follows), &follows, copied.path());
+        assert!(
+            unread.len() == 1 && unread[0].contains("nothing reads"),
+            "{unread:?}"
+        );
+        let unread = where_notes(None, &follows, copied.path());
+        assert_eq!(unread.len(), 1, "{unread:?}");
+
+        assert!(where_notes(Some(&follows), &follows, empty.path()).is_empty());
+        assert!(where_notes(Some(&local), &local, copied.path()).is_empty());
+        assert!(where_notes(None, &local, empty.path()).is_empty());
     }
 }

@@ -551,6 +551,10 @@ fn planned(
             plan.summary(5)
         ),
     }
+    let etc = Path::new(crate::SYSTEM_CONFIG);
+    for note in crate::config_from::where_notes(running.as_ref(), model, etc) {
+        crate::style::note(&note);
+    }
     print_takes(model, builds)?;
     if !confirmed(yes, "switch to it?")? {
         return Ok(None);

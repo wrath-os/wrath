@@ -25,7 +25,8 @@ A command acts on one configuration, its context, found in this order:
    `github:johnae/machines//framework`. A configuration from a URL is read as it is, at its newest
    commit, and its lock is never written (0040).
 2. The nearest directory upwards with a `wrath.toml`, a project.
-3. The system's configuration in `/etc/wrath`.
+3. Where the running system upgrades from, its `updates.from`, when it names one.
+4. The system's configuration in `/etc/wrath`, when it has `system.toml` or `roles/` (0051).
 
 ```console
 $ wrath plan
