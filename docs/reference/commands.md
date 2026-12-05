@@ -220,6 +220,16 @@ wrath options [OPTIONS] [PREFIX]
 - `--schema`: Print them as a JSON Schema for editors, of the whole configuration or of a file whose options start at the prefix, such as `users.john` for `users/john.toml`
 - `--project`: The options of a project, `wrath.toml`, instead of a system's
 
+## `wrath search`
+
+Find packages by name and description, in the grapes the configuration pins
+
+```text
+wrath search [OPTIONS] [TERMS]...
+```
+
+- `[TERMS]...`: Words each package found has in its name or description [default: list them all]
+
 ## `wrath why`
 
 Show where an option's value, a file or a package comes from

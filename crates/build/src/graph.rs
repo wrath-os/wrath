@@ -3122,6 +3122,48 @@ pub fn record_styles(repository: &Path, work: &Path) -> Result<Vec<String>, Stri
     Ok(styled)
 }
 
+/// A recipe as people look for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Described {
+    pub id: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub homepage: Option<String>,
+}
+
+/// Every recipe in `repository` with what it says about itself, by id.
+pub fn described(repository: &Path) -> Result<Vec<Described>, String> {
+    let mut found = Vec::new();
+    for file in recipe_files(repository)? {
+        found.extend(
+            chain::load(repository, &file)?
+                .into_iter()
+                .map(|package| Described {
+                    id: package.id,
+                    version: package.version,
+                    description: package.description,
+                    homepage: package.homepage,
+                }),
+        );
+    }
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(found)
+}
+
+/// Lines naming the recipes in `repository` that don't say what they are.
+pub fn undescribed(repository: &Path) -> Result<String, String> {
+    Ok(described(repository)?
+        .into_iter()
+        .filter(|recipe| recipe.description.as_deref().is_none_or(str::is_empty))
+        .map(|recipe| {
+            format!(
+                "`{}` has no description; say what it is in a line\n",
+                recipe.id
+            )
+        })
+        .collect())
+}
+
 /// The id of every recipe in `repository`, the names packages can have, read without building
 /// anything.
 pub fn recipe_ids(repository: &Path) -> Result<BTreeSet<String>, String> {

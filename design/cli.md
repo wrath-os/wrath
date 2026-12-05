@@ -120,7 +120,7 @@ Packages:
 | `wrath up` | Runs a project's services, in dependency order, until you stop them |
 | `wrath add PKG...` | Adds packages to the configuration and locks them; `--home USER` for a user's own |
 | `wrath remove PKG...` | Removes them |
-| `wrath search TEXT` | Finds packages by name and description (not built yet) |
+| `wrath search [TEXT...]` | Finds packages by name and description, in the grapes the configuration pins |
 | `wrath info PKG` | Versions, where each comes from, what's installed and what a change would download (not built yet) |
 
 The lock:
@@ -254,7 +254,7 @@ yet. Projects: found from the current directory, with `shell`, `up`, `run`, `add
 A home of its own, `home.toml` in `~/.config/wrath`, isn't supported for now: a user's
 packages and files go under `[users.NAME]` in the system's configuration.
 
-Not yet: versions (`jq@1.7`), `search`, `info`, `update PKG`, `plan --exit-code`, and `--json`
+Not yet: versions (`jq@1.7`), `info`, `update PKG`, `plan --exit-code`, and `--json`
 elsewhere.
 `clean` lists the generations it removes rather than estimating the space first, and says what it
 freed afterwards.

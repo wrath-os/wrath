@@ -42,6 +42,7 @@ mod reference;
 mod roots;
 mod run;
 mod schema;
+mod search;
 mod secret;
 mod secure_boot;
 mod state;
@@ -320,6 +321,11 @@ enum Command {
         /// The options of a project, `wrath.toml`, instead of a system's
         #[arg(long)]
         project: bool,
+    },
+    /// Find packages by name and description, in the grapes the configuration pins
+    Search {
+        /// Words each package found has in its name or description [default: list them all]
+        terms: Vec<String>,
     },
     /// Show where an option's value, a file or a package comes from
     Why {
@@ -610,10 +616,11 @@ fn run() -> ExitCode {
             Command::Plan { .. }
                 | Command::Status
                 | Command::History { .. }
+                | Command::Search { .. }
                 | Command::Update { list: true, .. }
         )
     {
-        style::error("--json works with plan, status, history and update --list so far");
+        style::error("--json works with plan, status, history, search and update --list so far");
         return ExitCode::FAILURE;
     }
     let root = find_root(cli.root, std::env::var_os("WRATH_ROOT").map(PathBuf::from));
@@ -629,7 +636,11 @@ fn run() -> ExitCode {
     // from there.
     let providing = matches!(cli.command, Command::Provide { .. });
     let running_system = (providing
-        || follows.is_some() && matches!(cli.command, Command::Run { .. } | Command::Shell { .. }))
+        || follows.is_some()
+            && matches!(
+                cli.command,
+                Command::Run { .. } | Command::Shell { .. } | Command::Search { .. }
+            ))
     .then(places::running_system)
     .flatten()
     .map(|(model, grapes)| {
@@ -853,6 +864,10 @@ fn run() -> ExitCode {
         Command::Run { package, args } => {
             package_context_with(running_system, cli.config.as_deref(), &modules)
                 .and_then(|(model, _)| run::run(model, &package, &args))
+        }
+        Command::Search { terms } => {
+            package_context_with(running_system, cli.config.as_deref(), &modules)
+                .and_then(|(model, _)| search::run(&model, &terms, json))
         }
         Command::Up => {
             package_context(cli.config.as_deref(), &modules).and_then(|(model, project)| {
@@ -1480,6 +1495,7 @@ fn lint(packages: &[String], redundant: bool) -> Result<ExitCode, String> {
     }
     let mut found = wrath_build::graph::misplaced_recipes(&grapes)?;
     found.push_str(&wrath_build::graph::targets_written(&grapes)?);
+    found.push_str(&wrath_build::graph::undescribed(&grapes)?);
     if redundant {
         let only: Vec<&str> = packages.iter().map(String::as_str).collect();
         let listed = wrath_build::graph::redundant(&grapes, &places::work(), &only)?;
@@ -1640,6 +1656,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::History { .. }
         | Command::Clean { .. }
         | Command::Rollback { .. }
+        | Command::Search { .. }
         | Command::Run { .. }
         | Command::Up
         | Command::Shell { .. }
@@ -2062,19 +2079,24 @@ fn why(config: &Path, modules: &Path, thing: Option<&str>) -> Result<ExitCode, S
         print!("{explained}");
         return Ok(ExitCode::SUCCESS);
     }
-    // A package: why it's installed, if it is, and where it would come from.
+    // A package: what it is, why it's installed, if it is, and where it would come from.
     let installed = wrath_eval::explain_output(&evaluation, thing);
-    let recipe = wrath_build::graph::recipe_ids(&places::grapes()?)?.contains(thing);
-    match (&installed, recipe) {
-        (None, false) => {
+    let recipe = wrath_build::graph::described(&places::grapes()?)?
+        .into_iter()
+        .find(|recipe| recipe.id == thing);
+    match (&installed, &recipe) {
+        (None, None) => {
             return Err(format!(
                 "`{thing}` isn't a package there's a recipe for, and {message}"
             ));
         }
         (Some(explained), _) => print!("{explained}"),
-        (None, true) => println!("{thing}: no module installs it"),
+        (None, Some(_)) => println!("{thing}: no module installs it"),
     }
-    if recipe {
+    if let Some(recipe) = recipe {
+        for line in [recipe.description, recipe.homepage].into_iter().flatten() {
+            println!("  {line}");
+        }
         cache::where_from(thing, &places::work())?;
     }
     Ok(ExitCode::SUCCESS)

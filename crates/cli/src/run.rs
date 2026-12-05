@@ -360,7 +360,7 @@ fn namespace_args(store: &Path) -> Vec<OsString> {
 }
 
 /// Where packages come from, as `grapes 1d06008, 2026-10-30` or `a checkout of grapes`.
-fn describe(model: &Model) -> String {
+pub fn describe(model: &Model) -> String {
     match model.sources.get(crate::places::GRAPES_SOURCE) {
         Some(source) if source.is_locked() => {
             let rev = source.rev.as_deref().map(|rev| &rev[..rev.len().min(7)]);

@@ -10,6 +10,20 @@ A configuration doesn't need to declare grapes. Its lock pins it the first time 
 it, and `wrath update grapes` moves it forward. To build from a checkout of grapes for one
 command, give it with `--source grapes=DIR`.
 
+## Finding one
+
+```console
+$ wrath search json
+packages in grapes 1d06008, 2026-10-30
+jq             1.8.1   Command-line JSON processor
+json-c         0.18    JSON library for C
+...
+```
+
+`search` looks through the names and descriptions of the packages in the grapes your
+configuration pins, so it lists what `add` and `shell` would give you. Names that match come
+first. More words narrow it down, and with no words it lists everything.
+
 ## Installing one
 
 Add it to `packages` and apply:
@@ -135,6 +149,6 @@ enable = true
 ## What's not there yet
 
 - Versions: `jq@1.7` for an older jq from an older version of grapes is planned, but not built.
-- `wrath search` and `wrath info`, for finding packages and seeing what's in one.
+- `wrath info`, for seeing what's in a package and which versions there are.
 - Packages from another set in a configuration's `packages`. On the command line they work
   already (see above).

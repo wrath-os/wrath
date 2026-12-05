@@ -18,6 +18,8 @@ where it goes.
 [[package]]
 id = "jq"
 version = "1.8.1"
+description = "Command-line JSON processor"
+homepage = "https://jqlang.org"
 scope = "runtime"
 sources = [{ url = "https://github.com/jqlang/jq/releases/download/jq-{version}/jq-{version}.tar.gz" }]
 smoke = ["bin/jq --version", "echo '{\"a\":1}' | bin/jq -e .a"]
@@ -32,6 +34,9 @@ What the fields mean:
 - `id` is the package's name, what people write in `packages`. `version` goes into its store path
   and into URLs as `{version}`, and as `{series}` (`2.84` of `2.84.4`, as GNOME names its
   directories) and `{underscored}` (`3_133`, as some projects tag releases).
+- `description` says what it is in a line, which `wrath search` finds it by, and `homepage` where
+  its project is. Neither changes what's built, so editing them rebuilds nothing. `wrath dev
+  lint` points out a recipe without a description.
 - A URL names the machine it's built for as `{arch}` (`x86_64`), `{os}` (`linux`), `{target}`
   (`x86_64-linux`) or `{triple}` (`x86_64-unknown-linux-gnu`), never by writing it out, so the
   recipe works for any target. `wrath dev lint` points out a target written out. A project that

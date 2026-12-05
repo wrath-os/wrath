@@ -298,6 +298,12 @@ pub(crate) struct Package {
     /// `{version}`.
     #[serde(default)]
     pub(crate) version: Option<String>,
+    /// What it is, in a line, which `wrath search` finds it by.
+    #[serde(default)]
+    pub(crate) description: Option<String>,
+    /// Where its project is on the web.
+    #[serde(default)]
+    pub(crate) homepage: Option<String>,
     scope: Scope,
     /// What it builds with besides `deps`: the toolchain and the core tools unless it says less.
     #[serde(default)]
@@ -2597,6 +2603,9 @@ fn recipe_parts(
         indexes: _,
         // What its dependents' builds see, in their keys as what it expands to there.
         search_paths: _,
+        // What people read about it.
+        description: _,
+        homepage: _,
         // For update checks, the tests and how long a build may be quiet: none changes what's
         // built.
         track: _,
