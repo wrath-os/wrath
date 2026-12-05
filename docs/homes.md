@@ -157,16 +157,22 @@ in the home's plan, which names it, until one of them lets go.
 
 A home needs nothing from the machine but a store at `/wrath/store`, and packages carry their
 own libraries, so the same `home.toml` works on a Linux machine without a wrath system.
-`sudo wrath setup`, run with a wrath that's in the store, sets the machine up for it:
+The install script fetches wrath into the store, checking each piece against the sum it
+expects, and sets the machine up for it with `wrath setup`:
 
 ```console
-$ sudo /wrath/store/…-wrath/bin/wrath setup --cache https://cache.example.org --cache-key example-1:…
+$ curl -fsSL https://cache.wrath.build/install.sh | sh
+fetching …-wrath
 wrath at /wrath/bin/wrath
 the agent, for ada
 your home's programs on PATH from your next login
 ```
 
-It installs wrath at `/wrath/bin/wrath`, starts the agent on the socket people reach, lets
+Arguments after `sh -s --` go to setup, such as `--allow ada` or `--single-user`. To use a
+cache of your own, run setup with a wrath that's in the store:
+`sudo /wrath/bin/wrath setup --cache https://cache.example.org --cache-key example-1:…`.
+
+Setup installs wrath at `/wrath/bin/wrath`, starts the agent on the socket people reach, lets
 whoever ran sudo, and anyone named with `--allow`, get packages and keep a home through it, and
 puts `/wrath/bin` and your home's `bin` on `PATH` for login shells and your session. The agent
 fetches from the caches named with `--cache`, trusting what the `--cache-key` keys signed, and
