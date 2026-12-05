@@ -498,6 +498,9 @@ impl Agent {
             .map_err(|e| format!("{}: {e}", wrath.display()))?;
         let mut unpacking = tar::Archive::new(archive);
         unpacking.set_preserve_permissions(true);
+        // A store path has no setuid programs and nothing others may change; wrappers give the
+        // few that need it their bits on the machine.
+        unpacking.set_mask(0o7022);
         unpacking.set_preserve_mtime(true);
         unpacking.set_overwrite(false);
         unpacking
@@ -1284,7 +1287,9 @@ mod tests {
     /// An archive as `--host` sends it: a system in `store`, and a record of its build.
     fn archive() -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
-        fake_wrath(&dir.path().join("store").join(SYSTEM), 0);
+        let system = dir.path().join("store").join(SYSTEM);
+        fake_wrath(&system, 0);
+        fs::set_permissions(system.join("bin/wrath"), fs::Permissions::from_mode(0o4777)).unwrap();
         fs::create_dir_all(dir.path().join("builds")).unwrap();
         fs::write(dir.path().join("builds/a-record"), "built").unwrap();
         let mut archive = tar::Builder::new(Vec::new());
@@ -1330,6 +1335,12 @@ mod tests {
             .join("wrath/store")
             .join(SYSTEM)
             .join("bin/wrath");
+        let mode = fs::metadata(&wrath).unwrap().permissions().mode();
+        assert_eq!(
+            mode & 0o7777,
+            0o755,
+            "no setuid bit or write for others comes along"
+        );
         let (said, ended) = call(
             &mut client,
             json!({ "verb": "apply", "system": SYSTEM, "how": "try", "seconds": 60 }),
