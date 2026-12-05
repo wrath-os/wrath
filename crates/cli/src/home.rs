@@ -520,21 +520,7 @@ fn asked_for(config: &Path, model: &Model, references: &[String]) -> Result<Vec<
                 .to_owned(),
         );
     };
-    Ok(pinned_references(url, rev, references))
-}
-
-/// `references` with each bare name from the set at `url` as it was at `rev`.
-fn pinned_references(url: &str, rev: &str, references: &[String]) -> Vec<String> {
-    references
-        .iter()
-        .map(|reference| {
-            if reference.contains('#') {
-                reference.clone()
-            } else {
-                format!("{url}/{rev}#{reference}")
-            }
-        })
-        .collect()
+    Ok(crate::run::pinned_references(url, rev, references))
 }
 
 /// Stores the tree, through the agent when this user can't write the store.
@@ -797,7 +783,7 @@ mod tests {
     fn a_home_with_its_own_grapes_asks_for_bare_names_at_its_version() {
         let references = ["jq".to_owned(), "github:acme/set#tool".to_owned()];
         assert_eq!(
-            pinned_references("github:wrath-os/grapes", "1d06008", &references),
+            crate::run::pinned_references("github:wrath-os/grapes", "1d06008", &references),
             ["github:wrath-os/grapes/1d06008#jq", "github:acme/set#tool"]
         );
     }

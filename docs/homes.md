@@ -166,6 +166,7 @@ fetching …-wrath
 wrath at /wrath/bin/wrath
 the agent, for ada
 your home's programs on PATH from your next login
+packages named alone from github:wrath-os/grapes at 3f9c2e1
 ```
 
 Arguments after `sh -s --` go to setup, such as `--allow ada` or `--single-user`. To use a
@@ -179,7 +180,11 @@ fetches from the caches named with `--cache`, trusting what the `--cache-key` ke
 builds what they don't have.
 
 There's no system grapes there to follow, so your home uses the grapes its own lock pins, and
-`wrath update` in your home moves it.
+`wrath update` in your home moves it. Outside a home or project, `wrath run jq` and `wrath shell`
+take packages named alone from the grapes setup pinned: the one the cache was built from, so
+they're fetched rather than built. Running the install script again moves it along with wrath,
+and `sudo wrath setup --grapes github:you/grapes` pins another set, at its newest commit or at
+`URL/COMMIT`.
 
 A service finds programs by name only in your home's packages. To run one of the machine's own,
 such as its shell, give its path: `command = ["/bin/sh", "-c", "..."]`.

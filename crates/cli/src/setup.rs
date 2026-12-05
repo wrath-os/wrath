@@ -34,6 +34,8 @@ pub struct Setup {
     pub keys: Vec<String>,
     /// The owner the store is given instead of running an agent, as `uid:gid`, for one person.
     pub single_user: Option<(u32, u32)>,
+    /// The grapes bare names such as `jq` come from, as its URL and commit.
+    pub grapes: (String, String),
 }
 
 /// `wrath setup`: sets up the machine at `root`, `/` but in tests, and says what it did.
@@ -109,7 +111,9 @@ pub fn install(root: &Path, setup: &Setup) -> Result<Vec<String>, String> {
         &mut made,
     )?;
     said.push("your home's programs on PATH from your next login".to_owned());
-    let record = json!({ "made": made });
+    let (url, rev) = &setup.grapes;
+    said.push(format!("packages named alone from {url} at {}", short(rev)));
+    let record = json!({ "made": made, "grapes": {"url": url, "rev": rev} });
     write(root, MADE, &format!("{record:#}\n"), &mut Vec::new())?;
     Ok(said)
 }
@@ -183,6 +187,7 @@ pub fn run(
     remove: bool,
     single_user: bool,
     allow: &[String],
+    grapes: Option<&str>,
     caches: &[String],
     keys: &[String],
 ) -> Result<ExitCode, String> {
@@ -232,6 +237,7 @@ pub fn run(
         caches: caches.to_vec(),
         keys: keys.to_vec(),
         single_user,
+        grapes: grapes_to_pin(root, grapes)?,
     };
     let said = install(root, &setup)?;
     if setup.single_user.is_none() {
@@ -242,6 +248,40 @@ pub fn run(
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The grapes `wrath setup` pinned at `root`, as its URL and commit: where bare names such as
+/// `jq` come from on a machine without a wrath system.
+pub fn machine_grapes(root: &Path) -> Option<(String, String)> {
+    let record: Value = serde_json::from_str(&fs::read_to_string(root.join(MADE)).ok()?).ok()?;
+    let field = |name: &str| record["grapes"][name].as_str().map(str::to_owned);
+    field("url").zip(field("rev"))
+}
+
+/// The grapes to pin: `given` as `URL` or `URL/COMMIT`, or else the one pinned already, or else
+/// the newest grapes. A URL without a commit is pinned at its newest.
+fn grapes_to_pin(root: &Path, given: Option<&str>) -> Result<(String, String), String> {
+    if let Some((url, rev)) = given.and_then(|given| given.rsplit_once('/'))
+        && rev.len() == 40
+        && rev.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok((url.to_owned(), rev.to_owned()));
+    }
+    if given.is_none()
+        && let Some(pinned) = machine_grapes(root)
+    {
+        return Ok(pinned);
+    }
+    let url = given.unwrap_or(wrath_eval::GRAPES_URL);
+    let (source, _) = crate::trees::follow(url)?;
+    let rev = source
+        .rev
+        .ok_or_else(|| format!("{url} has no commit to pin; give one as `{url}/COMMIT`"))?;
+    Ok((url.to_owned(), rev))
+}
+
+fn short(rev: &str) -> &str {
+    &rev[..rev.len().min(7)]
 }
 
 /// The caches and keys `wrath setup` gave the agent at `root`, for `provide` where there's no
@@ -310,6 +350,7 @@ mod tests {
             caches: vec!["https://cache.example.org".to_owned()],
             keys: vec!["example-1:aa".to_owned()],
             single_user,
+            grapes: ("github:acme/grapes".to_owned(), "a".repeat(40)),
         }
     }
 
@@ -403,6 +444,23 @@ mod tests {
             install(root.path(), &setup(None))
                 .unwrap_err()
                 .contains("runs a wrath system")
+        );
+    }
+
+    #[test]
+    fn setup_pins_grapes_as_given_and_keeps_the_pin_when_given_none() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(machine_grapes(root.path()), None);
+        let said = install(root.path(), &setup(None)).unwrap();
+        let line = "packages named alone from github:acme/grapes at aaaaaaa".to_owned();
+        assert!(said.contains(&line), "{said:?}");
+        let pinned = ("github:acme/grapes".to_owned(), "a".repeat(40));
+        assert_eq!(machine_grapes(root.path()), Some(pinned.clone()));
+        assert_eq!(grapes_to_pin(root.path(), None), Ok(pinned));
+        let given = format!("github:other/grapes/{}", "b".repeat(40));
+        assert_eq!(
+            grapes_to_pin(root.path(), Some(&given)),
+            Ok(("github:other/grapes".to_owned(), "b".repeat(40)))
         );
     }
 }

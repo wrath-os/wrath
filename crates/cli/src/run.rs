@@ -155,6 +155,8 @@ pub struct Built {
 /// store. On a machine the set is recorded, so `clean` keeps it while it's used and while `keep`
 /// links to it.
 pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Result<Built, String> {
+    let pinned = machine_pinned(model, references);
+    let references = pinned.as_deref().unwrap_or(references);
     if through_agent() {
         let (origin, packages) = origins(model, references)?;
         let paths = crate::agent::provide_through(Path::new(AGENT_SOCKET), references, keep)?;
@@ -170,6 +172,30 @@ pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Resul
     }
     let uid = rustix::process::geteuid().as_raw();
     built_for(model, references, uid, keep)
+}
+
+/// `references` with bare names from the grapes `wrath setup` pinned, when nothing else says
+/// which grapes: no running system, project or `--source grapes=DIR`.
+fn machine_pinned(model: &Model, references: &[String]) -> Option<Vec<String>> {
+    if model.sources.contains_key(crate::places::GRAPES_SOURCE) || crate::places::given() {
+        return None;
+    }
+    let (url, rev) = crate::setup::machine_grapes(Path::new("/"))?;
+    Some(pinned_references(&url, &rev, references))
+}
+
+/// `references` with each bare name from the set at `url` as it was at `rev`.
+pub(crate) fn pinned_references(url: &str, rev: &str, references: &[String]) -> Vec<String> {
+    references
+        .iter()
+        .map(|reference| {
+            if reference.contains('#') {
+                reference.clone()
+            } else {
+                format!("{url}/{rev}#{reference}")
+            }
+        })
+        .collect()
 }
 
 /// Whether this command asks the machine's agent for what goes in the store, which it can't write.

@@ -3,20 +3,22 @@
 # what it needs from a cache, checks each archive against the sha256 written here, unpacks them
 # into /wrath/store and runs `wrath setup` with the cache it came from.
 #
-#   scripts/install-script.sh STORE_PATH CACHE_DIR CACHE_URL CACHE_KEY > install.sh
+#   scripts/install-script.sh STORE_PATH CACHE_DIR CACHE_URL CACHE_KEY GRAPES > install.sh
 #
 # STORE_PATH is wrath's path in work/store, such as `wrath build wrath` prints. CACHE_DIR is the
-# cache `wrath cache push` filled, which CACHE_URL serves and CACHE_KEY signs.
+# cache `wrath cache push` filled, which CACHE_URL serves and CACHE_KEY signs. GRAPES is the
+# grapes the cache was built from, as URL/COMMIT, which packages named alone come from.
 set -euo pipefail
 
-if [ $# -ne 4 ]; then
-  echo "usage: $0 STORE_PATH CACHE_DIR CACHE_URL CACHE_KEY" >&2
+if [ $# -ne 5 ]; then
+  echo "usage: $0 STORE_PATH CACHE_DIR CACHE_URL CACHE_KEY GRAPES" >&2
   exit 2
 fi
 wrath=$(basename "$1")
 cache=$2
 url=${3%/}
 key=$4
+grapes=$5
 work=$(cd "$(dirname "$0")/.." && pwd)/work
 
 case $wrath in
@@ -70,6 +72,7 @@ set -eu
 
 cache="$url"
 key="$key"
+grapes="$grapes"
 wrath="$wrath"
 archives="$archives"
 EOF
@@ -109,6 +112,10 @@ printf '%s' "$archives" | while read -r sum path; do
   rm -f "$file"
 done
 
+case " $* " in
+  *" --grapes "*|*" --grapes="*|*" --remove "*) ;;
+  *) set -- --grapes "$grapes" "$@" ;;
+esac
 $sudo "/wrath/store/$wrath/bin/wrath" setup --cache "$cache" --cache-key "$key" "$@"
 say ""
 say "Next: describe your home in ~/.config/wrath/home.toml, for example"

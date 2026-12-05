@@ -383,6 +383,10 @@ enum Command {
         /// Someone else who may get packages and keep a home through the agent
         #[arg(long, value_name = "USER")]
         allow: Vec<String>,
+        /// The grapes packages named alone, such as `jq`, come from: a URL, at its newest commit, or
+        /// `URL/COMMIT` [default: the one pinned already, or the newest grapes]
+        #[arg(long, value_name = "URL", conflicts_with = "remove")]
+        grapes: Option<String>,
     },
     /// Decrypt the secrets of the home in use, as its unit does at login
     #[command(hide = true)]
@@ -936,7 +940,15 @@ fn run() -> ExitCode {
             remove,
             single_user,
             allow,
-        } => setup::run(remove, single_user, &allow, &cli.caches, &cli.cache_keys),
+            grapes,
+        } => setup::run(
+            remove,
+            single_user,
+            &allow,
+            grapes.as_deref(),
+            &cli.caches,
+            &cli.cache_keys,
+        ),
         Command::Provide {
             packages,
             uid,
@@ -947,7 +959,8 @@ fn run() -> ExitCode {
                 cache::use_running(&model.caches);
                 run::provide(&model, &packages, uid, keep.as_deref(), fetch_only)
             }
-            // Set up by `wrath setup`, packages come by URL, from the caches it was given.
+            // Set up by `wrath setup`, packages come by URL, from the caches it was given, and bare
+            // names from the grapes it pinned.
             None if !Path::new("/run/system").exists() => {
                 let (caches, keys) = setup::agent_caches(Path::new("/"));
                 cache::use_caches(&caches, &keys).and_then(|()| {

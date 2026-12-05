@@ -505,3 +505,4 @@ wrath setup [OPTIONS]
 - `--remove`: Take away what setup made, leaving the store
 - `--single-user`: Give the store to whoever ran sudo, with no agent
 - `--allow <USER>`: Someone else who may get packages and keep a home through the agent
+- `--grapes <URL>`: The grapes packages named alone, such as `jq`, come from: a URL, at its newest commit, or `URL/COMMIT` [default: the one pinned already, or the newest grapes]
