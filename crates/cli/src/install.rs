@@ -141,6 +141,17 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
         .base
         .get("storage")
         .ok_or("the configuration describes no disks to install on; add them under `[disks]`")?;
+    let on = |value: &Value, key| field(value, key) == &Value::Bool(true);
+    let unlock = field(storage, "unlock");
+    if on(unlock, "tpm2") {
+        let secure_boot = model
+            .base
+            .get("boot")
+            .is_some_and(|boot| on(boot, "secure_boot"));
+        if let Some(warning) = crate::unlock::alone(secure_boot, on(unlock, "pin")) {
+            crate::style::warning(warning);
+        }
+    }
     let partitions = partitions(storage);
     let disks = if how.disks.is_empty() {
         match_disks(storage, &list_blocks()?, how.wipe)?

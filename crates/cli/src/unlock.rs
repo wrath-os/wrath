@@ -164,16 +164,20 @@ fn enroll(root: &Path) -> Result<ExitCode, String> {
         "--tpm2-device=auto".to_owned(),
         format!("--tpm2-pcrs={}", pcrs(&model["base"]["storage"]["unlock"])),
     ];
-    if model["base"]["boot"]["secure_boot"] == Value::Bool(true) {
+    let secure_boot = model["base"]["boot"]["secure_boot"] == Value::Bool(true);
+    let with_pin = model["base"]["storage"]["unlock"]["pin"] == Value::Bool(true);
+    if secure_boot {
         policy.extend(signed_policy(root)?);
     }
+    if let Some(warning) = alone(secure_boot, with_pin) {
+        crate::style::warning(warning);
+    }
     let (work, key) = passphrase_file(root)?;
-    let pin = match model["base"]["storage"]["unlock"]["pin"] {
-        Value::Bool(true) => {
-            policy.push("--tpm2-with-pin=yes".to_owned());
-            Some(new_pin()?)
-        }
-        _ => None,
+    let pin = if with_pin {
+        policy.push("--tpm2-with-pin=yes".to_owned());
+        Some(new_pin()?)
+    } else {
+        None
     };
     policy.push(format!("--unlock-key-file={}", key.display()));
     let policy: Vec<&str> = policy.iter().map(String::as_str).collect();
@@ -233,6 +237,15 @@ fn signed_policy(root: &Path) -> Result<Vec<String>, String> {
         format!("--tpm2-public-key={}", key.display()),
         "--tpm2-public-key-pcrs=11".to_owned(),
     ])
+}
+
+/// What to warn of when the TPM alone unlocks the disks: without Secure Boot, whoever can boot
+/// the machine boots what they like, and the PCRs alone don't stop it.
+pub(crate) fn alone(secure_boot: bool, pin: bool) -> Option<&'static str> {
+    (!secure_boot && !pin).then_some(
+        "the TPM unlocks the disks for anything this machine boots, as it has no Secure Boot; \
+         `boot.secure_boot = true` or `unlock.pin = true` keeps them for its own systems",
+    )
 }
 
 /// The PIN a TPM key is sealed with too, from `$NEWPIN`, as systemd-cryptenroll takes it, or
@@ -346,6 +359,14 @@ mod tests {
                 "/dev/disk/by-partlabel/main0-system".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn the_tpm_alone_is_warned_of_without_secure_boot_or_a_pin() {
+        assert!(alone(false, false).is_some());
+        assert_eq!(alone(true, false), None);
+        assert_eq!(alone(false, true), None);
+        assert_eq!(alone(true, true), None);
     }
 
     #[test]
