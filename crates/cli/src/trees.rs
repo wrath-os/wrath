@@ -256,7 +256,53 @@ fn unpack(url: &str) -> Result<PathBuf, String> {
     };
     let tree = work.path().join("tree");
     fs::rename(top.path(), &tree).map_err(at(&tree))?;
+    links_stay_inside(&tree, &tree).map_err(|e| format!("{url}: {e}"))?;
     Ok(work.keep().join("tree"))
+}
+
+/// Refuses a fetched tree with a link that leads out of it: what's read through one, such as a
+/// recipe's file, would be the machine's own. A link's target is relative, climbs only at its
+/// start, and stays under `tree`.
+fn links_stay_inside(tree: &Path, dir: &Path) -> Result<(), String> {
+    use std::path::Component;
+    let dir_depth = dir
+        .strip_prefix(tree)
+        .map_or(0, |below| below.components().count());
+    for entry in fs::read_dir(dir).map_err(at(dir))? {
+        let path = entry.map_err(at(dir))?.path();
+        let kind = path.symlink_metadata().map_err(at(&path))?;
+        if kind.is_dir() {
+            links_stay_inside(tree, &path)?;
+            continue;
+        }
+        if !kind.is_symlink() {
+            continue;
+        }
+        let target = fs::read_link(&path).map_err(at(&path))?;
+        let mut depth = dir_depth;
+        let mut climbing = true;
+        let inside = target.components().all(|part| match part {
+            Component::ParentDir if climbing && depth > 0 => {
+                depth -= 1;
+                true
+            }
+            Component::Normal(_) => {
+                climbing = false;
+                true
+            }
+            Component::CurDir => true,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => false,
+        });
+        if !inside {
+            let name = path.strip_prefix(tree).unwrap_or(&path);
+            return Err(format!(
+                "`{}` links to `{}`, outside what was fetched",
+                name.display(),
+                target.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Extracts the tar archive at `archive`, compressed with gzip or zstd or not at all, into `dir`.
@@ -552,5 +598,26 @@ mod tests {
         fs::write(&file, b"<html>not found</html>").unwrap();
         let error = extract(&file, dir.path()).unwrap_err();
         assert!(error.contains("isn't a tar archive"), "{error}");
+    }
+
+    #[test]
+    fn a_fetched_tree_is_refused_when_a_link_leads_out_of_it() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("recipes/aa")).unwrap();
+        fs::write(tree.join("set.toml"), "api = 1\n").unwrap();
+        symlink("../../set.toml", tree.join("recipes/aa/up")).unwrap();
+        symlink("aa", tree.join("recipes/same")).unwrap();
+        links_stay_inside(&tree, &tree).unwrap();
+        for target in ["/etc/shadow", "../../../etc/shadow", "aa/../../../x"] {
+            let link = tree.join("recipes/aa/key");
+            symlink(target, &link).unwrap();
+            let error = links_stay_inside(&tree, &tree).unwrap_err();
+            let expected =
+                format!("`recipes/aa/key` links to `{target}`, outside what was fetched");
+            assert_eq!(error, expected);
+            fs::remove_file(&link).unwrap();
+        }
     }
 }

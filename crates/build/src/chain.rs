@@ -961,6 +961,83 @@ fn inside(base: &Path, dir: &Path, name: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// The file a recipe names `name` beside it, which stays inside its repository.
+fn recipe_file(repository: &Path, origin: &Origin, name: &str) -> Result<PathBuf, String> {
+    inside(repository, &repository.join(&origin.dir), name)
+}
+
+/// Whether `hash` is a SHA-256 in hex, the only name a kept source goes by. Anything else a
+/// recipe or a lock gave as one would be read as a path on the host.
+fn is_sha256(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Where a build puts what a recipe or style names `name` under `src`: inside `build_dir`, also
+/// when the name climbs out of `src` as a style's vendored crates do, and reached through no
+/// link an earlier source left.
+fn placed(build_dir: &Path, src: &Path, name: &str) -> Result<PathBuf, String> {
+    let outside = || format!("`{name}` puts a source outside its build");
+    let mut path = src.to_path_buf();
+    for part in Path::new(name).components() {
+        match part {
+            Component::Normal(part) => path.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                path.pop();
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(outside()),
+        }
+    }
+    if path == build_dir || !path.starts_with(build_dir) {
+        return Err(outside());
+    }
+    no_links(build_dir, &path)?;
+    Ok(path)
+}
+
+/// Refuses `path` when anything from `root` down to it is a link. A source unpacked before may
+/// have left one, and what's written next would follow it out of the build.
+fn no_links(root: &Path, path: &Path) -> Result<(), String> {
+    let below = path
+        .strip_prefix(root)
+        .map_err(|_| format!("{} isn't in {}", path.display(), root.display()))?;
+    let mut at = root.to_path_buf();
+    for part in below.components() {
+        at.push(part);
+        match at.symlink_metadata() {
+            Ok(found) if found.is_symlink() => {
+                return Err(format!(
+                    "a source left the link {}, and another would be written through it",
+                    at.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
+/// Moves what's at `from` to `to`, into the directories `to` has already and over its files,
+/// following no link: what an archive unpacked into an empty directory holds, put where an
+/// earlier source may have left links.
+fn merge(from: &Path, to: &Path) -> Result<(), String> {
+    let is_dir = |path: &Path| path.symlink_metadata().is_ok_and(|found| found.is_dir());
+    if is_dir(from) && is_dir(to) {
+        for entry in fs::read_dir(from).map_err(with_path(from))? {
+            let name = entry.map_err(with_path(from))?.file_name();
+            merge(&from.join(&name), &to.join(&name))?;
+        }
+        return Ok(());
+    }
+    match to.symlink_metadata() {
+        Ok(found) if found.is_dir() => fs::remove_dir_all(to).map_err(with_path(to))?,
+        Ok(_) => fs::remove_file(to).map_err(with_path(to))?,
+        Err(_) => {}
+    }
+    fs::rename(from, to).map_err(with_path(to))
+}
+
 /// `names` in `from`, packed into `to` the same way whenever their files are the same: sorted, with
 /// no times, owners or version control, under one top directory as a downloaded source is. `skip`
 /// names directories to leave out wherever they are.
@@ -1425,6 +1502,9 @@ impl Sources {
         let dir = lab.work.join("sources");
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
         let known = self.pins.get(url).cloned();
+        if let Some(hash) = known.as_deref().filter(|hash| !is_sha256(hash)) {
+            return Err(format!("{url}: `{hash}` isn't a SHA-256"));
+        }
         if let Some(hash) = &known
             && dir.join(hash).is_file()
         {
@@ -1509,6 +1589,9 @@ impl Sources {
         let dir = lab.work.join("sources");
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
         let known = expected.or_else(|| self.pins.get(url).map(String::as_str));
+        if let Some(hash) = known.filter(|hash| !is_sha256(hash)) {
+            return Err(format!("{url}: `{hash}` isn't a SHA-256"));
+        }
         if let Some(hash) = known
             && dir.join(hash).is_file()
         {
@@ -1915,7 +1998,7 @@ fn made_from(
         parts.push(sources.hash_of(lab, source, &package.origin.lock)?);
     }
     for name in &package.files {
-        let file = repository.join(&package.origin.dir).join(name);
+        let file = recipe_file(repository, &package.origin, name)?;
         parts.push(sha256_of(&file)?);
     }
     Ok(digest(&parts))
@@ -2391,10 +2474,23 @@ fn opened_zip(archive: &Path) -> Result<zip::ZipArchive<fs::File>, String> {
     zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", archive.display()))
 }
 
-/// Unpacks a source archive into `target`, without the directory around its files.
+/// Unpacks a source archive into `target`, without the directory around its files. It's unpacked
+/// into an empty directory beside `target` first and moved in from there, so nothing in it is
+/// written through a link an earlier source left in `target`.
 fn unpack(archive: &Path, target: &Path) -> Result<(), String> {
-    let names = listing(archive)?;
     fs::create_dir_all(target).map_err(with_path(target))?;
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let beside = target.with_file_name(format!(".{name}.unpacking"));
+    // Fails when anything is there already, a link too.
+    fs::create_dir(&beside).map_err(with_path(&beside))?;
+    unpack_alone(archive, &beside)?;
+    merge(&beside, target)?;
+    fs::remove_dir_all(&beside).map_err(with_path(&beside))
+}
+
+/// Unpacks a source archive into `target`, an empty directory.
+fn unpack_alone(archive: &Path, target: &Path) -> Result<(), String> {
+    let names = listing(archive)?;
     store::usual_umask();
     if is_zip(archive) {
         let mut zip = opened_zip(archive)?;
@@ -2649,7 +2745,7 @@ fn recipe_parts(
         parts.push(format!("runs {runs:?} {RUNS_WRAPPER} {RUNS_WRAPPING}").into_bytes());
     }
     for name in files {
-        let path = repository.join(&origin.dir).join(name);
+        let path = recipe_file(repository, origin, name)?;
         parts.push(fs::read(&path).map_err(with_path(&path))?);
     }
     parts.extend(source_hashes.iter().map(|hash| hash.as_bytes().to_vec()));
@@ -3067,7 +3163,7 @@ pub(crate) fn begin(
     if !from_raw {
         for (source, path, _) in &fetched {
             let target = match &source.into {
-                Some(into) => src.join(into),
+                Some(into) => placed(&build_dir, &src, into)?,
                 None => src.clone(),
             };
             if source.file {
@@ -3079,8 +3175,8 @@ pub(crate) fn begin(
             unpack(path, &target)?;
         }
         for name in &package.files {
-            let from = repository.join(&package.origin.dir).join(name);
-            let to = src.join(name);
+            let from = recipe_file(repository, &package.origin, name)?;
+            let to = placed(&build_dir, &src, name)?;
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent).map_err(with_path(parent))?;
             }
@@ -3452,9 +3548,12 @@ const FOUND: &[&str] = &["config.log", "config.h", "CMakeCache.txt", "meson-log.
 fn keep_found(build_dir: &Path, to: &Path) {
     let _ = remove(to);
     let files = crate::fixup::files_under(build_dir).unwrap_or_default();
+    // A link by one of these names is the build's own, and may point anywhere.
     let found = files.iter().filter(|file| {
-        file.file_name()
-            .is_some_and(|name| FOUND.iter().any(|f| name == *f))
+        !file.is_symlink()
+            && file
+                .file_name()
+                .is_some_and(|name| FOUND.iter().any(|f| name == *f))
     });
     for file in found {
         let kept = to.join(file.strip_prefix(build_dir).unwrap_or(file));
@@ -4439,6 +4538,78 @@ mod crate_tests {
             .unwrap();
         assert!(status.success());
         archive
+    }
+
+    /// A tar of `tree`'s entries, with nothing around them.
+    fn packed(tree: &Path, to: &Path) {
+        let status = Command::new("tar")
+            .arg("-cf")
+            .arg(to)
+            .arg("-C")
+            .arg(tree)
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn a_source_isnt_written_through_a_link_an_earlier_one_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let first = dir.path().join("first");
+        fs::create_dir(&first).unwrap();
+        std::os::unix::fs::symlink(&outside, first.join("d")).unwrap();
+        let second = dir.path().join("second");
+        fs::create_dir_all(second.join("d")).unwrap();
+        fs::write(second.join("d/x"), "x").unwrap();
+        let build = dir.path().join("build");
+        let target = build.join("src");
+        for tree in [&first, &second] {
+            let archive = dir.path().join("archive.tar");
+            packed(tree, &archive);
+            unpack(&archive, &target).unwrap();
+        }
+        assert!(!outside.join("x").exists());
+        assert!(!target.join("d").is_symlink());
+        assert_eq!(fs::read_to_string(target.join("d/x")).unwrap(), "x");
+        let left: Vec<_> = fs::read_dir(&build).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn what_a_recipe_places_stays_in_its_build_and_follows_no_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        let src = build.join("src");
+        fs::create_dir_all(&src).unwrap();
+        assert_eq!(
+            placed(&build, &src, "vendor/a").unwrap(),
+            src.join("vendor/a")
+        );
+        // A style's vendored crates go beside the source tree.
+        assert_eq!(
+            placed(&build, &src, "../git/smithay").unwrap(),
+            build.join("git/smithay")
+        );
+        for name in ["../..", "../../etc/x", "/etc/x", ".."] {
+            let error = placed(&build, &src, name).unwrap_err();
+            assert!(error.contains("outside its build"), "{name}: {error}");
+        }
+        std::os::unix::fs::symlink("/etc", src.join("d")).unwrap();
+        for name in ["d/x", "d"] {
+            let error = placed(&build, &src, name).unwrap_err();
+            assert!(error.contains("a source left the link"), "{name}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_kept_source_goes_by_a_sha256_and_nothing_else() {
+        assert!(is_sha256(&"0a".repeat(32)));
+        for hash in ["/etc/shadow", "../x", "", &"0A".repeat(32), &"0".repeat(63)] {
+            assert!(!is_sha256(hash), "{hash}");
+        }
     }
 
     #[test]
