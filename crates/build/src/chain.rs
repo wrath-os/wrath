@@ -342,6 +342,11 @@ pub(crate) struct Package {
     /// written into it so the reference scan finds them (decision 0021).
     #[serde(default)]
     pub(crate) runtime_deps: Vec<String>,
+    /// Programs from its `runtime_deps` that its own programs run by name, such as `file`, or
+    /// `gzip/zcat` and `gzip/*` for one or all of a package's: each of its programs finds those
+    /// first on its `PATH`, and nothing else of theirs.
+    #[serde(default)]
+    runs: Vec<String>,
     #[serde(default)]
     pub(crate) sources: Vec<Source>,
     #[serde(default)]
@@ -2592,6 +2597,7 @@ fn recipe_parts(
         toolchain: _,
         deps: _,
         runtime_deps: _,
+        runs,
         // Their values reach the build only through `script`, which they're written into.
         options: _,
         style_options: _,
@@ -2639,6 +2645,9 @@ fn recipe_parts(
     if !propagates.is_empty() || !propagate_private {
         parts.push(format!("propagates {propagates:?} {propagate_private}").into_bytes());
     }
+    if !runs.is_empty() {
+        parts.push(format!("runs {runs:?} {RUNS_WRAPPER} {RUNS_WRAPPING}").into_bytes());
+    }
     for name in files {
         let path = repository.join(&origin.dir).join(name);
         parts.push(fs::read(&path).map_err(with_path(&path))?);
@@ -2647,6 +2656,128 @@ fn recipe_parts(
     parts.extend(sources.iter().map(source_part));
     Ok(parts)
 }
+
+/// What each program of a package with `runs` is replaced by: it puts the package's own directory
+/// of what it runs, `libexec/wrath-runs`, first on `PATH` and runs the program, moved to
+/// `wrapped/` so it finds `../share` and `../lib` as it did from `bin`, with the arguments and
+/// `argv[0]` it was given. Built with the package, as `NAME` names each program.
+const RUNS_WRAPPER: &str = r#"#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+int main(int argc, char **argv) {
+    (void)argc;
+    char prefix[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", prefix, sizeof prefix - 1);
+    if (n < 0) {
+        perror("/proc/self/exe");
+        return 127;
+    }
+    prefix[n] = 0;
+    for (int up = 0; up < 2; up++) {
+        char *slash = strrchr(prefix, '/');
+        if (slash) *slash = 0;
+    }
+    static char runs[PATH_MAX], real[PATH_MAX];
+    snprintf(runs, sizeof runs, "%s/libexec/wrath-runs", prefix);
+    snprintf(real, sizeof real, "%s/wrapped/%s", prefix, NAME);
+    const char *path = getenv("PATH");
+    size_t size = strlen(runs) + (path ? strlen(path) : 0) + 2;
+    char *joined = malloc(size);
+    if (!joined) return 127;
+    if (path && *path) snprintf(joined, size, "%s:%s", runs, path);
+    else snprintf(joined, size, "%s", runs);
+    setenv("PATH", joined, 1);
+    execv(real, argv);
+    perror(real);
+    return 127;
+}
+"#;
+
+/// The end of a build script for a package with `runs`: links to each program it runs from its
+/// `runtime_deps`, and its programs wrapped to find those first. Empty without `runs`.
+fn runs_script(lab: &Lab, package: &Package, built: &Built) -> Result<String, String> {
+    if package.runs.is_empty() {
+        return Ok(String::new());
+    }
+    let id = &package.id;
+    let bin_of = |dep: &str| lab.on_host(&built.paths[dep]).join("bin");
+    let mut links = BTreeMap::new();
+    for wanted in &package.runs {
+        let found: Vec<(&str, String)> = match wanted.split_once('/') {
+            Some((dep, program)) => {
+                if !package.runtime_deps.iter().any(|d| d == dep) {
+                    return Err(format!(
+                        "`{id}` runs `{wanted}`, and `{dep}` isn't one of its runtime_deps"
+                    ));
+                }
+                let bin = bin_of(dep);
+                if program == "*" {
+                    fs::read_dir(&bin)
+                        .map_err(with_path(&bin))?
+                        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                        .map(|name| (dep, name))
+                        .collect()
+                } else if bin.join(program).exists() {
+                    vec![(dep, program.to_owned())]
+                } else {
+                    Vec::new()
+                }
+            }
+            None => package
+                .runtime_deps
+                .iter()
+                .filter(|dep| bin_of(dep).join(wanted).exists())
+                .map(|dep| (dep.as_str(), wanted.clone()))
+                .collect(),
+        };
+        match found.as_slice() {
+            [] => {
+                return Err(format!(
+                    "`{id}` runs `{wanted}`, which none of its runtime_deps has in `bin`"
+                ));
+            }
+            [_, _, ..] if !wanted.contains('/') => {
+                let deps: Vec<&str> = found.iter().map(|(dep, _)| *dep).collect();
+                return Err(format!(
+                    "`{id}` runs `{wanted}`, which {} each have; name one, as `{}/{wanted}`",
+                    deps.join(" and "),
+                    deps[0]
+                ));
+            }
+            _ => {}
+        }
+        for (dep, name) in found {
+            let target = format!("{}/bin/{name}", built.paths[dep].inside());
+            links.insert(name, target);
+        }
+    }
+    let mut script = String::from(
+        "\n# What `runs` names, first on the PATH of each of its programs.\n\
+         runs=$DEST$PREFIX/libexec/wrath-runs\n\
+         mkdir -p $runs $DEST$PREFIX/wrapped\n",
+    );
+    for (name, target) in &links {
+        script.push_str(&format!("ln -s {target} $runs/{name}\n"));
+    }
+    script.push_str(&format!(
+        "cat > /build/wrath-runs.c <<'C'\n{RUNS_WRAPPER}C\n{RUNS_WRAPPING}"
+    ));
+    Ok(script)
+}
+
+/// How a package with `runs` has each of its programs wrapped, after the wrapper's source is
+/// written. Static, so a wrapper refers to nothing, as the compiler would have it refer to every
+/// library its build had.
+const RUNS_WRAPPING: &str = r#"for program in $DEST$PREFIX/bin/*; do
+  [ -f "$program" ] && [ ! -L "$program" ] || continue
+  name=${program##*/}
+  mv "$program" $DEST$PREFIX/wrapped/
+  cc -static -O2 -DNAME="\"$name\"" -o "$program" /build/wrath-runs.c
+done
+"#;
 
 /// Where a source goes in the tree. What it holds is in the key as its hash.
 fn source_part(source: &Source) -> Vec<u8> {
@@ -2985,7 +3116,7 @@ pub(crate) fn begin(
     let view = View { dir: view_dir };
     let step = Step {
         name: package.id.clone(),
-        argv: description.argv(&package.script),
+        argv: description.argv(&(package.script.clone() + &runs_script(lab, package, built)?)),
         inputs: closure.iter().cloned().collect(),
         output: Some(out.clone()),
         view: Some(view.clone()),
@@ -5097,6 +5228,61 @@ style(name = "meson", files = ["meson.build"], build = build)
             .remove(0);
         package.check_style(&styles())?;
         Ok(package)
+    }
+
+    #[test]
+    fn runs_links_the_programs_it_names_and_says_which_it_cant_tell() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path());
+        let mut built = Built::default();
+        for (id, programs) in [
+            ("file", &["file"][..]),
+            ("gzip", &["gzip", "zcat"]),
+            ("busybox", &["file"]),
+        ] {
+            let path = StorePath::from_hash(&format!("{id}hash"));
+            for program in programs {
+                let at = lab.on_host(&path).join("bin").join(program);
+                fs::create_dir_all(at.parent().unwrap()).unwrap();
+                fs::write(at, "").unwrap();
+            }
+            built.paths.insert(id.to_owned(), path);
+        }
+        let runs = |runs: &str| {
+            let fields = format!(
+                "script = \"true\"\nruntime_deps = [\"file\", \"gzip\", \"busybox\"]\n\
+                 runs = {runs}\n"
+            );
+            runs_script(&lab, &recipe(&fields).unwrap(), &built)
+        };
+        let at = |id: &str, program: &str| {
+            format!(
+                " {}/bin/{program} $runs/{program}\n",
+                built.paths[id].inside()
+            )
+        };
+
+        let script = runs("[\"file/file\", \"gzip/*\"]").unwrap();
+        for (id, program) in [("file", "file"), ("gzip", "gzip"), ("gzip", "zcat")] {
+            assert!(script.contains(&at(id, program)), "{script}");
+        }
+        assert!(script.contains("-DNAME="), "{script}");
+        let script = runs("[\"zcat\"]").unwrap();
+        assert!(script.contains(&at("gzip", "zcat")) && !script.contains("bin/gzip "));
+        assert_eq!(runs("[]").unwrap(), "");
+
+        assert_eq!(
+            runs("[\"file\"]").unwrap_err(),
+            "`app` runs `file`, which file and busybox each have; name one, as `file/file`"
+        );
+        assert_eq!(
+            runs("[\"ls\"]").unwrap_err(),
+            "`app` runs `ls`, which none of its runtime_deps has in `bin`"
+        );
+        assert_eq!(
+            runs("[\"coreutils/ls\"]").unwrap_err(),
+            "`app` runs `coreutils/ls`, and `coreutils` isn't one of its runtime_deps"
+        );
     }
 
     fn style(package: Package, top: &[&str]) -> Result<Package, String> {

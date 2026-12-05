@@ -65,6 +65,7 @@ The rest are for when a package needs them:
 | `files` | The recipe's own files, such as `["fix-crash.patch"]`, copied into the source tree |
 | `sources` `into`, `file` | A second source unpacked into a subdirectory, or put there as it is |
 | `runtime_deps` | Packages it needs when it runs but doesn't refer to by path, such as data it reads |
+| `runs` | Programs from its `runtime_deps` it runs by name, such as `["file"]`, `"gzip/zcat"` or `"gzip/*"`: each of its programs finds exactly those first on its `PATH` |
 | `whole` | One output instead of a split, for a program that finds files beside its libraries |
 | `options` | What a build of it can set, read by its script as `$OPTION_<name>` (see [packages](packages.md)) |
 | `track`, `hold` | The release series `wrath dev outdated` keeps to, and a version it stays below and why |
