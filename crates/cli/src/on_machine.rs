@@ -208,15 +208,38 @@ fn decrypt(system: &Path, activation: &Value, dir: &Path) {
 }
 
 /// Makes `link`, where a configuration wants a secret, point to it. Links stay valid as
-/// `/run/wrath/secrets` moves between sets.
+/// `/run/wrath/secrets` moves between sets. A link in someone's home is made as them, so a link
+/// of theirs on the way leads nowhere they couldn't go.
 fn link_secret(name: &str, link: &Path) {
-    if let Some(parent) = link.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::remove_file(link);
-    if let Err(e) = symlink(Path::new(SECRETS).join(name), link) {
+    let account = home_holding(Path::new("/etc/passwd"), link);
+    let made = crate::homes::as_owner(account, || {
+        if let Some(parent) = link.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::remove_file(link);
+        symlink(Path::new(SECRETS).join(name), link).map_err(|e| e.to_string())
+    });
+    if let Err(e) = made {
         eprintln!("wrath: {}: {e}", link.display());
     }
+}
+
+/// The uid and gid of the account, as `passwd` says, whose home holds `path`, the innermost when
+/// homes nest. A home of `/` holds nothing.
+fn home_holding(passwd: &Path, path: &Path) -> Option<(u32, u32)> {
+    fs::read_to_string(passwd)
+        .ok()?
+        .lines()
+        .filter_map(
+            |line| match line.split(':').collect::<Vec<_>>().as_slice() {
+                [_, _, uid, gid, _, home, ..] if *home != "/" && path.starts_with(home) => {
+                    Some((home.len(), uid.parse().ok()?, gid.parse().ok()?))
+                }
+                _ => None,
+            },
+        )
+        .max_by_key(|(length, ..)| *length)
+        .map(|(_, uid, gid)| (uid, gid))
 }
 
 fn fill(system: &Path, activation: &Value, dir: &Path) -> Result<(), String> {
@@ -269,5 +292,27 @@ fn link_homes(system: &Path, activation: &Value) {
             Ok(notes) => notes.iter().for_each(|note| eprintln!("wrath: {note}")),
             Err(e) => eprintln!("wrath: linking {name}'s files failed: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_is_made_as_whoever_s_home_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let passwd = dir.path().join("passwd");
+        fs::write(
+            &passwd,
+            "nobody:x:65534:65534::/:/bin/sh\njohn:x:1000:100::/home/john:/bin/bash\n\
+             app:x:900:900::/home/john/app:/bin/sh\n",
+        )
+        .unwrap();
+        let holder = |path: &str| home_holding(&passwd, Path::new(path));
+        assert_eq!(holder("/home/john/.config/token"), Some((1000, 100)));
+        assert_eq!(holder("/home/john/app/token"), Some((900, 900)));
+        assert_eq!(holder("/home/johnny/token"), None);
+        assert_eq!(holder("/etc/token"), None);
     }
 }

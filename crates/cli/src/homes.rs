@@ -72,13 +72,63 @@ fn read_record(record: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
+/// Runs `work` as `owner`, on a thread of its own, when root runs it for someone else. What it
+/// does in their home goes only as far as they could go themselves, so a link they made there
+/// leads root nowhere.
+pub(crate) fn as_owner<T: Send>(
+    owner: Option<(u32, u32)>,
+    work: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
+    let Some((uid, gid)) = owner.filter(|_| rustix::process::geteuid().is_root()) else {
+        return work();
+    };
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            use rustix::process::{Gid, Uid};
+            use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
+            // Only this thread changes, and it ends with the work.
+            let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
+            let becoming = |e| format!("becoming uid {}: {e}", uid.as_raw());
+            set_thread_groups(&[gid]).map_err(becoming)?;
+            set_thread_res_gid(gid, gid, gid).map_err(becoming)?;
+            set_thread_res_uid(uid, uid, uid).map_err(becoming)?;
+            work()
+        });
+        worker
+            .join()
+            .unwrap_or_else(|_| Err("working in a home stopped short".to_owned()))
+    })
+}
+
 /// Links `files` into the home under `root`, keeping what it linked in `record`, and returns
-/// notes about files it left alone.
+/// notes about files it left alone. Root keeps the record, and the home is changed as its owner.
 pub fn link(root: &Path, files: &Files<'_>, record: &Path) -> Result<Vec<String>, String> {
-    let home = under(root, files.home);
     let wanted = crate::activate::files_in(files.source).unwrap_or_default();
     let before = read_record(record);
-    for gone in before.difference(&wanted) {
+    let (notes, linked) = as_owner(files.owner, || link_in_home(root, files, &wanted, &before))?;
+    if let Some(parent) = record.parent() {
+        fs::create_dir_all(parent).map_err(at(parent))?;
+    }
+    let listed: String = linked
+        .iter()
+        .map(|relative| format!("{}\n", relative.display()))
+        .collect();
+    fs::write(record, listed).map_err(at(record))?;
+    // Root's alone to change, whatever umask it was written with, such as the first program's.
+    fs::set_permissions(record, fs::Permissions::from_mode(0o644)).map_err(at(record))?;
+    Ok(notes)
+}
+
+/// The home side of [`link`]: removes the links of `before` that `wanted` lacks and links the
+/// rest, returning notes and what's linked.
+fn link_in_home<'a>(
+    root: &Path,
+    files: &Files<'_>,
+    wanted: &'a BTreeSet<PathBuf>,
+    before: &BTreeSet<PathBuf>,
+) -> Result<(Vec<String>, BTreeSet<&'a PathBuf>), String> {
+    let home = under(root, files.home);
+    for gone in before.difference(wanted) {
         let path = home.join(gone);
         if ours(&path, files.through) {
             fs::remove_file(&path).map_err(at(&path))?;
@@ -86,13 +136,13 @@ pub fn link(root: &Path, files: &Files<'_>, record: &Path) -> Result<Vec<String>
     }
     let mut notes = Vec::new();
     let mut linked = BTreeSet::new();
-    for relative in &wanted {
+    for relative in wanted {
         let path = home.join(relative);
         let target = files.through.join(relative);
         if let Some(parent) = path.parent() {
             crate::state::make_dirs(&home, parent, files.owner)?;
         }
-        match found(&path, relative, files, &before) {
+        match found(&path, relative, files, before) {
             Found::Missing => {}
             Found::Ours if fs::read_link(&path).is_ok_and(|now| now == target) => {
                 linked.insert(relative);
@@ -120,17 +170,7 @@ pub fn link(root: &Path, files: &Files<'_>, record: &Path) -> Result<Vec<String>
         }
         linked.insert(relative);
     }
-    if let Some(parent) = record.parent() {
-        fs::create_dir_all(parent).map_err(at(parent))?;
-    }
-    let listed: String = linked
-        .iter()
-        .map(|relative| format!("{}\n", relative.display()))
-        .collect();
-    fs::write(record, listed).map_err(at(record))?;
-    // Root's alone to change, whatever umask it was written with, such as the first program's.
-    fs::set_permissions(record, fs::Permissions::from_mode(0o644)).map_err(at(record))?;
-    Ok(notes)
+    Ok((notes, linked))
 }
 
 /// The system's files in the home under `root` that a program saved its own over, as notes on

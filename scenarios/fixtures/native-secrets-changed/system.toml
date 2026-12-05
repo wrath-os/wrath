@@ -16,3 +16,12 @@ mode = 0o440
 [files."/etc/app/env"]
 text = "TOKEN=${secret.api-token}\nMODE=staging\n"
 owner = "john"
+
+# One link goes into john's home, the other where he put a link of his own to /etc.
+[secrets.linked]
+owner = "john"
+path = "/home/john/.config/app/token"
+
+[secrets.planted]
+owner = "john"
+path = "/home/john/planted/token"

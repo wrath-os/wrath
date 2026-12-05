@@ -10,5 +10,9 @@ steps = [
   { run = "test -L /home/john/.config/systemd/user/default.target.wants/sleeper.service && echo wanted", stdout_contains = "wanted" },
   { apply_config = "scenarios/fixtures/native-homes-changed" },
   { run = "test -e /home/john/.config/app/config || echo gone; test -L /home/john/.config/systemd/user/sleeper.service && echo kept", stdout_contains = "gone\nkept" },
+  # A link john puts where the system's file goes leads nowhere he couldn't go himself.
+  { run = "mkdir /etc/elsewhere && rm -r /home/john/.config/app && su john -s /bin/sh -c 'ln -s /etc/elsewhere /home/john/.config/app' && echo planted", stdout_contains = "planted" },
+  { apply_config = "scenarios/fixtures/native-homes" },
+  { run = "test -e /etc/elsewhere/config || echo safe", stdout_contains = "safe" },
 ]
 timeout_secs = 600
