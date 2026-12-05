@@ -11,8 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sha2::{Digest, Sha256};
 use wrath_model::Source;
 
-/// How a source's hash is written, so a hash in some other form, from an older lock, is told
-/// apart.
+/// How a source's hash is written.
 const HASH_PREFIX: &str = "sha256-";
 
 /// The hash of the files under `dir`: each path, whether it's executable, and its contents, or
@@ -377,22 +376,21 @@ pub fn follow(url: &str) -> Result<(Source, PathBuf), String> {
     Ok((source, path))
 }
 
-/// The tree `source` pins, from the cache when it's there already. A source pinned before
-/// wrath fetched sources itself is pinned by its revision, and its files are taken from it.
+/// The tree `source` pins, from the cache when it's there already.
 pub fn fetch(source: &Source) -> Result<PathBuf, String> {
     let origin = origin(&source.url)?;
     if let Origin::Path(dir) = &origin {
         return Ok(dir.clone());
     }
-    let ours = source.hash.starts_with(HASH_PREFIX);
+    let locked = source.is_locked();
     let cached = cache().join(&source.hash);
-    if ours && cached.is_dir() {
+    if locked && cached.is_dir() {
         return Ok(cached);
     }
     let url = archive_of(&origin, source.rev.as_deref(), github_token().is_some())
         .ok_or("no archive to fetch")?;
     let (path, hash) = keep(&unpack(&url)?)?;
-    if ours && hash != source.hash {
+    if locked && hash != source.hash {
         return Err("its files changed since the lock pinned them".into());
     }
     Ok(path)

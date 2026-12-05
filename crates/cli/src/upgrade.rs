@@ -359,16 +359,4 @@ mod tests {
             .insert("updates.build".into(), wrath_eval::Value::Bool(true));
         assert!(builds(&model));
     }
-
-    #[test]
-    fn a_pause_kept_by_an_older_wrath_is_no_outcome() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("wrath/system")).unwrap();
-        std::fs::write(
-            root.path().join(OUTCOME),
-            r#"{"at":"2026-11-18 00:41:28","kind":"paused","message":"a checkout"}"#,
-        )
-        .unwrap();
-        assert_eq!(last(root.path()), None);
-    }
 }

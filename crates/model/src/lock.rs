@@ -13,13 +13,6 @@ pub use wrath_eval::{Ids, LOCK_FILE, WRATH_SOURCE, package_source};
 /// The lock file format's version.
 const FORMAT: i64 = 4;
 
-/// The format before the lock kept uids and gids.
-const FORMAT_WITHOUT_IDS: i64 = 3;
-
-/// The format before wrath built its own packages, which also pinned each package. Those
-/// entries are ignored.
-const FORMAT_WITH_PACKAGES: i64 = 2;
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lock {
     /// Each source by name, pinned.
@@ -35,8 +28,6 @@ struct File {
     version: i64,
     #[serde(default)]
     sources: BTreeMap<String, Source>,
-    #[serde(default)]
-    packages: Option<toml::Table>,
     /// Read by [`Ids::from_lock`].
     #[serde(default, rename = "ids")]
     _ids: Option<toml::Table>,
@@ -74,16 +65,16 @@ impl Source {
 impl Lock {
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| e.message().to_owned())?;
-        match (file.version, file.packages) {
-            (FORMAT | FORMAT_WITHOUT_IDS, None) | (FORMAT_WITH_PACKAGES, _) => Ok(Self {
-                sources: file.sources,
-                ids: Ids::from_lock(text)?,
-            }),
-            (FORMAT, Some(_)) => Err("unknown field `packages`".into()),
-            (other, _) => Err(format!(
-                "lock format version {other} isn't supported, only {FORMAT}"
-            )),
+        if file.version != FORMAT {
+            return Err(format!(
+                "lock format version {} isn't supported, only {FORMAT}",
+                file.version
+            ));
         }
+        Ok(Self {
+            sources: file.sources,
+            ids: Ids::from_lock(text)?,
+        })
     }
 
     /// The lock file's text, one source per table.
@@ -190,23 +181,6 @@ mod tests {
         video = 400
         "#);
         assert_eq!(Lock::parse(&text).unwrap(), lock());
-    }
-
-    #[test]
-    fn a_lock_from_before_ids_reads_with_none() {
-        let old = "version = 3\n\n[sources.wrath]\nurl = \"github:johnae/wrath\"\nhash = \"x\"\n";
-        let lock = Lock::parse(old).unwrap();
-        assert!(lock.ids.is_empty());
-        assert_eq!(lock.sources["wrath"].hash, "x");
-    }
-
-    #[test]
-    fn an_older_lock_reads_without_its_packages() {
-        let old = "version = 2\n\n[sources.wrath]\nurl = \"github:johnae/wrath\"\n\
-                   hash = \"sha256-abc\"\n\n[packages]\n\
-                   git = { version = \"2.51.0\", id = \"/x/aaa-git\" }\n";
-        let lock = Lock::parse(old).unwrap();
-        assert_eq!(lock.sources["wrath"].hash, "sha256-abc");
     }
 
     #[test]

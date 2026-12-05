@@ -44,10 +44,8 @@ struct Archived {
     refs: Vec<String>,
     /// The size of the archive in bytes.
     size: u64,
-    /// What its dependents' keys read of it. A trace from before listings has none, and is
-    /// refused: its cache needs pushing to again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    listing: Option<Listing>,
+    /// What its dependents' keys read of it.
+    listing: Listing,
 }
 
 /// A trace as a cache holds it: the trace's JSON as it was signed, and the signature over those
@@ -550,12 +548,6 @@ fn read_trace(
         };
         let refused = if !names_store_paths(&trace) {
             Some("it holds a trace naming something that isn't a store path".to_owned())
-        } else if trace
-            .paths
-            .values()
-            .any(|archived| archived.listing.is_none())
-        {
-            Some("it holds traces from an older wrath; push to it again".to_owned())
         } else if trace.key != key || trace.rules != rules {
             Some(format!(
                 "a trace filed under {key} is signed for another key"
@@ -831,7 +823,7 @@ fn listing(lab: &Lab, path: &StorePath) -> Option<Listing> {
     if let Some(listing) = kept.ok().and_then(|text| serde_json::from_str(&text).ok()) {
         return Some(listing);
     }
-    fetchable(lab, path).and_then(|(_, _, archived)| archived.listing)
+    fetchable(lab, path).map(|(_, _, archived)| archived.listing)
 }
 
 /// Where the listing of `path` is kept beside the store, so a package's key can be worked out
@@ -1432,7 +1424,7 @@ pub fn push(
                 archive: sha256_of(&archive)?,
                 size: fs::metadata(&archive).map_err(with_path(&archive))?.len(),
                 refs,
-                listing: Some(Listing::of(&lab.on_host(&StorePath::from_hash(path)))?),
+                listing: Listing::of(&lab.on_host(&StorePath::from_hash(path)))?,
             };
             // Written once, as the archive is: one already there stays as it was.
             let info = dir.join(info_name(path, &signer.name));
@@ -1838,7 +1830,7 @@ mod tests {
                     archive: String::new(),
                     refs: refs.iter().map(|r| (*r).to_owned()).collect(),
                     size: 0,
-                    listing: None,
+                    listing: Listing::default(),
                 },
             )]),
         };
@@ -1914,7 +1906,7 @@ mod tests {
                         archive: String::new(),
                         refs: refs.iter().map(|r| path(*r)).collect(),
                         size: 0,
-                        listing: None,
+                        listing: Listing::default(),
                     },
                 )]),
             };

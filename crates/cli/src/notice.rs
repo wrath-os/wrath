@@ -5,15 +5,10 @@ use std::path::Path;
 
 const DIR: &str = "wrath/system/notice.d";
 
-/// Where an older wrath kept its one notice, removed so logins don't show it beside the new ones.
-const OLD: &str = "wrath/system/notice";
-
 /// Says `text` about `subject` as people log in to the machine at `root`, or nothing when `None`.
 pub fn set(root: &Path, subject: &str, text: Option<&str>) -> Result<(), String> {
     let path = root.join(DIR).join(subject);
     let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-    let old = root.join(OLD);
-    remove(&old).map_err(|e| format!("{}: {e}", old.display()))?;
     match text {
         Some(text) => {
             std::fs::create_dir_all(root.join(DIR)).map_err(failed)?;
@@ -42,13 +37,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_subject_has_its_own_notice_and_the_old_one_goes() {
+    fn each_subject_has_its_own_notice() {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("wrath/system")).unwrap();
-        std::fs::write(root.path().join(OLD), "wrath: old\n").unwrap();
         set(root.path(), "upgrade", Some("it failed")).unwrap();
         set(root.path(), "boot", Some("it fell back")).unwrap();
-        assert!(!root.path().join(OLD).exists());
         assert_eq!(get(root.path(), "upgrade").unwrap(), "wrath: it failed\n");
         set(root.path(), "upgrade", None).unwrap();
         set(root.path(), "upgrade", None).unwrap();

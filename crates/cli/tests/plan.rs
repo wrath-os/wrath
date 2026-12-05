@@ -209,16 +209,12 @@ fn basic_with_lock(lock: &str) -> tempfile::TempDir {
     dir
 }
 
-const LOCK: &str = r#"version = 2
+const LOCK: &str = r#"version = 4
 
 [sources.wrath]
 url = "github:johnae/wrath"
 rev = "1d06008aaaaaaaaaaaa"
 hash = "sha256-abc"
-
-[packages]
-nginx = { version = "1.29.1", id = "/wrath/store/aaa-nginx-1.29.1" }
-unused = { version = "1", id = "/wrath/store/bbb-unused-1" }
 "#;
 
 #[test]
@@ -243,7 +239,7 @@ fn plan_shows_what_the_lock_pins() {
 
 #[test]
 fn a_broken_lock_is_an_error_naming_the_file() {
-    let config = basic_with_lock("version = 2\n[sources.extra]\n");
+    let config = basic_with_lock("version = 4\n[sources.extra]\n");
     let output = wrath(&[
         "plan",
         "--config",
