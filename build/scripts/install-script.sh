@@ -107,7 +107,8 @@ printf '%s' "$archives" | while read -r sum path; do
     || fail "$path from $cache isn't what this script expects"
   $sudo rm -rf "$partial"
   $sudo mkdir "$partial"
-  zstd -dcq "$file" | $sudo tar -xf - -C "$partial"
+  # Owners and setuid bits stay out, as when wrath fetches it.
+  zstd -dcq "$file" | $sudo tar --no-same-owner --no-same-permissions -xf - -C "$partial"
   $sudo mv "$partial" "/wrath/store/$path"
   rm -f "$file"
 done
