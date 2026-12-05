@@ -2,9 +2,11 @@
 //! or behind HTTP, so a build fetches a package instead of building it.
 //!
 //! A cache holds a trace per build, signed, under `traces/<key>/<rules>/<signer>`, and each store
-//! path once, as `paths/<path>.tar.zst`. A trace says what the build's fix-up record is and, for
-//! each path it made, the digest of its archive and the paths it refers to. A fetched archive
-//! must match the digest a trusted signer gave, so the cache itself needs no trust.
+//! path once, as `paths/<path>.tar.zst`. Each path is signed on its own too, under
+//! `infos/<path>/<signer>`, so a machine that knows only its name can fetch it. A trace says
+//! what the build's fix-up record is and, for each path it made, the digest of its archive and
+//! the paths it refers to. A fetched archive must match the digest a trusted signer gave, so the
+//! cache itself needs no trust.
 //!
 //! Under `wraths/<source>/<signer>`, a signer says which build is wrath from a source, so a
 //! machine on an older wrath can fetch the one its lock pins without reading recipes.
@@ -120,6 +122,39 @@ fn wrath_name(source: &str, signer: &str) -> String {
     format!("wraths/{source}/{signer}")
 }
 
+/// One store path as its trace says it, signed on its own under `infos/<path>/<signer>`, so a
+/// machine that knows only the path's name fetches it: one cleaned away, or seen only as what
+/// another path refers to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PathInfo {
+    path: String,
+    archived: Archived,
+}
+
+/// A [`PathInfo`] as a cache holds it: its JSON as signed, and the signature.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SignedPath {
+    info: String,
+    signature: String,
+}
+
+/// What a signature covers before a [`PathInfo`], so it can't pass for a trace or the reverse.
+const PATH_SIGNED_AS: &[u8] = b"wrath-path-v1\0";
+
+impl SignedRecord for SignedPath {
+    fn bytes(&self) -> Vec<u8> {
+        [PATH_SIGNED_AS, self.info.as_bytes()].concat()
+    }
+
+    fn signature(&self) -> &str {
+        &self.signature
+    }
+}
+
+fn info_name(path: &str, signer: &str) -> String {
+    format!("infos/{path}/{signer}")
+}
+
 /// A key that signs traces, as `name:hex` of its secret.
 pub struct SigningKeyFile {
     name: String,
@@ -203,6 +238,15 @@ impl SigningKeyFile {
     fn sign(&self, trace: &Trace) -> Signed {
         let mut signed = Signed {
             trace: serde_json::to_string(trace).expect("a trace serializes"),
+            signature: String::new(),
+        };
+        signed.signature = hex(&self.key.sign(&signed.bytes()).to_bytes());
+        signed
+    }
+
+    fn sign_path(&self, info: &PathInfo) -> SignedPath {
+        let mut signed = SignedPath {
+            info: serde_json::to_string(info).expect("a path's info serializes"),
             signature: String::new(),
         };
         signed.signature = hex(&self.key.sign(&signed.bytes()).to_bytes());
@@ -473,12 +517,8 @@ fn read_trace(
     key: &str,
     rules: &str,
 ) -> Result<Option<(String, Signed, Trace)>, String> {
-    let scratch = lab.work.join("fetching");
-    fs::create_dir_all(&scratch).map_err(with_path(&scratch))?;
-    let partial = scratch.join(format!("{key}.{}", std::process::id()));
-    // A cache files a trace under its signer's name; keys can share one, as an old and a new.
-    let names: BTreeSet<&str> = trusted.iter().map(|key| key.name.as_str()).collect();
-    for name in names {
+    let partial = partial_file(lab, key)?;
+    for name in signer_names(trusted) {
         let bytes = match cache.read(&trace_name(key, rules, name), &partial) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => continue,
@@ -532,6 +572,19 @@ fn read_trace(
     Ok(None)
 }
 
+/// Where what is read from a cache for `stem` goes as it comes.
+fn partial_file(lab: &Lab, stem: &str) -> Result<PathBuf, String> {
+    let scratch = lab.work.join("fetching");
+    fs::create_dir_all(&scratch).map_err(with_path(&scratch))?;
+    Ok(scratch.join(format!("{stem}.{}", std::process::id())))
+}
+
+/// The names a cache files signed records under: their signers'. Keys can share one, as an old
+/// and a new.
+fn signer_names(trusted: &[TrustedKey]) -> BTreeSet<&str> {
+    trusted.iter().map(|key| key.name.as_str()).collect()
+}
+
 /// Puts into the store the build of wrath from the source whose hash is `source` that a trusted
 /// key says a cache in use holds, with everything it runs with, and returns where it is; `None`
 /// when no cache says so. Nothing is evaluated, so a wrath older than the one fetched can run it.
@@ -552,10 +605,8 @@ fn fetch_wrath_from(
     if source.is_empty() || source.contains('/') {
         return Ok(None);
     }
-    let scratch = lab.work.join("fetching");
-    fs::create_dir_all(&scratch).map_err(with_path(&scratch))?;
-    let partial = scratch.join(format!("wrath.{}", std::process::id()));
-    let names: BTreeSet<&str> = trusted.iter().map(|key| key.name.as_str()).collect();
+    let partial = partial_file(lab, "wrath")?;
+    let names = signer_names(trusted);
     for cache in caches.iter().filter(|cache| !is_down(cache)) {
         for name in &names {
             let bytes = match cache.read(&wrath_name(source, name), &partial) {
@@ -880,10 +931,30 @@ fn materialize_from(
     caches: &[Location],
     trusted: &[TrustedKey],
 ) -> Result<(), String> {
-    let Some((id, kept, archived)) = fetchable(lab, path).or_else(|| found_again(lab, path)) else {
+    if lab.on_host(path).exists() || holds_nothing(lab, path) {
         return Ok(());
-    };
+    }
     let name = path.name().unwrap_or(path.hash());
+    let Some((id, kept, archived)) = fetchable(lab, path).or_else(|| found_again(lab, path)) else {
+        // Nothing here says which build made it, so the caches are asked for it by its name.
+        return fetch_by_name(lab, path, caches, trusted)
+            .map_err(|why| format!("{name} couldn't be fetched: {why}"));
+    };
+    fetching(name);
+    if let Err(why) = fetch_path(lab, path, &kept, &archived, caches, trusted) {
+        forget(lab, &id, &kept);
+        return Err(format!(
+            "{name} couldn't be fetched: {why}; what needs it is built the next time instead"
+        ));
+    }
+    count_fetched(archived.size);
+    // Its record stays: it counts for nothing while the path is here, and fetches it again once
+    // `clean` takes the path away and something needs it.
+    Ok(())
+}
+
+/// Says `name` is being fetched, as the progress shown says things.
+fn fetching(name: &str) {
     let (count, _) = *FETCHED.lock().expect("what was fetched is readable");
     match crate::progress::mode() {
         crate::progress::Mode::Live => {
@@ -892,27 +963,87 @@ fn materialize_from(
         crate::progress::Mode::Verbose => eprintln!("  fetch  {name}"),
         crate::progress::Mode::Lines => {}
     }
-    if let Err(why) = fetch_path(lab, path, &kept, &archived, caches, trusted) {
-        forget(lab, &id, &kept);
-        return Err(format!(
-            "{name} couldn't be fetched: {why}; what needs it is built the next time instead"
-        ));
-    }
-    // Added to as it is now, since others may have fetched meanwhile.
+}
+
+/// Counts a path of `size` bytes as fetched. Added to as it is now, since others may have fetched
+/// meanwhile.
+fn count_fetched(size: u64) {
     let mut fetched = FETCHED.lock().expect("what was fetched is writable");
-    *fetched = (fetched.0 + 1, fetched.1 + archived.size);
-    drop(fetched);
-    // Its record stays: it counts for nothing while the path is here, and fetches it again once
-    // `clean` takes the path away and something needs it.
+    *fetched = (fetched.0 + 1, fetched.1 + size);
+}
+
+/// The paths no cache had when asked by name, which this command doesn't ask about again.
+static NAMES_MISSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Puts `path` into the store from the first cache in use that holds it signed on its own by a
+/// trusted key. Nothing is fetched when none does: what needs it fails to find it, or is built.
+fn fetch_by_name(
+    lab: &Lab,
+    path: &StorePath,
+    caches: &[Location],
+    trusted: &[TrustedKey],
+) -> Result<(), String> {
+    let missed = || NAMES_MISSED.lock().expect("the paths missed are readable");
+    if !crate::store::is_entry(path.hash()) || missed().contains(path.hash()) {
+        return Ok(());
+    }
+    let partial = partial_file(lab, path.hash())?;
+    let names = signer_names(trusted);
+    let mut failed = Vec::new();
+    for cache in caches.iter().filter(|cache| !is_down(cache)) {
+        for name in &names {
+            let bytes = match cache.read(&info_name(path.hash(), name), &partial) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(e) => {
+                    mark_down(cache, &e);
+                    break;
+                }
+            };
+            let info = serde_json::from_slice::<SignedPath>(&bytes)
+                .ok()
+                .filter(|signed| signed_by(trusted, name, signed))
+                .and_then(|signed| serde_json::from_str::<PathInfo>(&signed.info).ok())
+                .filter(|info| {
+                    info.path == path.hash()
+                        && info.archived.refs.iter().all(|r| crate::store::is_entry(r))
+                });
+            let Some(info) = info else {
+                warn_once(
+                    cache,
+                    &format!("it holds a path's info without a trusted signature, from {name}"),
+                );
+                continue;
+            };
+            fetching(path.name().unwrap_or(path.hash()));
+            match unpack(lab, cache, path.hash(), &info.archived, &partial) {
+                Ok(()) => {
+                    let refs: String = info
+                        .archived
+                        .refs
+                        .iter()
+                        .map(|r| format!("{r}\n"))
+                        .collect();
+                    write_whole(&crate::chain::references_record(lab, path), refs.as_bytes())?;
+                    count_fetched(info.archived.size);
+                    return Ok(());
+                }
+                Err(Refusal::Different(why) | Refusal::Failed(why)) => {
+                    failed.push(format!("{}: {why}", cache.shown()));
+                }
+            }
+        }
+    }
+    if !failed.is_empty() {
+        return Err(failed.join("; "));
+    }
+    missed().insert(path.hash().to_owned());
     Ok(())
 }
 
 /// What a kept trace says of `path`, when one names it and no record does: a path fetched
 /// before its record was kept, and cleaned away since. Found, the record is written again.
 fn found_again(lab: &Lab, path: &StorePath) -> Option<(String, Kept, Archived)> {
-    if lab.on_host(path).exists() {
-        return None;
-    }
     let hash = path.hash().as_bytes();
     let found = fs::read_dir(lab.work.join("traces"))
         .ok()?
@@ -1012,9 +1143,7 @@ fn fetch_path(
     if order.is_empty() {
         return Err("no cache is in use to fetch it from".to_owned());
     }
-    let scratch = lab.work.join("fetching");
-    fs::create_dir_all(&scratch).map_err(with_path(&scratch))?;
-    let partial = scratch.join(format!("{}.{}", path.hash(), std::process::id()));
+    let partial = partial_file(lab, path.hash())?;
     let mut failed = Vec::new();
     for cache in order {
         let why = match unpack(lab, cache, path.hash(), archived, &partial) {
@@ -1254,6 +1383,8 @@ fn remove_unpacked(dir: &Path) {
 pub struct Pushed {
     pub traces: usize,
     pub archives: usize,
+    /// Paths signed on their own, so a machine fetches them by name.
+    pub infos: usize,
     /// Seed tarballs, which a machine with none fetches to build from.
     pub seeds: usize,
     /// Traces the cache had already, from this signer, saying something else.
@@ -1312,15 +1443,26 @@ pub fn push(
                 .iter()
                 .map(|r| r.hash().to_owned())
                 .collect();
-            archived.insert(
-                path.to_owned(),
-                Archived {
-                    archive: sha256_of(&archive)?,
-                    size: fs::metadata(&archive).map_err(with_path(&archive))?.len(),
-                    refs,
-                    listing: Some(Listing::of(&lab.on_host(&StorePath::from_hash(path)))?),
-                },
-            );
+            let this = Archived {
+                archive: sha256_of(&archive)?,
+                size: fs::metadata(&archive).map_err(with_path(&archive))?.len(),
+                refs,
+                listing: Some(Listing::of(&lab.on_host(&StorePath::from_hash(path)))?),
+            };
+            // Written once, as the archive is: one already there stays as it was.
+            let info = dir.join(info_name(path, &signer.name));
+            if !info.exists() {
+                let signed = signer.sign_path(&PathInfo {
+                    path: path.to_owned(),
+                    archived: this.clone(),
+                });
+                write_whole(
+                    &info,
+                    &serde_json::to_vec(&signed).expect("a path's info serializes"),
+                )?;
+                pushed.infos += 1;
+            }
+            archived.insert(path.to_owned(), this);
         }
         let trace = Trace {
             key: key.to_owned(),
@@ -1492,7 +1634,11 @@ pub fn unused_in(
             files("wraths", 2)
                 .into_iter()
                 .filter(|relative| !wrath_kept(relative)),
-        );
+        )
+        .chain(files("infos", 2).into_iter().filter(|relative| {
+            let path = relative.iter().nth(1).and_then(|path| path.to_str());
+            !path.is_some_and(|path| archives.contains(Path::new(&archive_name(path))))
+        }));
     unused.extend(unkept.filter(|relative| !recent(relative)));
     unused.sort();
     Ok(unused)
@@ -1791,6 +1937,7 @@ mod tests {
             let signed = serde_json::to_vec(&signer.sign(&trace)).unwrap();
             put(&trace_name(&key(n), "r", "home"), &signed, old);
             put(&archive_name(&path(n)), b"archive", old);
+            put(&info_name(&path(n), "home"), b"info", old);
         };
         let wrath = |source: &str, n: u8| {
             let build = WrathBuild {
@@ -1817,6 +1964,7 @@ mod tests {
         let within = std::time::Duration::from_secs(30 * 86_400);
         let unused = unused_in(cache, &keys, Some("pinned"), within).unwrap();
         let expected: Vec<PathBuf> = [
+            info_name(&path(3), "home"),
             archive_name(&path(3)),
             archive_name(&path(5)),
             seed_name("older"),
@@ -1831,6 +1979,7 @@ mod tests {
         remove_from(cache, &unused).unwrap();
         assert!(!cache.join("traces").join(key(3)).exists());
         assert!(!cache.join("wraths/gone").exists());
+        assert!(!cache.join("infos").join(path(3)).join("home").exists());
         assert!(cache.join("traces").is_dir() && cache.join("paths").is_dir());
         assert!(
             unused_in(cache, &keys, Some("pinned"), within)
@@ -1906,6 +2055,43 @@ mod tests {
         materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
         assert!(fresh.on_host(&path).exists());
         assert!(fetchable_record(&fresh, PATH).exists());
+    }
+
+    #[test]
+    fn a_path_is_fetched_by_its_name_alone_when_a_trusted_key_signed_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        assert_eq!(push(&built, &cache, &key, None).unwrap().infos, 1);
+        let info = dir.path().join("cache").join(info_name(PATH, "home"));
+        // A cache from before paths were signed on their own gets theirs with its next push.
+        fs::remove_file(&info).unwrap();
+        assert_eq!(push(&built, &cache, &key, None).unwrap().infos, 1);
+
+        // A machine with no trace at all, as one that cleaned the path away and its records.
+        let path = StorePath::from_hash(PATH);
+        let fetch = |trusted: &[TrustedKey]| {
+            let fresh = Lab::new(tempfile::tempdir_in(dir.path()).unwrap().keep());
+            materialize_from(&fresh, &path, std::slice::from_ref(&cache), trusted).unwrap();
+            fresh
+        };
+        let other = SigningKeyFile::generate("home").unwrap();
+        let untrusted = fetch(&[TrustedKey::parse(&other.public()).unwrap()]);
+        assert!(!untrusted.on_host(&path).exists());
+        NAMES_MISSED.lock().unwrap().remove(PATH);
+
+        let trusted = vec![TrustedKey::parse(&key.public()).unwrap()];
+        let fresh = fetch(&trusted);
+        let file = fresh.on_host(&path).join("bin/hello");
+        assert_eq!(fs::read_to_string(file).unwrap(), "#!/bin/sh\necho hello\n");
+        assert!(crate::chain::references_record(&fresh, &path).is_file());
+
+        // An info changed after it was signed counts for nothing.
+        let text = fs::read_to_string(&info).unwrap();
+        fs::write(&info, text.replace("\\\"size\\\":", "\\\"size\\\":1")).unwrap();
+        NAMES_MISSED.lock().unwrap().remove(PATH);
+        assert!(!fetch(&trusted).on_host(&path).exists());
     }
 
     #[test]

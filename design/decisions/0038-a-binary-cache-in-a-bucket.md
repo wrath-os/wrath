@@ -67,6 +67,7 @@ One layout, served from a directory (`file://`), any static web server or a publ
 info                            format version and hash names
 paths/<address>.tar.zst         a store path, as raw/ archives one today
 traces/<key>/<rules>/<signer>   signed: each output's path, contents digest and references
+infos/<address>/<signer>        signed: one path's archive digest and references, by its name
 hints/<unresolved key>          unsigned: the resolved key it last built as
 sets/<grapes revision>/<target> signed: every recipe's keys and outputs at that revision
 sources/<sha256>                source archives as fetched, for when upstream moves them
@@ -177,6 +178,12 @@ whether the seed needs preparing, and a cache URL wrath can't fetch from is an e
 configuration. Still open from the review: fetching in parallel, outside the lock builds share;
 keys reading through links into `/wrath/store`, which resolve on a machine and not on a builder;
 trust scoped per cache; and normalized archives.
+
+Each path is also signed on its own under `infos/<address>/<signer>`, so a machine that knows
+only a path's name fetches it, as a binary cache elsewhere answers by path: one `clean` took away,
+or one only a reference names. A path's record of which trace named it stays after it's fetched,
+and a path with none is looked for in the traces kept. A cache gets infos for what it already has
+with its next push, and `cache clean` removes them with their archives.
 
 ## Open
 
