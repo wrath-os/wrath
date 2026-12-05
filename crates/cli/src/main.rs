@@ -47,6 +47,7 @@ mod schema;
 mod search;
 mod secret;
 mod secure_boot;
+mod setup;
 mod state;
 mod style;
 mod switching;
@@ -369,6 +370,19 @@ enum Command {
         /// What opened the stream, and so who calls
         #[arg(long, value_enum, default_value = "root")]
         front: agent::Front,
+    },
+    /// Set up a Linux machine without a wrath system for homes of their own: the store, wrath at
+    /// /wrath/bin/wrath, the agent, and PATH. Run it with sudo; again to upgrade
+    Setup {
+        /// Take away what setup made, leaving the store
+        #[arg(long, conflicts_with_all = ["single_user", "allow"])]
+        remove: bool,
+        /// Give the store to whoever ran sudo, with no agent
+        #[arg(long)]
+        single_user: bool,
+        /// Someone else who may get packages and keep a home through the agent
+        #[arg(long, value_name = "USER")]
+        allow: Vec<String>,
     },
     /// Decrypt the secrets of the home in use, as its unit does at login
     #[command(hide = true)]
@@ -918,17 +932,36 @@ fn run() -> ExitCode {
                 .and_then(|(model, project)| run::shell(model, &packages, project.as_deref()))
         }
         Command::HomeSecrets => home::unlock_current(),
+        Command::Setup {
+            remove,
+            single_user,
+            allow,
+        } => setup::run(remove, single_user, &allow, &cli.caches, &cli.cache_keys),
         Command::Provide {
             packages,
             uid,
             keep,
             fetch_only,
-        } => running_system
-            .ok_or_else(|| "the running system has no grapes to provide packages from".to_owned())
-            .and_then(|model| {
+        } => match running_system {
+            Some(model) => {
                 cache::use_running(&model.caches);
                 run::provide(&model, &packages, uid, keep.as_deref(), fetch_only)
-            }),
+            }
+            // Set up by `wrath setup`, packages come by URL, from the caches it was given.
+            None if !Path::new("/run/system").exists() => {
+                let (caches, keys) = setup::agent_caches(Path::new("/"));
+                cache::use_caches(&caches, &keys).and_then(|()| {
+                    run::provide(
+                        &Model::default(),
+                        &packages,
+                        uid,
+                        keep.as_deref(),
+                        fetch_only,
+                    )
+                })
+            }
+            None => Err("the running system has no grapes to provide packages from".to_owned()),
+        },
         Command::Add { packages, user } => {
             config().and_then(|config| edit::add(&config, &modules, user.as_deref(), &packages))
         }
@@ -1745,6 +1778,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Agent { .. }
         | Command::Provide { .. }
         | Command::HomeSecrets
+        | Command::Setup { .. }
         | Command::Activate { .. }
         | Command::FillTemplates { .. } => false,
     }

@@ -133,6 +133,7 @@ The lock:
 |---|---|
 | `wrath update [SOURCE...]` | Moves sources to their newest versions; single packages are planned |
 | `wrath update --list` | Each source with what it follows, where it's pinned and how old that is |
+| `sudo wrath setup` | Sets up a Linux machine without a wrath system for homes: the store, `/wrath/bin/wrath`, the agent and `PATH`; `--remove` undoes it but the store |
 
 There's no `lock` verb: `check`, `apply` and `add` pin whatever is new. `--locked`, on any
 command, writes no lock: the configuration's or a recipe's, and fails where one would change.
@@ -260,8 +261,11 @@ A home of its own, `home.toml` in `~/.config/wrath`: `plan`, `apply`, `add`, `re
 `history` and `rollback`, built through the agent where the store isn't writable. A home
 uses the system's version of grapes and of each source both declare, unless the home's
 `[sources.NAME]` says `follow_system = false`. A home's
-secrets decrypt with its own key on each machine, which `wrath secret recipients` prints. Not
-yet: a home's `from`, roles, and `wrath setup` for other Linux.
+secrets decrypt with its own key on each machine, which `wrath secret recipients` prints. `sudo wrath
+setup` sets up other Linux for homes: the store, wrath at `/wrath/bin/wrath`, the agent with
+`/etc/wrath/agent.json` naming who may use it and the caches it fetches from, and the home's `bin`
+on `PATH`; `--remove` and `--single-user`. Not yet: a home's `from`, roles, and a release to
+unpack wrath into the store before setup.
 
 Not yet: versions (`jq@1.7`), `info`, `update PKG`, `plan --exit-code`, and `--json`
 elsewhere.

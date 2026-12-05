@@ -493,3 +493,15 @@ Print the configuration's model as JSON
 ```text
 wrath dev model [OPTIONS]
 ```
+
+## `wrath setup`
+
+Set up a Linux machine without a wrath system for homes of their own: the store, wrath at /wrath/bin/wrath, the agent, and PATH. Run it with sudo; again to upgrade
+
+```text
+wrath setup [OPTIONS]
+```
+
+- `--remove`: Take away what setup made, leaving the store
+- `--single-user`: Give the store to whoever ran sudo, with no agent
+- `--allow <USER>`: Someone else who may get packages and keep a home through the agent

@@ -295,7 +295,8 @@ fn behind(before: Option<&Value>, followed: &BTreeMap<String, Source>) -> Vec<St
             }
             let now = json!({"rev": source.rev, "hash": source.hash});
             Some(format!(
-                "the system has {name} {}, and this home {}; `wrath apply` moves it with the system",
+                "the system has {name} {}, and this home {}; `wrath apply` moves it with the \
+                 system",
                 shown(&now),
                 shown(was),
             ))
@@ -487,16 +488,22 @@ fn build(
 
 /// What to build `references` as. The agent builds bare names from the system's grapes, so a
 /// home that keeps grapes at its own version asks for each by that version's URL instead: one
-/// that says `follow_system = false`, or whose grapes is elsewhere than the system's.
+/// that says `follow_system = false`, whose grapes is elsewhere than the system's, or on a
+/// machine without a wrath system.
 fn asked_for(config: &Path, model: &Model, references: &[String]) -> Result<Vec<String>, String> {
     let grapes = crate::places::GRAPES_SOURCE;
     let declared = wrath_eval::declared_sources(&wrath_eval::DirFs::new(config), None);
     let kept_apart = declared
         .get(grapes)
         .is_some_and(|source| !source.follow_system);
-    let system = crate::places::running_sources().unwrap_or_default();
-    let own = kept_apart
-        || system.contains_key(grapes) && !followed(&declared, &system).contains_key(grapes);
+    // Without a wrath system, the agent has no grapes of its own.
+    let own = match crate::places::running_sources() {
+        None => true,
+        Some(system) => {
+            kept_apart
+                || system.contains_key(grapes) && !followed(&declared, &system).contains_key(grapes)
+        }
+    };
     if !crate::run::through_agent() || crate::places::given() || !own {
         return Ok(references.to_vec());
     }

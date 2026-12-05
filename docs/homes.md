@@ -152,3 +152,29 @@ Configuring someone under `[users.NAME]` in the system's configuration still wor
 `wrath add --user NAME jq` adds to their packages there. Both can be used at once: the system's
 files for a user and their own home's are linked side by side. A file both write is an error
 in the home's plan, which names it, until one of them lets go.
+
+## On other Linux
+
+A home needs nothing from the machine but a store at `/wrath/store`, and packages carry their
+own libraries, so the same `home.toml` works on a Linux machine without a wrath system.
+`sudo wrath setup`, run with a wrath that's in the store, sets the machine up for it:
+
+```console
+$ sudo /wrath/store/…-wrath/bin/wrath setup --cache https://cache.example.org --cache-key example-1:…
+wrath at /wrath/bin/wrath
+the agent, for ada
+your home's programs on PATH from your next login
+```
+
+It installs wrath at `/wrath/bin/wrath`, starts the agent on the socket people reach, lets
+whoever ran sudo, and anyone named with `--allow`, get packages and keep a home through it, and
+puts your home's `bin` on `PATH` for login shells and your session. The agent fetches from the
+caches named with `--cache`, trusting what the `--cache-key` keys signed, and builds what they
+don't have.
+
+There's no system grapes there to follow, so your home uses the grapes its own lock pins, and
+`wrath update` in your home moves it.
+
+Running setup again upgrades wrath to the one running it. `sudo wrath setup --remove` undoes it
+all but the store. `--single-user` gives the store to whoever ran sudo and runs no agent; their
+own wrath writes it directly.

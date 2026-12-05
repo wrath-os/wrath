@@ -414,9 +414,14 @@ impl Agent {
         self.root.join(absolute.trim_start_matches('/'))
     }
 
-    /// The running system's wrath.
+    /// The running system's wrath, or on a machine without a wrath system, the one `wrath setup`
+    /// installed.
     fn wrath(&self) -> Command {
-        self.wrath_at(self.path("/run/system/bin/wrath"))
+        let running = self.path("/run/system/bin/wrath");
+        if running.exists() {
+            return self.wrath_at(running);
+        }
+        self.wrath_at(self.path(crate::setup::WRATH))
     }
 
     /// The wrath at `program`, told who asked for what it does.
