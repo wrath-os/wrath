@@ -242,12 +242,14 @@ pub fn build_generation(model: &Model, test: bool) -> Result<PathBuf, String> {
     let repository = grapes
         .canonicalize()
         .map_err(|e| format!("cannot find the recipes in {}: {e}", grapes.display()))?;
+    // The generation keeps the model with what only root may read hidden; the builder gets all
+    // of it.
     let kept = wrath_build::graph::Kept {
-        text: model.canonical(),
+        text: model.shown(),
         hash: model.hash(),
         secrets: encrypted_secrets(model)?,
     };
-    let mut model = serde_json::from_str(&kept.text).map_err(|e| e.to_string())?;
+    let mut model = serde_json::from_str(&model.canonical()).map_err(|e| e.to_string())?;
     if test {
         add_test_layer(&mut model);
     }

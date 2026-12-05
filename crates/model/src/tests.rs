@@ -538,6 +538,49 @@ fn a_model_reads_back_from_its_canonical_form() {
 }
 
 #[test]
+fn what_only_root_may_read_is_hidden_where_anyone_can_read_the_model() {
+    let hash = "$6$salt$hashedpw";
+    let mut model = Model::default();
+    let file = |mode, text: &str| File {
+        mode,
+        text: text.to_owned(),
+    };
+    model.files.insert("/etc/shadow".into(), file(0o600, hash));
+    model.files.insert("/etc/motd".into(), file(0o644, "hello"));
+    let password = Value::Str(hash.to_owned());
+    model.options.insert(
+        "users.demo.initial_hashed_password".into(),
+        password.clone(),
+    );
+    let user = Value::Table(BTreeMap::from([(
+        "initial_hashed_password".to_owned(),
+        password,
+    )]));
+    let users = Value::Table(BTreeMap::from([("demo".to_owned(), user)]));
+    model.base.insert("users".into(), users);
+
+    let shown = model.shown();
+    assert!(!shown.contains("hashedpw"), "{shown}");
+    assert!(shown.contains("hello"), "{shown}");
+    assert!(model.canonical().contains("hashedpw"));
+    // Read back from its generation, it plans as the same model, and hiding it again changes
+    // nothing.
+    let read = Model::from_json(&shown).unwrap();
+    assert_eq!(read.hash(), model.hash());
+    assert_eq!(read.shown(), shown);
+    assert!(plan(&read, &model).is_empty());
+    // A secret that only looks hidden is hidden too.
+    let mut tricky = model.clone();
+    tricky.files.get_mut("/etc/shadow").unwrap().text = "hidden:blake3:hashedpw".into();
+    assert!(!tricky.shown().contains("hashedpw"));
+    // A different hash still changes the model.
+    let mut changed = model.clone();
+    changed.files.get_mut("/etc/shadow").unwrap().text = "$6$salt$other".into();
+    assert_ne!(changed.hash(), model.hash());
+    assert!(!plan(&read, &changed).is_empty());
+}
+
+#[test]
 fn models_of_another_format_version_are_refused() {
     let older = Model::default().canonical().replace(
         &format!("\"version\": {}", crate::VERSION),
@@ -1234,7 +1277,7 @@ fn a_system_from_nothing_restarts_nothing_a_file_would_restart() {
 
 #[test]
 fn a_system_from_nothing_counts_its_options_and_no_plan_shows_a_password_hash() {
-    let hash = "$6$salt$secret";
+    let hash = "$6$salt$hashedpw";
     let mut after = Model::default();
     after.options.insert(
         "users.ann.initial_hashed_password".to_owned(),

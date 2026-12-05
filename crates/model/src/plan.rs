@@ -353,6 +353,8 @@ impl Plan {
 
 /// What changes going from `before` to `after`.
 pub fn plan(before: &Model, after: &Model) -> Plan {
+    // A running system's model has what only root may read hidden, so both are compared that way.
+    let (before, after) = (&before.redacted(), &after.redacted());
     // A file only read at login changes for a user when they log in again.
     let file_details = |path: &str, old: Option<&File>, new: Option<&File>| {
         let detail = match (old, new) {

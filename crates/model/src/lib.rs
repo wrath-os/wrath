@@ -503,16 +503,63 @@ impl Model {
         mentioned.chain(in_templates).map(String::as_str).collect()
     }
 
-    /// The canonical serialization: JSON with sorted keys.
+    /// The canonical serialization: JSON with sorted keys, everything in it, which only the
+    /// builder reads.
     pub fn canonical(&self) -> String {
         formats::json(&self.to_value()).expect("a model without runtime values renders as JSON")
     }
 
-    /// The BLAKE3 hash of the canonical serialization, in hex.
+    /// The canonical serialization with what only root may read hidden, as a generation keeps
+    /// it where anyone can read it: password hashes, and the text of files only their owner may
+    /// read. Each becomes its hash, which changes when it does.
+    pub fn shown(&self) -> String {
+        let mut value = self.to_value();
+        hide(&mut value);
+        formats::json(&value).expect("a model without runtime values renders as JSON")
+    }
+
+    /// The model as [`Model::shown`] keeps it, for comparing with one read back from a
+    /// generation.
+    pub fn redacted(&self) -> Self {
+        Self::from_json(&self.shown()).expect("a shown model reads back")
+    }
+
+    /// The BLAKE3 hash of [`Model::shown`], in hex: the same for a model and the one read back
+    /// from its generation.
     pub fn hash(&self) -> String {
-        blake3::hash(self.canonical().as_bytes())
-            .to_hex()
-            .to_string()
+        blake3::hash(self.shown().as_bytes()).to_hex().to_string()
+    }
+}
+
+/// What a hidden value starts with, before its hash.
+const HIDDEN: &str = "hidden:blake3:";
+
+/// Whether `text` is a value [`hide`] made: [`HIDDEN`] and a hash, nothing else, so a secret
+/// that only starts the same way is still hidden.
+fn is_hidden(text: &str) -> bool {
+    text.strip_prefix(HIDDEN)
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Hides what only root may read in `value`, a model as [`Model::to_value`] makes it: password
+/// hashes, under keys ending in `hashed_password`, and the text of each file whose mode doesn't
+/// let everyone read it.
+fn hide(value: &mut Value) {
+    match value {
+        Value::Table(fields) => {
+            let private = matches!(fields.get("mode"), Some(Value::Int(mode)) if mode & 0o004 == 0);
+            for (key, field) in fields.iter_mut() {
+                let secret = key.ends_with("hashed_password") || (private && key == "text");
+                match field {
+                    Value::Str(text) if secret && !is_hidden(text) => {
+                        *text = format!("{HIDDEN}{}", blake3::hash(text.as_bytes()).to_hex());
+                    }
+                    _ => hide(field),
+                }
+            }
+        }
+        Value::List(items) => items.iter_mut().for_each(hide),
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Runtime(_) => {}
     }
 }
 
