@@ -3,7 +3,7 @@
 //! in a private temporary directory, preferably on the user's runtime tmpfs.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -424,12 +424,17 @@ fn encrypt_to(
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let partial = file.with_extension("age.partial");
-    let mut command = Command::new("age");
-    command.arg("--encrypt").arg("--output").arg(&partial);
-    for recipient in recipients {
-        command.arg("--recipient").arg(recipient);
+    if let Some(native) = native_recipients(recipients) {
+        let encrypted = encrypt_natively(&native, plaintext)?;
+        std::fs::write(&partial, encrypted).map_err(|e| format!("{}: {e}", partial.display()))?;
+    } else {
+        let mut command = Command::new("age");
+        command.arg("--encrypt").arg("--output").arg(&partial);
+        for recipient in recipients {
+            command.arg("--recipient").arg(recipient);
+        }
+        age(&mut command, plaintext)?;
     }
-    age(&mut command, plaintext)?;
     std::fs::rename(&partial, file).map_err(|e| format!("{}: {e}", file.display()))?;
     let count = recipients.len();
     let noun = if count == 1 {
@@ -447,6 +452,11 @@ fn without_comment(key: &str) -> String {
 }
 
 fn decrypt(file: &Path, identities: &[PathBuf]) -> Result<Vec<u8>, String> {
+    if let Some(native) = native_identities(identities) {
+        let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        return decrypt_natively(&native, &bytes)
+            .map_err(|e| format!("cannot decrypt {}: {e}", file.display()));
+    }
     let mut command = Command::new("age");
     command.arg("--decrypt");
     for identity in identities {
@@ -454,6 +464,53 @@ fn decrypt(file: &Path, identities: &[PathBuf]) -> Result<Vec<u8>, String> {
     }
     command.arg(file);
     age(&mut command, &[]).map_err(|e| format!("cannot decrypt {}: {e}", file.display()))
+}
+
+/// The recipients as age's own keys, when every one is: those need no `age` program. SSH keys
+/// go through the program, which asks for a key's passphrase.
+fn native_recipients(recipients: &[String]) -> Option<Vec<age::x25519::Recipient>> {
+    recipients.iter().map(|r| r.parse().ok()).collect()
+}
+
+fn encrypt_natively(
+    recipients: &[age::x25519::Recipient],
+    plain: &[u8],
+) -> Result<Vec<u8>, String> {
+    let failed = |e: &dyn std::fmt::Display| format!("cannot encrypt: {e}");
+    let encryptor =
+        age::Encryptor::with_recipients(recipients.iter().map(|r| r as &dyn age::Recipient))
+            .map_err(|e| failed(&e))?;
+    let mut out = Vec::new();
+    let mut writer = encryptor.wrap_output(&mut out).map_err(|e| failed(&e))?;
+    writer.write_all(plain).map_err(|e| failed(&e))?;
+    writer.finish().map_err(|e| failed(&e))?;
+    Ok(out)
+}
+
+/// The identities in `files` when each holds only age's own keys, as a home's key file does.
+fn native_identities(files: &[PathBuf]) -> Option<Vec<age::x25519::Identity>> {
+    let mut identities = Vec::new();
+    for file in files {
+        let text = std::fs::read_to_string(file).ok()?;
+        let keys = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        for key in keys {
+            identities.push(key.parse().ok()?);
+        }
+    }
+    (!identities.is_empty()).then_some(identities)
+}
+
+fn decrypt_natively(identities: &[age::x25519::Identity], bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let decryptor = age::Decryptor::new(bytes).map_err(|e| e.to_string())?;
+    let mut reader = decryptor
+        .decrypt(identities.iter().map(|i| i as &dyn age::Identity))
+        .map_err(|e| e.to_string())?;
+    let mut plain = Vec::new();
+    reader.read_to_end(&mut plain).map_err(|e| e.to_string())?;
+    Ok(plain)
 }
 
 /// Runs `age` with `input` on stdin and returns its output.
@@ -541,5 +598,44 @@ impl ConfigFs for Editing {
 
     fn source(&self, name: &str, url: &str) -> Result<Box<dyn ConfigFs>, String> {
         self.0.source(name, url)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use age::secrecy::ExposeSecret;
+
+    #[test]
+    fn age_keys_encrypt_and_decrypt_without_the_age_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = age::x25519::Identity::generate();
+        let key = dir.path().join("key");
+        std::fs::write(
+            &key,
+            format!("# a key\n{}\n", identity.to_string().expose_secret()),
+        )
+        .unwrap();
+        let file = dir.path().join("token.age");
+        encrypt_to(
+            &[identity.to_public().to_string()],
+            "token",
+            b"tok-123",
+            &file,
+        )
+        .unwrap();
+        assert_eq!(decrypt(&file, &[key]).unwrap(), b"tok-123");
+    }
+
+    #[test]
+    fn ssh_keys_are_left_to_the_age_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("id_ed25519");
+        std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n").unwrap();
+        assert!(native_identities(&[key]).is_none());
+        assert!(native_identities(&[]).is_none());
+        let ssh =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIzm5RyD+1nfy1LquvkEog4SZtPgdhzjr49jSC8PAinp";
+        assert!(native_recipients(&[ssh.to_owned()]).is_none());
     }
 }

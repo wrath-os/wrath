@@ -846,7 +846,8 @@ fn render_unit(sections: &Value, packages: &[(PathBuf, String)]) -> Result<Strin
                         .find(|(host, _)| host.join("bin").join(program).exists())
                         .ok_or_else(|| {
                             format!(
-                                "`{key}` runs `{program}`, which none of the system's packages has"
+                                "`{key}` runs `{program}`, which none of the packages has\n\
+                                 help: add a package with it to `packages`, or give its path"
                             )
                         })?;
                     value = format!("{prefixes}{inside}/bin/{command}");
@@ -3712,7 +3713,8 @@ mod tests {
         let error = render_unit(&sections, &[(lab.on_host(web), web.inside())]).unwrap_err();
         assert_eq!(
             error,
-            "`ExecStart` runs `systemd-repart`, which none of the system's packages has"
+            "`ExecStart` runs `systemd-repart`, which none of the packages has\n\
+             help: add a package with it to `packages`, or give its path"
         );
     }
 

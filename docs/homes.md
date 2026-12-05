@@ -168,12 +168,15 @@ your home's programs on PATH from your next login
 
 It installs wrath at `/wrath/bin/wrath`, starts the agent on the socket people reach, lets
 whoever ran sudo, and anyone named with `--allow`, get packages and keep a home through it, and
-puts your home's `bin` on `PATH` for login shells and your session. The agent fetches from the
-caches named with `--cache`, trusting what the `--cache-key` keys signed, and builds what they
-don't have.
+puts `/wrath/bin` and your home's `bin` on `PATH` for login shells and your session. The agent
+fetches from the caches named with `--cache`, trusting what the `--cache-key` keys signed, and
+builds what they don't have.
 
 There's no system grapes there to follow, so your home uses the grapes its own lock pins, and
 `wrath update` in your home moves it.
+
+A service finds programs by name only in your home's packages. To run one of the machine's own,
+such as its shell, give its path: `command = ["/bin/sh", "-c", "..."]`.
 
 Running setup again upgrades wrath to the one running it. `sudo wrath setup --remove` undoes it
 all but the store. `--single-user` gives the store to whoever ran sudo and runs no agent; their

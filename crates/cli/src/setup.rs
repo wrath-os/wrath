@@ -59,8 +59,12 @@ pub fn install(root: &Path, setup: &Setup) -> Result<Vec<String>, String> {
         fs::create_dir_all(dir).map_err(|e| at(dir, e))?;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(|e| at(dir, e))?;
     }
-    if let Some((uid, gid)) = setup.single_user {
+    // The agent's store is root's alone, whoever put what was there before setup in it.
+    let root_runs = rustix::process::geteuid().is_root().then_some((0, 0));
+    if let Some((uid, gid)) = setup.single_user.or(root_runs) {
         std::os::unix::fs::chown(&store, Some(uid), Some(gid)).map_err(|e| at(&store, e))?;
+    }
+    if let Some((uid, _)) = setup.single_user {
         said.push(format!("the store is uid {uid}'s, with no agent"));
     }
     replace_link(wrath_build::store::STORE_DIR, &work.join("store"))?;
@@ -90,7 +94,9 @@ pub fn install(root: &Path, setup: &Setup) -> Result<Vec<String>, String> {
         root,
         PROFILE,
         &format!(
-            "# Programs of your own home, from wrath, before the system's.\n\
+            "# wrath, and the programs of your own home before the system's.\n\
+             case \":$PATH:\" in *\":/wrath/bin:\"*) ;; \
+             *) export PATH=\"/wrath/bin:$PATH\" ;; esac\n\
              case \":$PATH:\" in *\":$HOME/{HOME_BIN}:\"*) ;; \
              *) export PATH=\"$HOME/{HOME_BIN}:$PATH\" ;; esac\n"
         ),
@@ -99,7 +105,7 @@ pub fn install(root: &Path, setup: &Setup) -> Result<Vec<String>, String> {
     write(
         root,
         ENVIRONMENT,
-        &format!("PATH=${{HOME}}/{HOME_BIN}:${{PATH}}\n"),
+        &format!("PATH=${{HOME}}/{HOME_BIN}:/wrath/bin:${{PATH}}\n"),
         &mut made,
     )?;
     said.push("your home's programs on PATH from your next login".to_owned());
@@ -134,6 +140,10 @@ pub fn remove(root: &Path) -> Result<Vec<String>, String> {
         }
     }
     fs::remove_file(&record).map_err(|e| at(&record, e))?;
+    // The directories setup made for those files, when nothing else is in them now.
+    for dir in ["wrath/bin", "etc/wrath"] {
+        let _ = fs::remove_dir(root.join(dir));
+    }
     said.push(format!(
         "the store is left in {}",
         wrath_build::store::STORE_DIR
@@ -335,6 +345,7 @@ mod tests {
         assert!(service.contains("ExecStart=/wrath/bin/wrath agent --front local"));
         let profile = fs::read_to_string(root.path().join(PROFILE)).unwrap();
         assert!(profile.contains("$HOME/.local/state/wrath/home/current/bin"));
+        assert!(profile.contains("export PATH=\"/wrath/bin:$PATH\""));
         // Again, as an upgrade, is fine.
         install(root.path(), &setup(None)).unwrap();
 
@@ -355,6 +366,7 @@ mod tests {
         ] {
             assert!(!root.path().join(path).exists(), "{path}");
         }
+        assert!(!root.path().join("etc/wrath").exists());
         assert!(root.path().join("wrath/store/kept").exists());
         assert!(
             remove(root.path())

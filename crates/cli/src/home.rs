@@ -167,6 +167,8 @@ pub fn plan(config: &Path, model: &Model) -> Result<ExitCode, String> {
 
 /// Builds the home whose model is `model` and switches to it.
 pub fn apply(config: &Path, model: &Model, yes: bool) -> Result<ExitCode, String> {
+    // The lock pins what the generation is built from, as a system's does.
+    let model = &crate::generations::locked(config, model.clone())?;
     let here = Here::find(config)?;
     let after = to_value(model)?;
     if !show(&here, &after)? {
