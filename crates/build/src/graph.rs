@@ -19,7 +19,7 @@ use crate::early;
 use crate::initrd;
 use crate::sandbox;
 use crate::split;
-use crate::store::{Lab, StorePath, hex, is_entry, with_path};
+use crate::store::{Lab, STORE_DIR, StorePath, hex, is_entry, with_path};
 
 fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))[..40].to_owned()
@@ -2301,6 +2301,122 @@ fn materialize(
     Ok(true)
 }
 
+/// The name a tree's file text goes by in [`store_tree`]'s `objects`.
+pub fn object_name(text: &[u8]) -> String {
+    digest(text)
+}
+
+/// The most a tree someone stores may hold, in files and links, and in bytes of what's in them.
+const TREE_ENTRIES: usize = 100_000;
+const TREE_BYTES: usize = 64 << 20;
+
+/// Puts a tree someone else worked out into the store at `work`, as `<hash>-<kind>`, and says
+/// where: `entries` as [`Entries`] has them, each file's text in `objects` by its hash. A tree
+/// holds only files and directories with ordinary modes and links into the store, under paths
+/// that stay inside it, and its name is the hash of what it holds, so whoever stores it can
+/// change nothing anyone else uses. A tree that's there already is left as it is.
+pub fn store_tree(
+    work: &Path,
+    kind: &str,
+    entries: &Value,
+    objects: &Map<String, Value>,
+) -> Result<StorePath, String> {
+    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_lowercase() || c == '-') {
+        return Err(format!("`{kind}` isn't a kind of tree"));
+    }
+    let entries: Entries =
+        serde_json::from_value(entries.clone()).map_err(|e| format!("not a tree: {e}"))?;
+    check_tree(&entries, objects)?;
+    let lab = Lab::new(work);
+    let held = lab.work.join(format!("e2e/stored.{}", std::process::id()));
+    chain::fresh(&held)?;
+    let stored = Objects(held.clone());
+    let put = entries.values().try_for_each(|entry| match entry {
+        Entry::File { object, .. } => {
+            let text = objects[object].as_str().unwrap_or_default();
+            stored.put(text.as_bytes()).map(drop)
+        }
+        Entry::Link { .. } => Ok(()),
+    });
+    let contents = serde_json::to_string(&entries).map_err(|e| e.to_string())?;
+    let name = format!("{}-{kind}", digest(contents.as_bytes()));
+    let made = put.and_then(|()| materialize(&lab, &stored, &name, &entries));
+    chain::remove(&held)?;
+    made.map(|_| StorePath::from_hash(&name))
+}
+
+/// Whether a link at `path` in a tree, to `target`, points into the store or at another place
+/// in the same tree, as a unit's link from a target's `.wants` does.
+fn links_inside(path: &str, target: &str) -> bool {
+    let plain = |part: &str| !part.is_empty() && part != "." && part != "..";
+    if let Some(rest) = target.strip_prefix(&format!("{STORE_DIR}/")) {
+        let mut parts = rest.split('/');
+        return parts.next().is_some_and(is_entry) && parts.all(plain);
+    }
+    if target.starts_with('/') || target.is_empty() {
+        return false;
+    }
+    let mut depth = path.split('/').count() - 1;
+    for part in target.split('/') {
+        match part {
+            ".." if depth == 0 => return false,
+            ".." => depth -= 1,
+            part if plain(part) => depth += 1,
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Why `entries`, with `objects`, isn't a tree [`store_tree`] takes, when it isn't.
+fn check_tree(entries: &Entries, objects: &Map<String, Value>) -> Result<(), String> {
+    if entries.is_empty() || entries.len() > TREE_ENTRIES {
+        return Err(format!(
+            "a tree holds between one and {TREE_ENTRIES} files and links"
+        ));
+    }
+    let mut bytes = 0;
+    for (path, entry) in entries {
+        let inside = path.len() <= 4096
+            && !path.contains('\0')
+            && path
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != ".." && part.len() <= 255);
+        if !inside {
+            return Err(format!("`{path}` isn't a path inside the tree"));
+        }
+        match entry {
+            Entry::File { mode, object } => {
+                if *mode & !0o777 != 0 {
+                    return Err(format!(
+                        "`{path}` has mode {mode:o}; a tree's files have 0777 at most"
+                    ));
+                }
+                let text = objects
+                    .get(object)
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("`{path}` is a file without its text"))?;
+                if digest(text.as_bytes()) != *object {
+                    return Err(format!("`{path}`'s text isn't what its hash says"));
+                }
+                bytes += text.len();
+            }
+            Entry::Link { target } => {
+                if !links_inside(path, target) {
+                    return Err(format!(
+                        "`{path}` links to `{target}`; a tree's links go into {STORE_DIR} or \
+                         stay inside the tree"
+                    ));
+                }
+            }
+        }
+    }
+    if bytes > TREE_BYTES {
+        return Err(format!("a tree holds {} MiB at most", TREE_BYTES >> 20));
+    }
+    Ok(())
+}
+
 /// Runs what isn't known yet, then puts the generation together. All in one transaction.
 fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, String> {
     let objects = objects_of(lab);
@@ -4572,5 +4688,110 @@ mod reason_tests {
             why(both),
             "its recipe changed; wrath builds it differently: the sandbox"
         );
+    }
+}
+
+#[cfg(test)]
+mod stored_trees {
+    use super::*;
+
+    const HELLO: &str = "0123456789abcdef0123456789abcdef01234567-hello";
+
+    fn tree(files: &[(&str, u32, &str)], links: &[(&str, &str)]) -> (Value, Map<String, Value>) {
+        let mut entries = Map::new();
+        let mut objects = Map::new();
+        for (path, mode, text) in files {
+            let object = digest(text.as_bytes());
+            entries.insert(
+                (*path).into(),
+                json!({"kind": "file", "mode": mode, "object": object}),
+            );
+            objects.insert(object, json!(text));
+        }
+        for (path, target) in links {
+            entries.insert((*path).into(), json!({"kind": "link", "target": target}));
+        }
+        (Value::Object(entries), objects)
+    }
+
+    #[test]
+    fn a_tree_is_stored_under_the_hash_of_what_it_holds() {
+        let work = tempfile::tempdir().unwrap();
+        let hello = format!("{STORE_DIR}/{HELLO}/bin/hello");
+        let (entries, objects) = tree(
+            &[
+                ("files/.config/app.toml", 0o644, "a = 1\n"),
+                ("bin/run", 0o755, "#!/bin/sh\n"),
+            ],
+            &[("bin/hello", &hello)],
+        );
+        let path = store_tree(work.path(), "home", &entries, &objects).unwrap();
+        assert!(path.hash().ends_with("-home"));
+        let dir = Lab::new(work.path()).on_host(&path);
+        let config = dir.join("files/.config/app.toml");
+        assert_eq!(fs::read_to_string(&config).unwrap(), "a = 1\n");
+        let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o7777;
+        assert_eq!((mode(&config), mode(&dir.join("bin/run"))), (0o644, 0o755));
+        assert_eq!(
+            fs::read_link(dir.join("bin/hello")).unwrap(),
+            Path::new(&hello)
+        );
+        // The same tree again is the same path, and what was made for it is gone.
+        assert_eq!(
+            store_tree(work.path(), "home", &entries, &objects).unwrap(),
+            path
+        );
+        let e2e: Vec<_> = fs::read_dir(work.path().join("e2e"))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(e2e.is_empty(), "{e2e:?}");
+    }
+
+    #[test]
+    fn a_tree_stays_inside_itself_and_links_only_into_the_store() {
+        let work = tempfile::tempdir().unwrap();
+        let refused = |entries: Value, objects: Map<String, Value>| {
+            store_tree(work.path(), "home", &entries, &objects).unwrap_err()
+        };
+        for path in ["../etc/passwd", "/etc/passwd", "a//b", "a/./b", ""] {
+            let (entries, objects) = tree(&[(path, 0o644, "x")], &[]);
+            assert!(
+                refused(entries, objects).contains("isn't a path inside"),
+                "{path}"
+            );
+        }
+        let (entries, objects) = tree(&[("bin/su", 0o4755, "x")], &[]);
+        assert!(refused(entries, objects).contains("0777 at most"));
+        for target in [
+            "/etc/shadow",
+            "../../x",
+            "a/../../../x",
+            "/wrath/store/x/../../etc",
+            "/wrath/store/",
+        ] {
+            let (entries, objects) = tree(&[], &[("dir/link", target)]);
+            assert!(
+                refused(entries, objects).contains("go into /wrath/store"),
+                "{target}"
+            );
+        }
+        for target in ["../inside", "inside", "x/../inside"] {
+            assert!(links_inside("dir/link", target), "{target}");
+        }
+        let (entries, mut objects) = tree(&[("a", 0o644, "x")], &[]);
+        let object = objects.keys().next().unwrap().clone();
+        objects.insert(object.clone(), json!("y"));
+        assert!(refused(entries.clone(), objects.clone()).contains("isn't what its hash says"));
+        objects.remove(&object);
+        assert!(refused(entries, objects).contains("without its text"));
+        assert!(refused(json!({}), Map::new()).contains("between one and"));
+        let (entries, objects) = tree(&[("a", 0o644, "x")], &[]);
+        assert!(
+            store_tree(work.path(), "Home/../x", &entries, &objects)
+                .unwrap_err()
+                .contains("isn't a kind of tree")
+        );
+        assert!(!work.path().join("store").exists());
     }
 }

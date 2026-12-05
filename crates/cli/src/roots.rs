@@ -139,13 +139,14 @@ fn records(root: &Path) -> Vec<(PathBuf, Record)> {
         .collect()
 }
 
-/// Whether `link` points at the directory of the set `name`.
+/// Whether `link` points at the directory of the set `name`, or at `name` in the store, as a
+/// home's generation links do.
 fn links_to(link: &Path, name: &str) -> bool {
     fs::read_link(link).is_ok_and(|target| {
         target.file_name().is_some_and(|file| file == name)
-            && target
-                .parent()
-                .is_some_and(|dir| dir.ends_with(ENVIRONMENTS))
+            && target.parent().is_some_and(|dir| {
+                dir.ends_with(ENVIRONMENTS) || dir == Path::new(wrath_build::store::STORE_DIR)
+            })
     })
 }
 
@@ -311,6 +312,34 @@ mod tests {
             running.environments,
             BTreeSet::from(["jq-1234abcd".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_stored_tree_is_kept_while_a_generation_link_points_at_it() {
+        let root = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let link = home.path().join("generations/1");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        let tree = StorePath::from_hash(JQ);
+        symlink(tree.inside(), &link).unwrap();
+        record(
+            root.path(),
+            1000,
+            tree.hash(),
+            std::slice::from_ref(&tree),
+            Some(&link),
+        )
+        .unwrap();
+        let proc = tempfile::tempdir().unwrap();
+        let (found, held) = kept(root.path(), proc.path(), Duration::ZERO).unwrap();
+        drop(held);
+        assert_eq!(found, paths(&[JQ]));
+
+        // A link to the same name somewhere else isn't the store's.
+        fs::remove_file(&link).unwrap();
+        symlink(home.path().join(tree.hash()), &link).unwrap();
+        let (found, _) = kept(root.path(), proc.path(), Duration::ZERO).unwrap();
+        assert!(found.is_empty());
     }
 
     #[test]

@@ -27,7 +27,9 @@ const ALLOW_FILE: &str = "etc/wrath/agent.json";
 /// The verbs that only read.
 const READING: &[&str] = &["facts", "status", "have", "logs"];
 /// The verbs that change the machine.
-const CHANGING: &[&str] = &["send", "apply", "keep", "rollback", "reboot", "provide"];
+const CHANGING: &[&str] = &[
+    "send", "apply", "keep", "rollback", "reboot", "provide", "store",
+];
 
 /// The build records that come with sent store paths, kept beside the store.
 const RECORDS: &[&str] = &[
@@ -367,6 +369,7 @@ impl Agent {
                 Ok(out.run(self.systemd("systemctl").arg(how)))
             }
             "provide" => self.provide(request, out),
+            "store" => self.store(request, out),
             _ => unreachable!("checked above"),
         };
         match answered {
@@ -561,11 +564,7 @@ impl Agent {
         let uid = self.caller.uid.unwrap_or(0);
         let mut command = self.wrath();
         command.args(["provide", "--uid", &uid.to_string()]);
-        if let Some(link) = request.get("keep").filter(|keep| !keep.is_null()) {
-            let link = link
-                .as_str()
-                .filter(|link| link.starts_with('/'))
-                .ok_or("`keep` is an absolute path")?;
+        if let Some(link) = keep_link(request)? {
             command.args(["--keep", link]);
         }
         if self.building != Building::Yes {
@@ -582,7 +581,36 @@ impl Agent {
         Ok(exit)
     }
 
-    /// Waits for `uid`'s turn to have packages provided.
+    /// Puts a tree the caller worked out, such as a home's files, into the store, and says where.
+    /// It's kept for the caller while `keep`, a link of theirs, points at it, and for as long as
+    /// `clean` keeps what people asked for lately.
+    fn store(&self, request: &Value, out: &Out) -> Result<i32, String> {
+        let uid = self
+            .caller
+            .uid
+            .ok_or("`store` is for people on this machine, who it keeps the tree for")?;
+        let kind = request["kind"]
+            .as_str()
+            .ok_or("`store` says the `kind` of tree")?;
+        let objects = request["objects"]
+            .as_object()
+            .ok_or("`store` gives the `objects` its files hold")?;
+        let keep = keep_link(request)?.map(Path::new);
+        let _turn = self.turn(uid)?;
+        let work = self.path("/wrath/work");
+        let path = wrath_build::graph::store_tree(&work, kind, &request["entries"], objects)?;
+        crate::roots::record(
+            &self.root,
+            uid,
+            path.hash(),
+            std::slice::from_ref(&path),
+            keep,
+        )?;
+        out.data(json!({ "path": path.inside() }));
+        Ok(0)
+    }
+
+    /// Waits for `uid`'s turn to have packages provided or trees stored.
     fn turn(&self, uid: u32) -> Result<fs::File, String> {
         let dir = crate::roots::user_dir(&self.root, uid)?;
         crate::roots::lock_file(&dir.join("lock"))
@@ -971,47 +999,88 @@ pub fn provide_through(
     packages: &[String],
     keep: Option<&Path>,
 ) -> Result<Vec<StorePath>, String> {
+    let request = json!({ "verb": "provide", "packages": packages, "keep": keep });
+    let paths = ask(socket, &request, "provide packages").map_err(|e| {
+        e.unwrap_or_else(|| format!("the agent couldn't provide {}", packages.join(", ")))
+    })?;
+    packages
+        .iter()
+        .map(|name| {
+            in_store(&paths[name]).ok_or_else(|| format!("the agent didn't say where `{name}` is"))
+        })
+        .collect()
+}
+
+/// Has the machine's agent at `socket` put a tree this user worked out into the store, as
+/// [`wrath_build::graph::store_tree`] takes it, kept while `keep` points at it, and returns where
+/// it is.
+pub fn store_through(
+    socket: &Path,
+    kind: &str,
+    entries: &Value,
+    objects: &serde_json::Map<String, Value>,
+    keep: Option<&Path>,
+) -> Result<StorePath, String> {
+    let request = json!({
+        "verb": "store", "kind": kind, "entries": entries, "objects": objects, "keep": keep,
+    });
+    let stored = ask(socket, &request, "store what you've made")
+        .map_err(|e| e.unwrap_or_else(|| "the agent couldn't store it".to_owned()))?;
+    in_store(&stored["path"]).ok_or_else(|| "the agent didn't say where it stored it".to_owned())
+}
+
+/// Sends `request` to the agent at `socket`, passing on what it says as it goes, and returns its
+/// data. An error is the agent's, or none when it only failed, for the caller to say what failed.
+fn ask(socket: &Path, request: &Value, to: &str) -> Result<Value, Option<String>> {
     let stream = std::os::unix::net::UnixStream::connect(socket).map_err(|e| {
         format!(
-            "only root writes this machine's store, and there's no agent at {} to ask for \
-             packages ({e}); the configuration turns it on with the `agent` module",
+            "only root writes this machine's store, and there's no agent at {} to {to} ({e}); \
+             the configuration turns it on with the `agent` module",
             socket.display()
         )
     })?;
     let reading = stream.try_clone().map_err(gone)?;
     let mut client = Client::new(BufReader::new(reading), stream);
-    let mut paths = Value::Null;
-    let request = json!({ "verb": "provide", "packages": packages, "keep": keep });
-    let ended = client.call(&request, |said| match said {
+    let mut data = Value::Null;
+    let ended = client.call(request, |said| match said {
         Said::Out(line) | Said::Err(line) => eprintln!("{line}"),
-        Said::Data(data) => paths = data,
+        Said::Data(said) => data = said,
     })?;
     if let Some(error) = ended.error {
         if error.starts_with("there's no verb") {
-            return Err(format!(
-                "the machine's agent is older than this wrath and can't provide packages; \
-                 the running system's wrath, /run/system/bin/wrath, matches it ({error})"
-            ));
+            return Err(Some(format!(
+                "the machine's agent is older than this wrath and can't {to}; the running \
+                 system's wrath, /run/system/bin/wrath, matches it ({error})"
+            )));
         }
-        return Err(error);
+        return Err(Some(error));
     }
     if ended.exit != 0 {
-        return Err(format!(
-            "the agent couldn't provide {}",
-            packages.join(", ")
-        ));
+        return Err(None);
     }
-    packages
-        .iter()
-        .map(|name| {
-            paths[name]
-                .as_str()
-                .and_then(|path| path.strip_prefix(&format!("{STORE_DIR}/")))
-                .filter(|hash| is_entry(hash))
-                .map(StorePath::from_hash)
-                .ok_or_else(|| format!("the agent didn't say where `{name}` is"))
+    Ok(data)
+}
+
+/// The link a request names for keeping what it gets, when it names one.
+fn keep_link(request: &Value) -> Result<Option<&str>, &'static str> {
+    request
+        .get("keep")
+        .filter(|keep| !keep.is_null())
+        .map(|link| {
+            link.as_str()
+                .filter(|link| link.starts_with('/'))
+                .ok_or("`keep` is an absolute path")
         })
-        .collect()
+        .transpose()
+}
+
+/// The store path `value` names as the machine has it, `/wrath/store/<entry>`.
+fn in_store(value: &Value) -> Option<StorePath> {
+    value
+        .as_str()
+        .and_then(|path| path.strip_prefix(&format!("{STORE_DIR}/")))
+        .filter(|hash| is_entry(hash))
+        .map(StorePath::from_hash)
 }
 
 #[cfg(test)]
@@ -1558,6 +1627,55 @@ mod tests {
         });
         let error = provide_through(&socket, &["jq".into()], None).unwrap_err();
         assert!(error.contains("older than this wrath"), "{error}");
+    }
+
+    #[test]
+    fn a_person_stores_a_tree_they_worked_out_and_it_is_kept_for_them() {
+        let root = with_people();
+        allow(
+            root.path(),
+            json!([{ "from": "local-group:users", "verbs": ["provide", "store"] }]),
+        );
+        let text = "a = 1\n";
+        let object = wrath_build::graph::object_name(text.as_bytes());
+        let entries = json!({ "files/.config/app.toml": {
+            "kind": "file", "mode": 0o644, "object": object } });
+        let mut objects = serde_json::Map::new();
+        objects.insert(object, json!(text));
+        let dir = tempfile::tempdir().unwrap();
+        let socket = listening(dir.path(), root.path(), 1000);
+        let keep = Path::new("/home/mr9k/.local/state/wrath/home/generations/1");
+        let path = store_through(&socket, "home", &entries, &objects, Some(keep)).unwrap();
+        let stored = root.path().join("wrath/work/store").join(path.hash());
+        assert_eq!(
+            fs::read_to_string(stored.join("files/.config/app.toml")).unwrap(),
+            text
+        );
+        let record = root
+            .path()
+            .join("wrath/work/roots/1000")
+            .join(format!("{}.json", path.hash()));
+        let record: Value = serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
+        assert_eq!(record["paths"], json!([path.hash()]));
+        assert_eq!(record["links"], json!([keep]));
+
+        // Someone the configuration doesn't allow, or a machine, can't.
+        fs::create_dir(dir.path().join("svc")).unwrap();
+        let svc = listening(&dir.path().join("svc"), root.path(), 990);
+        let error = store_through(&svc, "home", &entries, &objects, None).unwrap_err();
+        assert!(
+            error.starts_with("local:svc may not `store` here"),
+            "{error}"
+        );
+        allow(
+            root.path(),
+            json!([{ "from": "name:laptop", "verbs": ["store"] }]),
+        );
+        let mut laptop = connect(root.path(), Opened::Starmole, laptop(&[], &[]));
+        let request = json!({ "verb": "store", "kind": "home", "entries": entries,
+            "objects": objects });
+        let (_, ended) = call(&mut laptop, request);
+        assert!(ended.error.unwrap().contains("for people on this machine"));
     }
 
     #[test]
