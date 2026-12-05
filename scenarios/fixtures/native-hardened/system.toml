@@ -1,0 +1,30 @@
+[system]
+hostname = "native"
+
+[services.nginx.main]
+enable = true
+port = 8080
+
+[services.nginx.main.sites.blog]
+domains = ["localhost"]
+root = "/srv/blog"
+
+[services.nginx.edge]
+enable = true
+port = 8081
+
+[services.nginx.edge.sites.front]
+domains = ["localhost"]
+proxy = "http://127.0.0.1:8080"
+
+[files."/srv/blog/index.html"]
+text = "<h1>blog</h1>\n"
+
+[files."/etc/restic/password"]
+text = "not a real secret\n"
+mode = 0o600
+
+[services.restic.backups.local]
+repository = "/srv/backup"
+password = "/etc/restic/password"
+paths = ["/srv/blog"]

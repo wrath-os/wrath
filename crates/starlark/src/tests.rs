@@ -117,7 +117,7 @@ fn settings_point_at_the_exact_call() {
         explain(&evaluation, Some(&OptionPath::parse("networking.firewall.allowed_tcp_ports").unwrap())).unwrap(),
         @"
     networking.firewall.allowed_tcp_ports = [80, 22000]
-      set by module `nginx` at modules/nginx.star:64:9: [80]
+      set by module `nginx` at modules/nginx.star:97:9: [80]
       set by module `syncthing` at modules/syncthing.star:213:9: [22000]
       overrides [], default
     "

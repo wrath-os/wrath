@@ -1,0 +1,16 @@
+title = "nginx and restic do their work inside the sandbox their units give them"
+notes = "A second nginx instance proxies to the first, buffering a large request in its own temporary directory, and a backup goes to a repository on the machine's disk."
+
+[vm]
+config = "scenarios/fixtures/native-hardened"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "head -c 100000 /dev/zero > /tmp/body; curl -s -o /dev/null -w '%{http_code}\\n' --data-binary @/tmp/body http://127.0.0.1:8081/; curl -s http://127.0.0.1:8081/", stdout_contains = "405\n<h1>blog</h1>" },
+  { run = "systemctl show -p ProtectSystem --value nginx-edge; ls /run/nginx-edge", stdout_contains = "strict\nclient_body" },
+  # Reloading and stopping reach the workers.
+  { run = "systemctl reload nginx-edge && curl -s http://127.0.0.1:8081/ && systemctl stop nginx-edge; systemctl show -p ActiveState,Result --value nginx-edge", stdout_contains = "<h1>blog</h1>\ninactive\nsuccess" },
+  { run = "systemctl start restic-backup-local && echo backed-up", stdout_contains = "backed-up" },
+  { run = "RESTIC_PASSWORD_FILE=/etc/restic/password restic --no-cache -r /srv/backup snapshots --json | grep -c /srv/blog", stdout_contains = "1" },
+]
+timeout_secs = 600

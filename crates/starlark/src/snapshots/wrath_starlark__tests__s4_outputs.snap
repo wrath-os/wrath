@@ -33,6 +33,11 @@ error_log /var/log/nginx/main-error.log;
 events {}
 http {
   access_log /var/log/nginx/main-access.log;
+  client_body_temp_path /run/nginx-main/client_body;
+  proxy_temp_path /run/nginx-main/proxy;
+  fastcgi_temp_path /run/nginx-main/fastcgi;
+  uwsgi_temp_path /run/nginx-main/uwsgi;
+  scgi_temp_path /run/nginx-main/scgi;
   server {
     listen 80;
     server_name sync.box.lan;
@@ -196,12 +201,37 @@ After=network.target
 Description=nginx (main)
 
 [Service]
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_SETUID
+CapabilityBoundingSet=CAP_SETGID
+CapabilityBoundingSet=CAP_CHOWN
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+CapabilityBoundingSet=CAP_KILL
 ExecReload=nginx -c /etc/nginx/main.conf -s reload
 ExecStart=nginx -c /etc/nginx/main.conf -g 'daemon off;'
+LockPersonality=yes
 LogsDirectory=nginx
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
 PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=read-only
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
 Restart=on-failure
+RestrictAddressFamilies=AF_UNIX
+RestrictAddressFamilies=AF_INET
+RestrictAddressFamilies=AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
 RuntimeDirectory=nginx-main
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target
