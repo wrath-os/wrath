@@ -4,7 +4,7 @@
 //! `model.json`. `~/.local/state/wrath/home` links each one under `generations/`, and `current`
 //! the one in use, which the home's files are linked through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,8 @@ use std::process::{Command, ExitCode};
 use serde_json::{Map, Value, json};
 use wrath_build::graph::{PackageRef, Packages};
 use wrath_build::store::{Lab, StorePath};
-use wrath_model::Model;
+use wrath_eval::DeclaredSource;
+use wrath_model::{Model, Source};
 
 /// Where a home is when nothing says otherwise, in its owner's home.
 pub const DEFAULT: &str = ".config/wrath";
@@ -83,16 +84,19 @@ struct Here {
     user: String,
     state: PathBuf,
     before: Option<Value>,
+    /// The sources the home at its configuration takes from the system, at the system's version.
+    followed: BTreeMap<String, Source>,
 }
 
 impl Here {
-    fn find() -> Result<Self, String> {
+    fn find(config: &Path) -> Result<Self, String> {
         let state = state()?;
         let before = current(&state).and_then(|(_, path)| model_at(&path));
         Ok(Here {
             user: owner()?,
             state,
             before,
+            followed: followed_here(config),
         })
     }
 
@@ -106,43 +110,66 @@ fn to_value(model: &Model) -> Result<Value, String> {
 }
 
 /// Prints what applying `after` would change in the home, and says whether anything would.
-fn show(here: &Here, after: &Value) -> bool {
-    let changes = changes(here.running(), entry(after, &here.user));
+fn show(here: &Here, after: &Value) -> Result<bool, String> {
+    let system =
+        crate::activate::files_in(&crate::homes::through_running(&here.user)).unwrap_or_default();
+    if let Some(both) = clashes(&system, entry(after, &here.user)).first() {
+        return Err(format!(
+            "`~/{both}` is written by this home and by the system's `[users.{}]`; take it out \
+             of one of them",
+            here.user
+        ));
+    }
+    let mut changes = source_changes(here.before.as_ref(), after, &here.followed);
+    changes.extend(self::changes(here.running(), entry(after, &here.user)));
     if changes.is_empty() && here.before.is_some() {
         println!("nothing to change");
-        return false;
+        return Ok(false);
     }
     for line in &changes {
         println!("{line}");
     }
-    true
+    Ok(true)
+}
+
+/// The paths in the home, as `.config/git/config`, that both `home` and the system write, the
+/// system's being `system`.
+fn clashes(system: &BTreeSet<PathBuf>, home: &Value) -> Vec<String> {
+    let files = home["files"].as_object().into_iter().flatten();
+    let files = files.filter_map(|(path, _)| path.strip_prefix("~/").map(str::to_owned));
+    let units = home["units"].as_object().into_iter().flatten();
+    let units = units.map(|(name, _)| format!(".config/systemd/user/{name}"));
+    files
+        .chain(units)
+        .filter(|path| system.contains(Path::new(path)))
+        .collect()
 }
 
 /// What applying the home whose model is `model` would change.
-pub fn plan(model: &Model) -> Result<ExitCode, String> {
-    show(&Here::find()?, &to_value(model)?);
+pub fn plan(config: &Path, model: &Model) -> Result<ExitCode, String> {
+    show(&Here::find(config)?, &to_value(model)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
 /// Builds the home whose model is `model` and switches to it.
-pub fn apply(model: &Model, yes: bool) -> Result<ExitCode, String> {
-    let here = Here::find()?;
+pub fn apply(config: &Path, model: &Model, yes: bool) -> Result<ExitCode, String> {
+    let here = Here::find(config)?;
     let after = to_value(model)?;
-    if !show(&here, &after) {
+    if !show(&here, &after)? {
         return Ok(ExitCode::SUCCESS);
     }
     if !crate::generations::confirmed(yes, "switch to it?")? {
         return Ok(ExitCode::FAILURE);
     }
-    let link = build(model, &after, &here.user, &here.state)?;
+    let link = build(config, model, &after, &here.user, &here.state)?;
     let number = switch(&here.state, &link, &here.user, here.before.as_ref(), &after)?;
     println!("home generation {number} is current");
     Ok(ExitCode::SUCCESS)
 }
 
 /// Which home generation is in use, and what it has.
-pub fn status() -> Result<ExitCode, String> {
-    let here = Here::find()?;
+pub fn status(config: &Path) -> Result<ExitCode, String> {
+    let here = Here::find(config)?;
     let Some((number, _)) = current(&here.state) else {
         println!("no home generation yet; `wrath apply` makes the first");
         return Ok(ExitCode::SUCCESS);
@@ -151,12 +178,15 @@ pub fn status() -> Result<ExitCode, String> {
     if let Some(home) = here.running() {
         println!("{}", summary(home));
     }
+    for line in behind(here.before.as_ref(), &here.followed) {
+        println!("{line}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 /// The home's generations, oldest first, with the one in use marked.
-pub fn history() -> Result<ExitCode, String> {
-    let here = Here::find()?;
+pub fn history(config: &Path) -> Result<ExitCode, String> {
+    let here = Here::find(config)?;
     let now = current(&here.state).map(|(number, _)| number);
     let all = generations(&here.state);
     if all.is_empty() {
@@ -174,8 +204,8 @@ pub fn history() -> Result<ExitCode, String> {
 }
 
 /// Switches the home back to generation `to`, or the one before the one in use.
-pub fn rollback(to: Option<u32>) -> Result<ExitCode, String> {
-    let here = Here::find()?;
+pub fn rollback(config: &Path, to: Option<u32>) -> Result<ExitCode, String> {
+    let here = Here::find(config)?;
     let all = generations(&here.state);
     let now = current(&here.state).map(|(number, _)| number);
     let to = match to {
@@ -195,6 +225,81 @@ pub fn rollback(to: Option<u32>) -> Result<ExitCode, String> {
     switch(&here.state, &link, &here.user, here.before.as_ref(), &after)?;
     println!("home generation {to} is current");
     Ok(ExitCode::SUCCESS)
+}
+
+/// How the sources a home is built from move between the model `before` and the one `after`, as
+/// lines a plan shows: `grapes 1d06008 -> 3a9f2c1, with the system` for one it follows.
+fn source_changes(
+    before: Option<&Value>,
+    after: &Value,
+    followed: &BTreeMap<String, Source>,
+) -> Vec<String> {
+    let empty = Map::new();
+    let old = before
+        .and_then(|m| m["sources"].as_object())
+        .unwrap_or(&empty);
+    let new = after["sources"].as_object().unwrap_or(&empty);
+    let with = |name: &str| {
+        if followed.contains_key(name) {
+            ", with the system"
+        } else {
+            ""
+        }
+    };
+    let mut lines: Vec<String> = new
+        .iter()
+        .filter_map(|(name, source)| match old.get(name) {
+            Some(was) if was["hash"] == source["hash"] => None,
+            Some(was) => Some(format!(
+                "  {name} {} -> {}{}",
+                shown(was),
+                shown(source),
+                with(name)
+            )),
+            None if before.is_some() => Some(format!("  + {name} {}{}", shown(source), with(name))),
+            None => None,
+        })
+        .collect();
+    if !lines.is_empty() {
+        lines.insert(0, "sources".to_owned());
+    }
+    lines
+}
+
+/// What `status` says about each source the home follows that the system has moved since the
+/// home's generation in use was built.
+fn behind(before: Option<&Value>, followed: &BTreeMap<String, Source>) -> Vec<String> {
+    let Some(before) = before else {
+        return Vec::new();
+    };
+    followed
+        .iter()
+        .filter_map(|(name, source)| {
+            let was = &before["sources"][name.as_str()];
+            if was["hash"] == source.hash.as_str() {
+                return None;
+            }
+            let now = json!({"rev": source.rev, "hash": source.hash});
+            Some(format!(
+                "the system has {name} {}, and this home {}; `wrath apply` moves it with the system",
+                shown(&now),
+                shown(was),
+            ))
+        })
+        .collect()
+}
+
+/// A source's version, as its commit or else its hash, shortened.
+fn shown(source: &Value) -> String {
+    let version = source["rev"]
+        .as_str()
+        .or(source["hash"].as_str())
+        .unwrap_or("");
+    if version.is_empty() {
+        "unpinned".to_owned()
+    } else {
+        version.chars().take(12).collect()
+    }
 }
 
 /// A home's packages and how many files and services it has, on a line.
@@ -280,12 +385,19 @@ fn packages(home: &Value) -> Vec<String> {
 
 /// Gets the home's packages, works out its tree and has it stored, as the next generation. The
 /// generation's link is made first, so the agent keeps the tree from the start.
-fn build(model: &Model, after: &Value, user: &str, state: &Path) -> Result<PathBuf, String> {
+fn build(
+    config: &Path,
+    model: &Model,
+    after: &Value,
+    user: &str,
+    state: &Path,
+) -> Result<PathBuf, String> {
     let home = entry(after, user);
     let references = packages(home);
     let mut packages = Packages::new();
     if !references.is_empty() {
-        let built = crate::run::built(model, &references, None)?;
+        let asked = asked_for(config, model, &references)?;
+        let built = crate::run::built(model, &asked, None)?;
         for (name, path) in references.iter().zip(built.paths) {
             packages.insert(
                 name.clone(),
@@ -315,6 +427,49 @@ fn build(model: &Model, after: &Value, user: &str, state: &Path) -> Result<PathB
     Ok(link)
 }
 
+/// What to build `references` as. The agent builds bare names from the system's grapes, so a
+/// home that keeps grapes at its own version asks for each by that version's URL instead: one
+/// that says `follow_system = false`, or whose grapes is elsewhere than the system's.
+fn asked_for(config: &Path, model: &Model, references: &[String]) -> Result<Vec<String>, String> {
+    let grapes = crate::places::GRAPES_SOURCE;
+    let declared = wrath_eval::declared_sources(&wrath_eval::DirFs::new(config), None);
+    let kept_apart = declared
+        .get(grapes)
+        .is_some_and(|source| !source.follow_system);
+    let system = crate::places::running_sources().unwrap_or_default();
+    let own = kept_apart
+        || system.contains_key(grapes) && !followed(&declared, &system).contains_key(grapes);
+    if !crate::run::through_agent() || crate::places::given() || !own {
+        return Ok(references.to_vec());
+    }
+    let pin = model.sources.get(grapes);
+    let at = pin
+        .and_then(|pin| Some((pin.url.as_str(), pin.rev.as_deref()?)))
+        .filter(|(url, _)| url.starts_with("github:"));
+    let Some((url, rev)) = at else {
+        return Err(
+            "your home keeps grapes at its own version, which the machine's agent builds from \
+             a `github:` URL at the commit the home's lock pins; `wrath update` pins it"
+                .to_owned(),
+        );
+    };
+    Ok(pinned_references(url, rev, references))
+}
+
+/// `references` with each bare name from the set at `url` as it was at `rev`.
+fn pinned_references(url: &str, rev: &str, references: &[String]) -> Vec<String> {
+    references
+        .iter()
+        .map(|reference| {
+            if reference.contains('#') {
+                reference.clone()
+            } else {
+                format!("{url}/{rev}#{reference}")
+            }
+        })
+        .collect()
+}
+
 /// Stores the tree, through the agent when this user can't write the store.
 fn store(
     work: &Path,
@@ -322,9 +477,7 @@ fn store(
     objects: &Map<String, Value>,
     keep: &Path,
 ) -> Result<StorePath, String> {
-    if crate::generations::in_machine_store(work)
-        && rustix::fs::access(work, rustix::fs::Access::WRITE_OK).is_err()
-    {
+    if crate::run::through_agent() {
         let socket = Path::new(crate::run::AGENT_SOCKET);
         return crate::agent::store_through(socket, "home", entries, objects, Some(keep));
     }
@@ -415,6 +568,48 @@ fn services(before: Option<&Value>, after: &Value) {
     }
 }
 
+/// The sources a home takes from the system it runs on: grapes, and each other source it
+/// declares, that the system has at the same URL, unless the home says `follow_system = false`.
+/// Each is at the system's version.
+pub fn followed(
+    declared: &BTreeMap<String, DeclaredSource>,
+    system: &BTreeMap<String, Source>,
+) -> BTreeMap<String, Source> {
+    let grapes = crate::places::GRAPES_SOURCE;
+    let names = declared
+        .keys()
+        .map(String::as_str)
+        .chain((!declared.contains_key(grapes)).then_some(grapes));
+    names
+        .filter_map(|name| {
+            let (url, follows) = declared
+                .get(name)
+                .map_or((crate::places::GRAPES_URL, true), |d| {
+                    (d.url.as_str(), d.follow_system)
+                });
+            let source = system
+                .get(name)
+                .filter(|source| follows && source.url == url)?;
+            Some((name.to_owned(), source.clone()))
+        })
+        .collect()
+}
+
+/// [`followed`] for the configuration at `config`, when it's a home on a machine that runs a
+/// wrath system.
+pub fn followed_here(config: &Path) -> BTreeMap<String, Source> {
+    if !crate::is_home(config) {
+        return BTreeMap::new();
+    }
+    let Some(system) = crate::places::running_sources() else {
+        return BTreeMap::new();
+    };
+    followed(
+        &wrath_eval::declared_sources(&wrath_eval::DirFs::new(config), None),
+        &system,
+    )
+}
+
 fn at(path: &Path, e: std::io::Error) -> String {
     format!("{}: {e}", path.display())
 }
@@ -475,5 +670,113 @@ mod tests {
             current(state.path()),
             Some((2, PathBuf::from("/wrath/store/b-home")))
         );
+    }
+
+    fn source(url: &str, rev: &str) -> Source {
+        Source {
+            url: url.to_owned(),
+            rev: Some(rev.to_owned()),
+            hash: format!("{rev}-hash"),
+            date: None,
+        }
+    }
+
+    fn declared(url: &str, follow_system: bool) -> DeclaredSource {
+        let mut sources = wrath_eval::Sources::default();
+        let file = sources.add("home.toml".to_owned(), String::new());
+        DeclaredSource {
+            url: url.to_owned(),
+            at: wrath_eval::Span::new(file, 0..0),
+            follow_system,
+        }
+    }
+
+    #[test]
+    fn a_home_follows_grapes_and_the_sources_it_shares_with_the_system() {
+        let system = BTreeMap::from([
+            (
+                "grapes".to_owned(),
+                source(crate::places::GRAPES_URL, "3a9f2c1"),
+            ),
+            ("acme".to_owned(), source("github:acme/set", "aaa")),
+            ("other".to_owned(), source("github:other/set", "bbb")),
+            ("moved".to_owned(), source("github:moved/old", "ccc")),
+        ]);
+        let mut home = BTreeMap::from([
+            ("acme".to_owned(), declared("github:acme/set", true)),
+            ("moved".to_owned(), declared("github:moved/new", true)),
+        ]);
+        let followed = followed(&home, &system);
+        assert_eq!(followed.keys().collect::<Vec<_>>(), ["acme", "grapes"]);
+        assert_eq!(followed["grapes"].rev.as_deref(), Some("3a9f2c1"));
+
+        home.insert(
+            "grapes".to_owned(),
+            declared(crate::places::GRAPES_URL, false),
+        );
+        assert_eq!(
+            super::followed(&home, &system).keys().collect::<Vec<_>>(),
+            ["acme"]
+        );
+        assert!(super::followed(&home, &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn a_home_with_its_own_grapes_asks_for_bare_names_at_its_version() {
+        let references = ["jq".to_owned(), "github:acme/set#tool".to_owned()];
+        assert_eq!(
+            pinned_references("github:wrath-os/grapes", "1d06008", &references),
+            ["github:wrath-os/grapes/1d06008#jq", "github:acme/set#tool"]
+        );
+    }
+
+    #[test]
+    fn a_plan_and_status_say_when_the_home_moves_with_the_system() {
+        let model =
+            |rev: &str| json!({"sources": {"grapes": {"rev": rev, "hash": format!("{rev}-hash")}}});
+        let followed = BTreeMap::from([(
+            "grapes".to_owned(),
+            source(crate::places::GRAPES_URL, "3a9f2c1"),
+        )]);
+        let (old, new) = (model("1d06008"), model("3a9f2c1"));
+        assert_eq!(
+            source_changes(Some(&old), &new, &followed),
+            ["sources", "  grapes 1d06008 -> 3a9f2c1, with the system"]
+        );
+        assert_eq!(
+            source_changes(Some(&old), &new, &BTreeMap::new()),
+            ["sources", "  grapes 1d06008 -> 3a9f2c1"]
+        );
+        assert!(source_changes(Some(&new), &new, &followed).is_empty());
+        assert!(source_changes(None, &new, &followed).is_empty());
+
+        assert_eq!(
+            behind(Some(&old), &followed),
+            [
+                "the system has grapes 3a9f2c1, and this home 1d06008; `wrath apply` moves it with \
+              the system"
+            ]
+        );
+        assert!(behind(Some(&new), &followed).is_empty());
+    }
+
+    #[test]
+    fn a_file_the_system_writes_for_the_user_is_not_the_homes_to_write() {
+        let system = BTreeSet::from([
+            PathBuf::from(".config/git/config"),
+            PathBuf::from(".config/systemd/user/syncthing.service"),
+        ]);
+        let home = json!({
+            "files": {"~/.config/git/config": {}, "~/.config/helix/config.toml": {}},
+            "units": {"syncthing.service": {}},
+        });
+        assert_eq!(
+            clashes(&system, &home),
+            [
+                ".config/git/config",
+                ".config/systemd/user/syncthing.service"
+            ]
+        );
+        assert!(clashes(&BTreeSet::new(), &home).is_empty());
     }
 }

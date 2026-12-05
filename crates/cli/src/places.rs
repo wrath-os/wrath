@@ -18,7 +18,7 @@ pub const GRAPES_VARIABLE: &str = "WRATH_GRAPES";
 
 /// Where a configuration's grapes comes from when it declares no `[sources.grapes]`. Its lock
 /// pins it the first time a command reads it, as it does any source.
-pub const GRAPES_URL: &str = "github:wrath-os/grapes";
+pub const GRAPES_URL: &str = wrath_eval::GRAPES_URL;
 
 /// The name grapes has among a configuration's sources and in its lock.
 pub const GRAPES_SOURCE: &str = "grapes";
@@ -354,6 +354,13 @@ fn whole_set(dir: &Path) -> bool {
         && ["recipes", "styles", "modules"]
             .iter()
             .all(|sub| dir.join(sub).is_dir())
+}
+
+/// The sources the running system was built from, as its model records them, on a machine that
+/// runs a wrath system.
+pub fn running_sources() -> Option<std::collections::BTreeMap<String, Source>> {
+    let model = crate::read_model(&Path::new(RUNNING_SYSTEM).join(RUNNING_MODEL)).ok()?;
+    Some(model.sources)
 }
 
 /// The running system's model and the grapes it was built with, when it carries the whole set:

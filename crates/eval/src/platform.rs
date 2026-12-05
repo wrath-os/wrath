@@ -62,31 +62,47 @@ pub fn platform(fs: &dyn ConfigFs, role: Option<&str>) -> Result<Platform, Strin
     let Some(value) = table.get_ref().get(PLATFORM) else {
         return Ok(Platform::Grapes);
     };
-    let mut declared = BTreeMap::new();
-    if let Some(DeValue::Table(listed)) = table.get_ref().get(SOURCES).map(Spanned::get_ref) {
-        for (name, source) in listed {
-            if let Ok((url, at)) = load::source_url(name.get_ref(), source, file) {
-                declared.insert(name.get_ref().to_string(), DeclaredSource { url, at });
-            }
-        }
-    }
-    parse(value, file, &declared).map_err(|d| render(&[d], &sources))
+    parse(value, file, &sources_in(table.get_ref(), file)).map_err(|d| render(&[d], &sources))
 }
 
 /// The URL of the source `name` the starting file of `fs` for `role` declares, if it declares
 /// one, read before anything is evaluated, as where grapes is comes first.
 pub fn declared_source(fs: &dyn ConfigFs, role: Option<&str>, name: &str) -> Option<String> {
+    declared_sources(fs, role)
+        .remove(name)
+        .map(|source| source.url)
+}
+
+/// The sources the starting file of `fs` for `role` declares, read before anything is
+/// evaluated. Ones that can't be read are left out; loading the configuration says why.
+pub fn declared_sources(fs: &dyn ConfigFs, role: Option<&str>) -> BTreeMap<String, DeclaredSource> {
     let mut sources = Sources::default();
-    let path = load::starting_file(fs, role).ok()?;
-    let file = sources.add(fs.display(&path), fs.read(&path).ok()?);
-    let table = DeTable::parse(sources.text(file)).ok()?;
-    let Some(DeValue::Table(listed)) = table.get_ref().get(SOURCES).map(Spanned::get_ref) else {
-        return None;
+    let Ok(path) = load::starting_file(fs, role) else {
+        return BTreeMap::new();
     };
-    let source = listed.iter().find(|(key, _)| key.get_ref() == name)?.1;
-    load::source_url(name, source, file)
-        .ok()
-        .map(|(url, _)| url)
+    let Ok(text) = fs.read(&path) else {
+        return BTreeMap::new();
+    };
+    let file = sources.add(fs.display(&path), text);
+    let Ok(table) = DeTable::parse(sources.text(file)) else {
+        return BTreeMap::new();
+    };
+    sources_in(table.get_ref(), file)
+}
+
+/// The sources `table`, read from `file`, declares, leaving out ones that can't be read.
+fn sources_in(table: &DeTable<'_>, file: FileId) -> BTreeMap<String, DeclaredSource> {
+    let Some(DeValue::Table(listed)) = table.get(SOURCES).map(Spanned::get_ref) else {
+        return BTreeMap::new();
+    };
+    listed
+        .iter()
+        .filter_map(|(name, source)| {
+            let name = name.get_ref();
+            let source = load::source_url(name, source, file, None).ok()?;
+            Some((name.to_string(), source))
+        })
+        .collect()
 }
 
 /// The caches the configuration in `fs` for `role` declares, read before anything is evaluated,

@@ -1340,8 +1340,28 @@ fn follow_newest(
     Ok(models)
 }
 
+/// Writes `lock` next to `config`. A home keeps its own pins of the sources it has at the
+/// system's version, so following the system leaves its lock alone.
 pub(crate) fn write_lock(config: &Path, lock: &Lock) -> Result<(), String> {
-    write_lock_file(&config.join(LOCK_FILE), lock)
+    let path = config.join(LOCK_FILE);
+    let followed = crate::home::followed_here(config);
+    if followed.is_empty() {
+        return write_lock_file(&path, lock);
+    }
+    let own = match std::fs::read_to_string(&path) {
+        Ok(text) => Lock::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        Err(_) => Lock::default(),
+    };
+    let mut lock = lock.clone();
+    for name in followed.keys() {
+        if let Some(pin) = own.sources.get(name) {
+            lock.sources.insert(name.clone(), pin.clone());
+        }
+    }
+    if own == lock {
+        return Ok(());
+    }
+    write_lock_file(&path, &lock)
 }
 
 fn write_lock_file(path: &Path, lock: &Lock) -> Result<(), String> {

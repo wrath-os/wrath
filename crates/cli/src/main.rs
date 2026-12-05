@@ -711,16 +711,16 @@ fn run() -> ExitCode {
     let result = match cli.command {
         Command::Plan { .. } if on_home => {
             machine().and_then(|config| match model(&config, &modules) {
-                Some(model) => home::plan(&model),
+                Some(model) => home::plan(&config, &model),
                 None => Ok(ExitCode::FAILURE),
             })
         }
-        Command::Status if on_home => machine().and_then(|_| home::status()),
+        Command::Status if on_home => machine().and_then(|config| home::status(&config)),
         Command::History { generations } if on_home && generations.is_empty() => {
-            machine().and_then(|_| home::history())
+            machine().and_then(|config| home::history(&config))
         }
         Command::Rollback { generation } if on_home => {
-            machine().and_then(|_| home::rollback(generation))
+            machine().and_then(|config| home::rollback(&config, generation))
         }
         // Stays offline: what the newest commit would change is for `plan`.
         Command::Status if let Some(follows) = &follows => {
@@ -1985,9 +1985,15 @@ fn with_lock(config: &Path, model: Model) -> Option<Model> {
 }
 
 /// The lock next to `config`, if there is one. A project's local file adds the sources it pins
-/// on its own.
+/// on its own, and a home has the system's version of the sources it follows.
 pub(crate) fn read_lock(config: &Path) -> Result<Option<Lock>, String> {
     let lock = read_lock_file(&config.join(LOCK_FILE))?;
+    let followed = home::followed_here(config);
+    if !followed.is_empty() {
+        let mut lock = lock.unwrap_or_default();
+        lock.sources.extend(followed);
+        return Ok(Some(lock));
+    }
     if !(is_project(config) && project::has_local(config)) {
         return Ok(lock);
     }
@@ -2228,7 +2234,7 @@ fn switch(
     }
     if is_home(&config) {
         return match how {
-            Switch::Apply => home::apply(&model, yes),
+            Switch::Apply => home::apply(&config, &model, yes),
             _ => Err(
                 "a home switches with `wrath apply`; `try` and `--boot` are for the system"
                     .to_owned(),

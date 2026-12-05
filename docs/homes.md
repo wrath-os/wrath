@@ -86,11 +86,36 @@ Over ssh without a session they start at your next login.
 
 ## On a wrath machine
 
+Your home uses the system's grapes, so your packages and the system's are the same versions
+and share the store. `wrath update` happens once, for the system. A home doesn't change when
+the system does: after a system upgrade, `wrath status` says your home is behind and its next
+plan shows the move:
+
+```console
+$ wrath plan
+home /home/ada/.config/wrath
+sources
+  grapes 1d06008 -> 3a9f2c1, with the system
+```
+
+A source your home declares that the system has too, at the same URL, is at the system's
+version the same way. One the system has and your home doesn't isn't your home's: say where it
+is, so the same `home.toml` works on a machine without wrath. To keep a source at the version
+your home's own lock pins instead:
+
+```toml
+[sources.grapes]
+follow_system = false
+```
+
+Your lock keeps its own pins either way, and those are what's used where the system lacks a
+source.
+
 Packages come from the machine's store. When you can't write it, wrath asks the machine's agent
 to build or fetch them and to keep your home's generation, so nobody needs sudo. The system
 configuration lets people do this with the agent's `provide.people`.
 
 Configuring someone under `[users.NAME]` in the system's configuration still works, and
 `wrath add --user NAME jq` adds to their packages there. Both can be used at once: the system's
-files for a user and their own home's are linked side by side. Where both have the same file,
-the one linked first stays and the other is left out, with a note saying so.
+files for a user and their own home's are linked side by side. A file both write is an error
+in the home's plan, which names it, until one of them lets go.

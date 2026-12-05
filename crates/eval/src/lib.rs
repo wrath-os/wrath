@@ -35,7 +35,7 @@ pub use eval::{
 };
 pub use fs::{ConfigFs, DirFs, MemFs};
 pub use ids::{Ids, LOCK_FILE};
-pub use load::{ConfigKind, DeclaredSource, kind_of, roles, starting_file};
+pub use load::{ConfigKind, DeclaredSource, GRAPES_URL, kind_of, roles, starting_file};
 pub use machines::Machine;
 pub use module::{
     Build, ConfigReader, File, HOME_SECRETS_DIR, Home, Module, ModuleId, OptionUse, OptionUses,
@@ -43,7 +43,7 @@ pub use module::{
     UnitAction, WRAPPERS_DIR, WRATH_SOURCE, Wrapper, home_path, package_source,
 };
 pub use path::OptionPath;
-pub use platform::{Platform, declared_caches, declared_source, platform};
+pub use platform::{Platform, declared_caches, declared_source, declared_sources, platform};
 pub use requires::{Check, FACTS, Kind, Requirement};
 pub use schema::{EVERY, ListMerge, OptionSpec, Record, Schema, Type};
 pub use source::{FileId, Position, Sources, Span};

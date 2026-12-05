@@ -76,3 +76,40 @@ fn error_a_home_without_home_toml() {
      = help: a user's own configuration starts from `home.toml`
     ");
 }
+
+#[test]
+fn a_homes_source_may_keep_to_its_own_version_and_grapes_needs_no_url() {
+    let evaluation = eval_home(&[(
+        "home.toml",
+        "[sources.grapes]\nfollow_system = false\n\n[sources.acme]\nurl = \"github:acme/set\"\n",
+    )])
+    .unwrap();
+    let sources = evaluation.declared_sources();
+    assert_eq!(sources["grapes"].url, crate::GRAPES_URL);
+    assert!(!sources["grapes"].follow_system);
+    assert!(sources["acme"].follow_system);
+    let fs = MemFs::new([("home.toml", "[sources.acme]\nfollow_system = true\n")]);
+    assert!(crate::declared_sources(&fs, None).is_empty());
+}
+
+#[test]
+fn only_a_home_follows_the_system() {
+    let error = evaluate(Input {
+        sources: Sources::default(),
+        config: &MemFs::new([(
+            "system.toml",
+            "[sources.acme]\nurl = \"github:acme/set\"\nfollow_system = false\n",
+        )]),
+        kind: ConfigKind::System,
+        user: None,
+        role: None,
+        schema: schema(),
+        modules: &[],
+    })
+    .map_err(|e| e.to_string())
+    .unwrap_err();
+    assert!(
+        error.contains("`follow_system` is for a home's sources"),
+        "{error}"
+    );
+}

@@ -256,8 +256,10 @@ yet. Projects: found from the current directory, with `shell`, `up`, `run`, `add
 `check`, `update` and `why`, and `wrath.local.lock` for what only `wrath.local.toml` adds.
 
 A home of its own, `home.toml` in `~/.config/wrath`: `plan`, `apply`, `add`, `remove`, `status`,
-`history` and `rollback`, built through the agent where the store isn't writable. Not yet: a
-home's `from`, roles, secrets, sources following the system's, and `wrath setup` for other Linux.
+`history` and `rollback`, built through the agent where the store isn't writable. A home
+uses the system's version of grapes and of each source both declare, unless the home's
+`[sources.NAME]` says `follow_system = false`. Not yet: a home's `from`, roles, secrets, and
+`wrath setup` for other Linux.
 
 Not yet: versions (`jq@1.7`), `info`, `update PKG`, `plan --exit-code`, and `--json`
 elsewhere.

@@ -395,7 +395,7 @@ impl Loader<'_> {
         };
         for (name, source) in sources.iter() {
             let name = name.get_ref();
-            let (url, at) = match source_url(name, source, file) {
+            let declared = match source_url(name, source, file, Some(self.kind)) {
                 Ok(found) => found,
                 Err(diagnostic) => {
                     self.diagnostics.push(diagnostic);
@@ -404,14 +404,15 @@ impl Loader<'_> {
             };
             match self.declared.get(name.as_ref()) {
                 None => {
-                    self.declared
-                        .insert(name.to_string(), DeclaredSource { url, at });
+                    self.declared.insert(name.to_string(), declared);
                 }
-                Some(existing) if existing.url == url => {}
+                Some(existing)
+                    if existing.url == declared.url
+                        && existing.follow_system == declared.follow_system => {}
                 Some(existing) => self.diagnostics.push(
                     Diagnostic::error(format!("source `{name}` is defined twice, differently"))
                         .label(existing.at, format!("follows {}", existing.url))
-                        .label(at, format!("follows {url}")),
+                        .label(declared.at, format!("follows {}", declared.url)),
                 ),
             }
         }
@@ -542,6 +543,8 @@ fn invalid_include(span: Span) -> Diagnostic {
 pub struct DeclaredSource {
     pub url: String,
     pub at: Span,
+    /// Whether a home uses the system's version of it, when the system has it too.
+    pub follow_system: bool,
 }
 
 /// Works out which files give defaults: those included as defaults, and everything they include.
@@ -733,12 +736,18 @@ pub fn starting_file(fs: &dyn ConfigFs, role: Option<&str>) -> Result<String, Di
     }
 }
 
-/// The URL of one source, `[sources.NAME]` with `url = "..."`, and where it's written.
+/// Where grapes is when a configuration doesn't say.
+pub const GRAPES_URL: &str = "github:wrath-os/grapes";
+
+/// One source, `[sources.NAME]` with `url = "..."`, and where it's written. Grapes needs no
+/// `url`. A home's sources may say `follow_system = false`; `kind` is `None` where the kind
+/// isn't known yet, which takes it from anything.
 pub(crate) fn source_url(
     name: &str,
     source: &Spanned<DeValue<'_>>,
     file: FileId,
-) -> Result<(String, Span), Diagnostic> {
+    kind: Option<ConfigKind>,
+) -> Result<DeclaredSource, Diagnostic> {
     let span = Span::new(file, source.span());
     if name.is_empty() || name.contains('#') {
         return Err(
@@ -752,20 +761,57 @@ pub(crate) fn source_url(
                 .label(span, "expected `{ url = \"...\" }`"),
         );
     };
-    only_keys(table, &["url"], "a source", file)?;
-    match table.get("url") {
-        Some(url) => match url.get_ref() {
-            DeValue::String(text) => Ok((text.to_string(), Span::new(file, url.span()))),
-            other => Err(Diagnostic::error(format!(
-                "a source's `url` is a string, found {}",
+    let home = kind.is_none_or(|kind| kind == ConfigKind::Home);
+    if !home
+        && let Some((key, _)) = table
+            .iter()
+            .find(|(key, _)| key.get_ref() == "follow_system")
+    {
+        return Err(Diagnostic::error(
+            "`follow_system` is for a home's sources, which can use the system's",
+        )
+        .label(Span::new(file, key.span()), "only in `home.toml`"));
+    }
+    let keys: &[&str] = if home {
+        &["url", "follow_system"]
+    } else {
+        &["url"]
+    };
+    only_keys(table, keys, "a source", file)?;
+    let follow_system = match table.get("follow_system").map(|v| (v.get_ref(), v.span())) {
+        None => true,
+        Some((DeValue::Boolean(follow), _)) => *follow,
+        Some((other, at)) => {
+            return Err(Diagnostic::error(format!(
+                "`follow_system` is true or false, found {}",
                 other.type_str()
             ))
-            .label(
-                Span::new(file, url.span()),
-                "expected a URL such as `github:owner/repo`",
-            )),
+            .label(Span::new(file, at), "expected `true` or `false`"));
+        }
+    };
+    let (url, at) = match table.get("url") {
+        Some(url) => match url.get_ref() {
+            DeValue::String(text) => (text.to_string(), Span::new(file, url.span())),
+            other => {
+                return Err(Diagnostic::error(format!(
+                    "a source's `url` is a string, found {}",
+                    other.type_str()
+                ))
+                .label(
+                    Span::new(file, url.span()),
+                    "expected a URL such as `github:owner/repo`",
+                ));
+            }
         },
-        None => Err(Diagnostic::error(format!("source `{name}` has no `url`"))
-            .label(span, "expected `url = \"...\"`")),
-    }
+        None if name == "grapes" => (GRAPES_URL.to_owned(), span),
+        None => {
+            return Err(Diagnostic::error(format!("source `{name}` has no `url`"))
+                .label(span, "expected `url = \"...\"`"));
+        }
+    };
+    Ok(DeclaredSource {
+        url,
+        at,
+        follow_system,
+    })
 }

@@ -155,10 +155,7 @@ pub struct Built {
 /// store. On a machine the set is recorded, so `clean` keeps it while it's used and while `keep`
 /// links to it.
 pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Result<Built, String> {
-    let work = crate::places::work();
-    if crate::generations::in_machine_store(&work)
-        && rustix::fs::access(&work, rustix::fs::Access::WRITE_OK).is_err()
-    {
+    if through_agent() {
         let (origin, packages) = origins(model, references)?;
         let paths = crate::agent::provide_through(Path::new(AGENT_SOCKET), references, keep)?;
         return Ok(Built {
@@ -173,6 +170,13 @@ pub fn built(model: &Model, references: &[String], keep: Option<&Path>) -> Resul
     }
     let uid = rustix::process::geteuid().as_raw();
     built_for(model, references, uid, keep)
+}
+
+/// Whether this command asks the machine's agent for what goes in the store, which it can't write.
+pub fn through_agent() -> bool {
+    let work = crate::places::work();
+    crate::generations::in_machine_store(&work)
+        && rustix::fs::access(&work, rustix::fs::Access::WRITE_OK).is_err()
 }
 
 /// Where people on a machine ask its agent for packages.
