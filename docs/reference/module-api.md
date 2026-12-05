@@ -102,6 +102,10 @@ Renders a file. With `user`, the path starts with `~/` and the file goes in that
 
 The uids and gids the lock keeps, as `{"users": {name: uid}, "groups": {name: gid}}`. A module that hands out new ones records them all with `ctx.base("ids", ...)`, and the lock keeps them from then on.
 
+### `ctx.needs(path, *, why)`
+
+Says a package the system has must ship `path` among what packages share, such as `share/applications/firefox.desktop`; the system doesn't build without one, and says `why`, such as "`mime.defaults` opens `text/html` with `firefox.desktop`".
+
 ### `ctx.package(name, *, user = ...)`
 
 Adds a package to the system, or with `user`, to that user's packages. `stable#git` is `git` from the source `stable`.

@@ -417,6 +417,31 @@ fn links<'a>(
     })
 }
 
+/// What the model says a package must ship that none of `sharing` does, as what needs each and
+/// the file it wanted.
+fn unmet_needs(lab: &Lab, model: &Value, sharing: &[&str], packages: &Packages) -> Vec<String> {
+    let shipped = |path: &str| {
+        sharing.iter().any(|id| {
+            packages
+                .get(*id)
+                .is_some_and(|package| lab.on_host(&package.path).join(path).exists())
+        })
+    };
+    model["needs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(path, _)| !shipped(path))
+        .flat_map(|(path, whys)| {
+            whys.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |why| format!("{why}, but none of the system's packages ships `{path}`"))
+        })
+        .collect()
+}
+
 /// The files under `from` of each of `ids` that has some, as (path under `from`, file on the
 /// host), the first package's where two have one, as merged links take it.
 fn index_inputs(
@@ -1169,6 +1194,7 @@ fn lower<'a>(
     };
 
     let sharing = sharing(lab, &everything, packages)?;
+    let unmet = unmet_needs(lab, model, &sharing, packages);
 
     let base = "base";
     // Packages whose units, udev rules, D-Bus services and the like join the system, not only
@@ -1463,6 +1489,7 @@ fn lower<'a>(
         actions,
         skipped,
         unfound,
+        unmet,
     })
 }
 
@@ -1588,6 +1615,8 @@ struct Lowered<'a> {
     actions: Vec<Action<'a>>,
     skipped: Vec<String>,
     unfound: Vec<String>,
+    /// What modules say a package must ship that none the system has does, each with why.
+    unmet: Vec<String>,
 }
 
 /// The recipes for the model's packages, and the names no recipe builds, each once.
@@ -2735,6 +2764,8 @@ pub struct System {
     pub skipped: Vec<String>,
     /// Units the model enables that no package the system has provides.
     pub unfound: Vec<String>,
+    /// What modules say a package must ship that none the system has does, each with why.
+    pub unmet: Vec<String>,
     pub outcome: Outcome,
 }
 
@@ -2750,6 +2781,7 @@ fn system_from(
         actions,
         skipped,
         unfound,
+        unmet,
     } = lower(lab, model, kept, packages)?;
     let outcome = realise(lab, db, actions)?;
     Ok(System {
@@ -2757,6 +2789,7 @@ fn system_from(
         generation: outcome.generation.clone(),
         skipped,
         unfound,
+        unmet,
         outcome,
     })
 }
@@ -3607,6 +3640,28 @@ mod tests {
         let again = system_from(&lab, &mut db, &packages, &model, &Kept::plain(&model)).unwrap();
         assert_eq!(again.generation, built.generation);
         assert_eq!(again.outcome.ran, 0);
+    }
+
+    #[test]
+    fn a_file_a_module_needs_is_unmet_until_a_package_the_system_has_ships_it() {
+        let (_dir, lab, packages) = setup();
+        let mut model = model(80, false);
+        let why = "`mime.defaults` opens `text/html` with `web.desktop`";
+        model["needs"] = json!({"share/applications/web.desktop": [why]});
+        let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
+        assert_eq!(
+            lowered.unmet,
+            [format!(
+                "{why}, but none of the system's packages ships `share/applications/web.desktop`"
+            )]
+        );
+        let applications = lab
+            .on_host(&packages["systemd"].path)
+            .join("share/applications");
+        fs::create_dir_all(&applications).unwrap();
+        fs::write(applications.join("web.desktop"), "[Desktop Entry]\n").unwrap();
+        let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
+        assert!(lowered.unmet.is_empty(), "{:?}", lowered.unmet);
     }
 
     #[test]

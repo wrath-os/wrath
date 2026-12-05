@@ -27,7 +27,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 3;
+pub const HOST_API: u32 = 4;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1113,6 +1113,33 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             &mut output.enabled
         };
         enabled.entry(unit.to_owned()).or_default().extend(targets);
+        Ok(NoneType)
+    }
+
+    /// Says a package the system has must ship `path` among what packages share, such as
+    /// `share/applications/firefox.desktop`; the system doesn't build without one, and says
+    /// `why`, such as "`mime.defaults` opens `text/html` with `firefox.desktop`".
+    fn needs<'v>(
+        #[starlark(this)] _this: StarValue<'v>,
+        #[starlark(require = pos)] path: &str,
+        #[starlark(require = named)] why: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let (rendering, at) = rendering(eval)?;
+        if path.starts_with('/') || path.split('/').any(|part| part.is_empty() || part == "..") {
+            let message = format!(
+                "needs `{path}`: a path among what packages share, such as \
+                 `share/applications/firefox.desktop`"
+            );
+            return Err(rendering.invalid(at, message));
+        }
+        rendering
+            .output
+            .borrow_mut()
+            .needs
+            .entry(path.to_owned())
+            .or_default()
+            .insert(why.to_owned());
         Ok(NoneType)
     }
 

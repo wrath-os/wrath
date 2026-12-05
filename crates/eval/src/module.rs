@@ -149,6 +149,9 @@ pub struct Output {
     pub wrappers: BTreeMap<String, Wrapper>,
     /// Packages built differently from how their source builds them, by the name they go by.
     pub builds: BTreeMap<String, Build>,
+    /// Files a package the system has must ship, by their path among what packages share, such
+    /// as `share/applications/firefox.desktop`, each with what needs it.
+    pub needs: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A package built with other options or patches than its source's.

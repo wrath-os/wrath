@@ -253,15 +253,16 @@ pub fn build_generation(model: &Model, test: bool) -> Result<PathBuf, String> {
     }
     let system = wrath_build::graph::system(&repository, &crate::places::work(), &model, &kept)?;
     crate::cache::say_fetched();
-    match missing(&system.skipped, &system.unfound) {
+    match missing(&system.skipped, &system.unfound, &system.unmet) {
         Some(message) => Err(message),
         None => Ok(crate::places::in_store(&system.path)),
     }
 }
 
-/// What a configuration asks for that nothing builds: packages without a recipe, and units no
-/// package provides. A system that silently went without them wouldn't be the one described.
-fn missing(packages: &[String], units: &[String]) -> Option<String> {
+/// What a configuration asks for that nothing builds: packages without a recipe, units no
+/// package provides and files modules need that no package ships. A system that silently went
+/// without them wouldn't be the one described.
+fn missing(packages: &[String], units: &[String], unmet: &[String]) -> Option<String> {
     let mut lines: Vec<String> = packages
         .iter()
         .map(|package| format!("there's no recipe for the package `{package}`"))
@@ -271,6 +272,7 @@ fn missing(packages: &[String], units: &[String]) -> Option<String> {
             .iter()
             .map(|unit| format!("`{unit}` is enabled, but no package the system has provides it")),
     );
+    lines.extend(unmet.iter().cloned());
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
@@ -1641,12 +1643,22 @@ mod tests {
 
     #[test]
     fn a_system_missing_a_package_or_a_unit_isnt_built() {
-        assert_eq!(missing(&[], &[]), None);
-        let message = missing(&["iputils".into()], &["polkit-agent-helper.socket".into()]).unwrap();
+        assert_eq!(missing(&[], &[], &[]), None);
+        let unmet = "`mime.defaults` opens `text/html` with `web.desktop`, but none of the \
+                     system's packages ships `share/applications/web.desktop`";
+        let message = missing(
+            &["iputils".into()],
+            &["polkit-agent-helper.socket".into()],
+            &[unmet.into()],
+        )
+        .unwrap();
         assert_eq!(
             message,
-            "there's no recipe for the package `iputils`\n\
-             `polkit-agent-helper.socket` is enabled, but no package the system has provides it"
+            format!(
+                "there's no recipe for the package `iputils`\n\
+                 `polkit-agent-helper.socket` is enabled, but no package the system has provides \
+                 it\n{unmet}"
+            )
         );
     }
 

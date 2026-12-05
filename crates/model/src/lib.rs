@@ -61,6 +61,9 @@ pub struct Model {
     pub wrappers: BTreeMap<String, Wrapper>,
     /// Packages built differently from how their source builds them, by the name they go by.
     pub builds: BTreeMap<String, Build>,
+    /// Files a package the system has must ship, by their path among what packages share, each
+    /// with what needs it.
+    pub needs: BTreeMap<String, BTreeSet<String>>,
     /// The source of the platform the system builds on, or `None` for wrath's own modules.
     pub platform: Option<String>,
 }
@@ -221,6 +224,7 @@ impl Model {
             for (ours, theirs) in [
                 (&mut model.enabled, &output.enabled),
                 (&mut model.enabled_user, &output.enabled_user),
+                (&mut model.needs, &output.needs),
             ] {
                 for (unit, targets) in theirs {
                     ours.entry(unit.clone())
@@ -449,6 +453,11 @@ impl Model {
         {
             let settings = self.setting_files.iter().cloned().map(Value::Str).collect();
             fields.insert("setting_files".to_owned(), Value::List(settings));
+        }
+        if !self.needs.is_empty()
+            && let Value::Table(fields) = &mut model
+        {
+            fields.insert("needs".to_owned(), enabled_value(&self.needs));
         }
         if !self.caches.is_empty()
             && let Value::Table(fields) = &mut model

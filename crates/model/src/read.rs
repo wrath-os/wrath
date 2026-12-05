@@ -53,6 +53,10 @@ impl Model {
             enabled_user: read_enabled(field("enabled_user")?)?,
             wrappers: read_wrappers(field("wrappers")?)?,
             builds: read_builds(field("builds")?)?,
+            needs: match fields.get("needs") {
+                None => BTreeMap::new(),
+                Some(value) => read_enabled(value)?,
+            },
             caches: match fields.get("caches") {
                 None => BTreeMap::new(),
                 Some(value) => read_caches(value)?,
