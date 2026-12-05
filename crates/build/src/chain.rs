@@ -1512,7 +1512,11 @@ impl Sources {
         if !on_the_web(url) {
             return Err(format!("{url}: a source is fetched over https or http"));
         }
-        eprintln!("  fetch  {}", url.rsplit('/').next().unwrap_or(url));
+        // The whole URL: its last part alone, such as a Go module's `v1.2.9.zip`, says little.
+        eprintln!(
+            "  fetch  {}",
+            url.split_once("://").map_or(url, |(_, rest)| rest)
+        );
         let partial = dir.join(format!("partial.{}", std::process::id()));
         run_host(
             Command::new("curl")
@@ -1520,7 +1524,8 @@ impl Sources {
                 // Never a local file, SSH or another protocol, even where a redirect points.
                 .args(["--proto", &format!("={WEB_PROTOCOLS}")])
                 .args(["--proto-redir", &format!("={WEB_PROTOCOLS}")])
-                .args(["--max-time", "1800", "--retry", "3", "--output"])
+                // Five tries over about half a minute outlast a network still coming up.
+                .args(["--max-time", "1800", "--retry", "5", "--output"])
                 .arg(&partial)
                 .arg(url),
             &format!("downloading {url}"),
