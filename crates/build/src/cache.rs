@@ -880,7 +880,7 @@ fn materialize_from(
     caches: &[Location],
     trusted: &[TrustedKey],
 ) -> Result<(), String> {
-    let Some((id, kept, archived)) = fetchable(lab, path) else {
+    let Some((id, kept, archived)) = fetchable(lab, path).or_else(|| found_again(lab, path)) else {
         return Ok(());
     };
     let name = path.name().unwrap_or(path.hash());
@@ -902,8 +902,32 @@ fn materialize_from(
     let mut fetched = FETCHED.lock().expect("what was fetched is writable");
     *fetched = (fetched.0 + 1, fetched.1 + archived.size);
     drop(fetched);
-    let _ = fs::remove_file(fetchable_record(lab, path.hash()));
+    // Its record stays: it counts for nothing while the path is here, and fetches it again once
+    // `clean` takes the path away and something needs it.
     Ok(())
+}
+
+/// What a kept trace says of `path`, when one names it and no record does: a path fetched
+/// before its record was kept, and cleaned away since. Found, the record is written again.
+fn found_again(lab: &Lab, path: &StorePath) -> Option<(String, Kept, Archived)> {
+    if lab.on_host(path).exists() {
+        return None;
+    }
+    let hash = path.hash().as_bytes();
+    let found = fs::read_dir(lab.work.join("traces"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            fs::read(entry.path()).is_ok_and(|bytes| memchr::memmem::find(&bytes, hash).is_some())
+        })
+        .find_map(|entry| {
+            let id = entry.file_name().into_string().ok()?;
+            let kept = Kept::read(lab, &id)?;
+            let archived = kept.signed.trace().ok()?.paths.remove(path.hash())?;
+            Some((id, kept, archived))
+        })?;
+    let _ = write_whole(&fetchable_record(lab, path.hash()), found.0.as_bytes());
+    Some(found)
 }
 
 /// How many paths are fetched at once: enough to keep a link busy while each waits on its
@@ -1869,8 +1893,19 @@ mod tests {
         materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
         let file = fresh.work.join("store").join(PATH).join("bin/hello");
         assert_eq!(fs::read_to_string(file).unwrap(), "#!/bin/sh\necho hello\n");
-        assert!(!fetchable_record(&fresh, PATH).exists());
         assert_eq!(traced(&fresh, &path), None);
+        // Cleaned away, it's fetched again when something needs it.
+        fs::remove_dir_all(fresh.on_host(&path)).unwrap();
+        assert_eq!(traced(&fresh, &path), Some((cache.shown(), size)));
+        materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
+        assert!(fresh.on_host(&path).exists());
+        // As it is when its record went once it was fetched: the kept trace still names it.
+        fs::remove_dir_all(fresh.on_host(&path)).unwrap();
+        fs::remove_file(fetchable_record(&fresh, PATH)).unwrap();
+        assert_eq!(traced(&fresh, &path), None);
+        materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
+        assert!(fresh.on_host(&path).exists());
+        assert!(fetchable_record(&fresh, PATH).exists());
     }
 
     #[test]
