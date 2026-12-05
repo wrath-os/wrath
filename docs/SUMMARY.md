@@ -8,6 +8,7 @@
 - [Installing](installing.md)
 - [Setting up a machine](setting-up.md)
 - [Packages](packages.md)
+- [A home of your own](homes.md)
 - [Projects](projects.md)
 
 # Extending it

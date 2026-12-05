@@ -12,25 +12,25 @@ use wrath_model::{Model, package_source};
 
 use crate::{evaluate, run};
 
-/// Adds `packages` to the system's packages, or to `home`'s, and locks them. Nothing is kept
+/// Adds `packages` to the system's packages, or to `user`'s, and locks them. Nothing is kept
 /// when they can't be locked, such as a package that doesn't exist.
 pub fn add(
     config: &Path,
     modules: &Path,
-    home: Option<&str>,
+    user: Option<&str>,
     packages: &[String],
 ) -> Result<ExitCode, String> {
     let Some(evaluation) = evaluate(config, modules) else {
         return Ok(ExitCode::FAILURE);
     };
-    let option = packages_option(&evaluation, home)?;
+    let option = packages_option(config, &evaluation, user)?;
     let current = strings(&evaluation.options()[&option].value);
     let mut edits = Edits::default();
     let mut names = Vec::new();
     for reference in packages {
         let name = package_name(&evaluation, config, &mut edits, reference)?;
         if current.contains(&name) || names.contains(&name) {
-            println!("{name} is already in {option}");
+            println!("{name} is already in {}", named(config, &option));
         } else {
             names.push(name);
         }
@@ -51,32 +51,36 @@ pub fn add(
     let (file, change) = match config_sites(&evaluation, &option).find(|listed| !listed.shared) {
         Some(listed) => (listed.file, Change::Extend(listed.span)),
         None => {
-            let (file, keys) = starting_file(config, home);
+            let (file, keys) = starting_file(config, user);
             (file, Change::Insert(keys))
         }
     };
     edits.packages(&file, change, &names);
     let shown = shown_path(config, &file);
-    println!("added {} to {option} in {shown}", names.join(", "));
+    println!(
+        "added {} to {} in {shown}",
+        names.join(", "),
+        named(config, &option)
+    );
     edits.apply_and_lock(config, modules)
 }
 
-/// Removes `packages` from the system's packages, or from `home`'s, wherever the configuration
+/// Removes `packages` from the system's packages, or from `user`'s, wherever the configuration
 /// sets them, and locks again.
 pub fn remove(
     config: &Path,
     modules: &Path,
-    home: Option<&str>,
+    user: Option<&str>,
     packages: &[String],
 ) -> Result<ExitCode, String> {
     let Some(evaluation) = evaluate(config, modules) else {
         return Ok(ExitCode::FAILURE);
     };
-    let option = packages_option(&evaluation, home)?;
+    let option = packages_option(config, &evaluation, user)?;
     let sites: Vec<_> = config_sites(&evaluation, &option).collect();
     let current = strings(&evaluation.options()[&option].value);
     if let Some(missing) = packages.iter().find(|package| !current.contains(package)) {
-        return Err(format!("`{missing}` isn't in {option}"));
+        return Err(format!("`{missing}` isn't in {}", named(config, &option)));
     }
     let mut edits = Edits::default();
     let mut excluded = Vec::new();
@@ -110,7 +114,7 @@ pub fn remove(
     if !excluded.is_empty() {
         excluded.sort();
         excluded.dedup();
-        let (file, keys) = starting_file(config, home);
+        let (file, keys) = starting_file(config, user);
         println!(
             "removed {} with `{{ remove = [...] }}` in {}, leaving the shared file alone",
             excluded.join(", "),
@@ -121,9 +125,29 @@ pub fn remove(
     edits.apply_and_lock(config, modules)
 }
 
-/// The option that holds the packages: `packages`, or a user's `users.<name>.packages`.
-fn packages_option(evaluation: &Evaluation, home: Option<&str>) -> Result<OptionPath, String> {
-    let option = match home {
+/// The option for the packages to change: the system's, or `user`'s in the system's configuration.
+/// In a home, the option is its owner's, under `users` like the rest of it.
+fn packages_option(
+    config: &Path,
+    evaluation: &Evaluation,
+    user: Option<&str>,
+) -> Result<OptionPath, String> {
+    let owner;
+    let user = match user {
+        Some(_) if crate::is_home(config) => {
+            return Err(
+                "`--user` names someone in the system's configuration; in your home, \
+                 `wrath add` and `wrath remove` change your own packages"
+                    .into(),
+            );
+        }
+        None if crate::is_home(config) => {
+            owner = std::env::var("USER").map_err(|_| "`USER` isn't set".to_owned())?;
+            Some(owner.as_str())
+        }
+        user => user,
+    };
+    let option = match user {
         Some(user) => OptionPath::root()
             .child("users")
             .child(user)
@@ -133,10 +157,21 @@ fn packages_option(evaluation: &Evaluation, home: Option<&str>) -> Result<Option
     if evaluation.options().contains_key(&option) {
         return Ok(option);
     }
-    Err(match home {
+    Err(match user {
         Some(user) => format!("there's no user `{user}` in the configuration"),
         None => "the configuration has no `packages` option; is the packages module there?".into(),
     })
+}
+
+/// `option` as the configuration writes it: in a home, without its owner's `users.NAME`.
+fn named(config: &Path, option: &OptionPath) -> String {
+    let full = option.to_string();
+    match std::env::var("USER") {
+        Ok(owner) if crate::is_home(config) => full
+            .strip_prefix(&format!("users.{owner}."))
+            .map_or_else(|| full.clone(), str::to_owned),
+        _ => full,
+    }
 }
 
 /// A list of packages in one of the configuration's files.
@@ -172,13 +207,14 @@ fn config_sites<'a>(
 /// The starting file that holds the packages, and the key in it: the user's own file when there
 /// is one, or the role's file or `system.toml`. Packages go here when no starting file lists any
 /// yet, and so do removals of what shared files add.
-fn starting_file(config: &Path, home: Option<&str>) -> (PathBuf, Vec<String>) {
+fn starting_file(config: &Path, user: Option<&str>) -> (PathBuf, Vec<String>) {
     let start = match crate::role(config) {
         Some(role) => config.join("roles").join(format!("{role}.toml")),
         None if crate::is_project(config) => crate::project::starting_file(config),
+        None if crate::is_home(config) => config.join(crate::home::HOME_FILE),
         None => config.join("system.toml"),
     };
-    match home {
+    match user {
         Some(user) => {
             let own = config.join("users").join(format!("{user}.toml"));
             if own.exists() {

@@ -582,6 +582,55 @@ const MECHANISM_PACKAGES: &[&str] = &[
     "util-linux",
 ];
 
+/// A home of its own as [`store_tree`] takes it (0053): what the system's build makes for
+/// `user` under `users/NAME`, links to their programs in `bin` and their files and units in
+/// `files`, at the top of the tree. `home` is the model's entry for them in `homes`, and
+/// `packages` has every package it names, which the store at `work` holds. Files are written in
+/// `scratch` as they're made.
+pub fn home_tree(
+    work: &Path,
+    scratch: &Path,
+    user: &str,
+    home: &Value,
+    packages: &Packages,
+) -> Result<(Value, Map<String, Value>), String> {
+    let lab = Lab::new(work);
+    let objects = Objects(scratch.to_path_buf());
+    let mut skipped = Vec::new();
+    let actions = home_actions(&lab, user, home, &[], &mut skipped, packages)?;
+    if let Some(missing) = skipped.first() {
+        return Err(format!(
+            "there's no package `{missing}` to put in {user}'s home"
+        ));
+    }
+    let root = format!("users/{user}/");
+    let mut entries = Entries::new();
+    for action in actions {
+        for (path, entry) in (action.run)(&objects)? {
+            let path = path.strip_prefix(&root).unwrap_or(&path).to_owned();
+            if entries
+                .get(&path)
+                .is_some_and(|existing| *existing != entry)
+            {
+                return Err(format!(
+                    "`{path}` comes from two places with different contents"
+                ));
+            }
+            entries.insert(path, entry);
+        }
+    }
+    let mut texts = Map::new();
+    for entry in entries.values() {
+        if let Entry::File { object, .. } = entry {
+            let file = objects.0.join(object);
+            let text = fs::read_to_string(&file).map_err(with_path(&file))?;
+            texts.insert(object.clone(), json!(text));
+        }
+    }
+    let entries = serde_json::to_value(&entries).map_err(|e| e.to_string())?;
+    Ok((entries, texts))
+}
+
 /// What makes a user's home, under `users/NAME` in the generation: links to the programs of
 /// their packages in `bin`, and their files, units among them, in `files`, which wrath on the
 /// machine links into the home. Packages no recipe builds join `skipped`.

@@ -43,7 +43,7 @@ $ wrath apply
 anything new. A name no recipe has is refused before anything's written, with the closest one
 there is, and `check` and `plan` catch one written by hand the same way.
 
-`wrath add --home john lazygit` adds it to john's packages instead, which only end up on their
+`wrath add --user john lazygit` adds it to john's packages instead, which only end up on their
 `PATH`. `wrath remove jq` takes it out again.
 
 ## Trying one without installing it

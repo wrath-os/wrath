@@ -5,6 +5,8 @@
 ## Options every command takes
 
 - `-C, --config <DIR|URL>`: The configuration to act on: a directory, or a URL such as `github:owner/repo//dir`, read as it is [default: the system's, in /etc/wrath]
+- `--home`: Act on your home of your own, wherever the command runs
+- `--system`: Act on the system's configuration, wherever the command runs
 - `--role <NAME>`: The role to act as, for a configuration with kinds of machines in `roles/`
 - `--json`: Print data as JSON instead of text, where a command supports it
 - `-v, --verbose`: Show everything each build prints, as it prints it, and how long each step took
@@ -158,7 +160,7 @@ wrath add [OPTIONS] <PACKAGES>...
 ```
 
 - `<PACKAGES>...`: The packages, such as `jq` and `ripgrep`
-- `--home <USER>`: Add them to this user's packages instead of the system's
+- `--user <USER>`: Add them to this user's packages in the system's configuration
 
 ## `wrath remove`
 
@@ -169,7 +171,7 @@ wrath remove [OPTIONS] <PACKAGES>...
 ```
 
 - `<PACKAGES>...`: The packages, as the configuration names them
-- `--home <USER>`: Remove them from this user's packages instead of the system's
+- `--user <USER>`: Remove them from this user's packages in the system's configuration
 
 ## `wrath install`
 
@@ -186,7 +188,7 @@ wrath install [OPTIONS]
 - `--key-passphrase-file <FILE>`: A file with that passphrase, instead of asking for it
 - `--target <TARGET>`: Where the new system is mounted while it's installed
 - `--wipe`: Erase disks that have partitions already
-- `--system <PATH>`: A system already built and in /wrath/store, to install instead of building one [default: the one an image of a configuration with disks carries to install]
+- `--built <PATH>`: A system already built and in /wrath/store, to install instead of building one [default: the one an image of a configuration with disks carries to install]
 - `-y, --yes`: Go ahead without asking
 
 ## `wrath update`

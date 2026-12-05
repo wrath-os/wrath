@@ -1,0 +1,96 @@
+# A home of your own
+
+Your programs, dotfiles and services can live in a configuration of your own, which you apply
+yourself, without sudo. It's the same language as the system's: `home.toml` holds what
+`[users.you]` would in the system's configuration, at the top level.
+
+```toml
+# ~/.config/wrath/home.toml
+packages = ["ripgrep", "helix", "jq"]
+
+[environment]
+EDITOR = "hx"
+
+[programs.git]
+enable = true
+name = "Ada Lovelace"
+email = "ada@example.org"
+
+[files."~/.config/helix/config.toml"]
+format = "toml"
+settings = { theme = "onedark", editor = { line-number = "relative" } }
+
+[services.syncthing]
+command = ["syncthing", "serve", "--no-browser"]
+```
+
+```console
+$ wrath plan
+home /home/ada/.config/wrath
+packages
+  + helix (tier: live)
+  + jq (tier: live)
+  + ripgrep (tier: live)
+files
+  + ~/.config/environment.d/60-wrath.conf (tier: live)
+  + ~/.config/git/config (tier: live)
+  + ~/.config/helix/config.toml (tier: live)
+  + ~/.config/wrath/session.sh (tier: live)
+services
+  + syncthing.service (tier: restart)
+$ wrath apply
+...
+home generation 1 is current
+```
+
+The first line says which configuration a command acts on, so it's always clear whether it's
+your home or the system.
+
+## Which configuration a command acts on
+
+With nothing given, wrath picks, in this order:
+
+1. the directory given with `-C`
+2. the project you're in
+3. the system, when root runs it
+4. your home, for anyone else who has `~/.config/wrath/home.toml`
+
+`--home` and `--system` pick one from anywhere: `wrath plan --system` shows what the system would
+do, without sudo. Root has no home, so `sudo wrath --home` is refused. Someone without a home
+of their own acts on the system as before.
+
+## The verbs
+
+A home has the same verbs as the system:
+
+- `wrath plan` and `wrath apply` show and switch to what the configuration says
+- `wrath add ripgrep` and `wrath remove jq` change the home's `packages` and lock them
+- `wrath status` says which home generation is current
+- `wrath history` lists the generations, and `wrath rollback` goes back to the one before, or to
+  `wrath rollback N`
+
+`try` and `--boot` are for the system; a home switches with `apply`.
+
+## Where things go
+
+Each apply makes a generation, linked under `~/.local/state/wrath/home/generations`, with
+`current` pointing at the one in use. Its programs are in `current/bin`, which comes first on
+`PATH` from your next login, before what the system gives you. Files are linked into your home
+through `current`, so a rollback changes them all at once.
+
+A file of your own that was there before is left alone, and `apply` says so. To have wrath take
+it over, move yours aside and apply again.
+
+Services start in your user's service manager when you apply, and restart when they change.
+Over ssh without a session they start at your next login.
+
+## On a wrath machine
+
+Packages come from the machine's store. When you can't write it, wrath asks the machine's agent
+to build or fetch them and to keep your home's generation, so nobody needs sudo. The system
+configuration lets people do this with the agent's `provide.people`.
+
+Configuring someone under `[users.NAME]` in the system's configuration still works, and
+`wrath add --user NAME jq` adds to their packages there. Both can be used at once: the system's
+files for a user and their own home's are linked side by side. Where both have the same file,
+the one linked first stays and the other is left out, with a note saying so.

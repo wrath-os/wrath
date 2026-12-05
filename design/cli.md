@@ -25,8 +25,12 @@ A command acts on one configuration, its context, found in this order:
    `github:johnae/machines//framework`. A configuration from a URL is read as it is, at its newest
    commit, and its lock is never written (0040).
 2. The nearest directory upwards with a `wrath.toml`, a project.
-3. Where the running system upgrades from, its `updates.from`, when it names one.
-4. The system's configuration in `/etc/wrath`, when it has `system.toml` or `roles/` (0051).
+3. For anyone but root, their home of their own, `~/.config/wrath/home.toml` (0053).
+4. Where the running system upgrades from, its `updates.from`, when it names one.
+5. The system's configuration in `/etc/wrath`, when it has `system.toml` or `roles/` (0051).
+
+`--home` and `--system` pick the home or the system from anywhere, even in a project; root has
+no home, so `--home` is refused for it.
 
 ```console
 $ wrath plan
@@ -118,7 +122,7 @@ Packages:
 | `wrath run PKG [-- ARGS]` | Runs a package without installing it |
 | `wrath shell [PKG...]` | A shell with those packages; with none in a project, the project's environment |
 | `wrath up` | Runs a project's services, in dependency order, until you stop them |
-| `wrath add PKG...` | Adds packages to the configuration and locks them; `--home USER` for a user's own |
+| `wrath add PKG...` | Adds packages to the configuration and locks them; `--user USER` for a user's packages |
 | `wrath remove PKG...` | Removes them |
 | `wrath search [TEXT...]` | Finds packages by name and description, in the grapes the configuration pins |
 | `wrath info PKG` | Versions, where each comes from, what's installed and what a change would download (not built yet) |
@@ -251,8 +255,9 @@ elsewhere (`apply PATH`), which shows its plan and asks but whose requirements a
 yet. Projects: found from the current directory, with `shell`, `up`, `run`, `add`, `remove`,
 `check`, `update` and `why`, and `wrath.local.lock` for what only `wrath.local.toml` adds.
 
-A home of its own, `home.toml` in `~/.config/wrath`, isn't supported for now: a user's
-packages and files go under `[users.NAME]` in the system's configuration.
+A home of its own, `home.toml` in `~/.config/wrath`: `plan`, `apply`, `add`, `remove`, `status`,
+`history` and `rollback`, built through the agent where the store isn't writable. Not yet: a
+home's `from`, roles, secrets, sources following the system's, and `wrath setup` for other Linux.
 
 Not yet: versions (`jq@1.7`), `info`, `update PKG`, `plan --exit-code`, and `--json`
 elsewhere.

@@ -354,7 +354,7 @@ fn add_and_remove_refuse_what_they_cant_do_before_changing_anything() {
     let stderr = String::from_utf8_lossy(&unknown.stderr);
     assert!(stderr.contains("there's no source `stabel`"), "{stderr}");
 
-    let nobody = wrath(&["add", "-C", dir, "--home", "nobody", "jq"]);
+    let nobody = wrath(&["add", "-C", dir, "--user", "nobody", "jq"]);
     let stderr = String::from_utf8_lossy(&nobody.stderr);
     assert!(stderr.contains("there's no user `nobody`"), "{stderr}");
 
@@ -566,22 +566,6 @@ fn an_apply_record_keeps_the_module_and_library_code_its_origins_point_into() {
         let path = grapes().join("modules").join(file);
         let on_disk = std::fs::read_to_string(path).unwrap();
         assert_eq!(text.as_str().unwrap(), on_disk, "{file}");
-    }
-}
-
-#[test]
-fn a_home_of_its_own_is_refused_and_points_at_the_system_configuration() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("home.toml"), "packages = [\"jq\"]\n").unwrap();
-    for command in ["plan", "apply", "status"] {
-        let output = wrath(&[command, "-C", dir.path().to_str().unwrap()]);
-
-        assert!(!output.status.success(), "{command}");
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            stderr.contains("isn't supported for now") && stderr.contains("[users.NAME]"),
-            "{stderr}"
-        );
     }
 }
 

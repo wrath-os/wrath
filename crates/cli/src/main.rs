@@ -24,6 +24,7 @@ mod edit;
 mod facts;
 mod fetch;
 mod generations;
+mod home;
 mod homes;
 mod host;
 mod install;
@@ -70,6 +71,12 @@ struct Cli {
     /// as it is [default: the system's, in /etc/wrath]
     #[arg(short = 'C', long = "config", global = true, value_name = "DIR|URL")]
     config: Option<PathBuf>,
+    /// Act on your home of your own, wherever the command runs
+    #[arg(long = "home", global = true, conflicts_with_all = ["config", "system_config"])]
+    home_config: bool,
+    /// Act on the system's configuration, wherever the command runs
+    #[arg(long = "system", global = true, conflicts_with = "config")]
+    system_config: bool,
     /// Where the configuration came from, as `apply --host` passes it to the machine
     #[arg(long, global = true, hide = true)]
     config_from: Option<String>,
@@ -250,18 +257,18 @@ enum Command {
         /// The packages, such as `jq` and `ripgrep`
         #[arg(required = true)]
         packages: Vec<String>,
-        /// Add them to this user's packages instead of the system's
+        /// Add them to this user's packages in the system's configuration
         #[arg(long, value_name = "USER")]
-        home: Option<String>,
+        user: Option<String>,
     },
     /// Remove packages from the configuration
     Remove {
         /// The packages, as the configuration names them
         #[arg(required = true)]
         packages: Vec<String>,
-        /// Remove them from this user's packages instead of the system's
+        /// Remove them from this user's packages in the system's configuration
         #[arg(long, value_name = "USER")]
-        home: Option<String>,
+        user: Option<String>,
     },
     /// Lay out a machine's disks and install the configuration on them, from a live system
     Install {
@@ -291,7 +298,7 @@ enum Command {
         wipe: bool,
         /// A system already built and in /wrath/store, to install instead of building one [default:
         /// the one an image of a configuration with disks carries to install]
-        #[arg(long, value_name = "PATH")]
+        #[arg(long = "built", value_name = "PATH")]
         system: Option<PathBuf>,
         /// Go ahead without asking
         #[arg(short, long)]
@@ -506,6 +513,14 @@ fn main() -> ExitCode {
 fn run() -> ExitCode {
     let mut cli = Cli::parse();
     ROLE.set(cli.role.clone()).expect("the role is set once");
+    let wanted = match (cli.home_config, cli.system_config) {
+        (true, _) => Wanted::Home,
+        (_, true) => Wanted::System,
+        _ => Wanted::Found,
+    };
+    WANTED
+        .set(wanted)
+        .expect("the configuration wanted is set once");
     if let Some(given) = &cli.config_from {
         match config_from::ConfigFrom::from_arg(given) {
             Some(from) => config_from::set(from),
@@ -516,7 +531,7 @@ fn run() -> ExitCode {
         }
     }
     // With no configuration given, a machine that follows a URL acts on it.
-    let follows = (cli.config.is_none() && current_project().is_none())
+    let follows = (cli.config.is_none() && current_project().is_none() && !acts_on_home())
         .then(config_from::running_follows)
         .flatten();
     if let Some(follows) = &follows {
@@ -688,7 +703,25 @@ fn run() -> ExitCode {
     let config = || config_dir(cli.config.as_deref());
     // Commands that switch the machine, which a project has nothing to do with.
     let machine = || config().and_then(|config| refuse_project(&config).map(|()| config));
+    // A home has its own generations, so the verbs about them act on its.
+    let on_home = match cli.config.as_deref() {
+        Some(config) => is_home(config),
+        None => acts_on_home(),
+    };
     let result = match cli.command {
+        Command::Plan { .. } if on_home => {
+            machine().and_then(|config| match model(&config, &modules) {
+                Some(model) => home::plan(&model),
+                None => Ok(ExitCode::FAILURE),
+            })
+        }
+        Command::Status if on_home => machine().and_then(|_| home::status()),
+        Command::History { generations } if on_home && generations.is_empty() => {
+            machine().and_then(|_| home::history())
+        }
+        Command::Rollback { generation } if on_home => {
+            machine().and_then(|_| home::rollback(generation))
+        }
         // Stays offline: what the newest commit would change is for `plan`.
         Command::Status if let Some(follows) = &follows => {
             generations::warn_degraded();
@@ -891,11 +924,11 @@ fn run() -> ExitCode {
                 cache::use_running(&model.caches);
                 run::provide(&model, &packages, uid, keep.as_deref(), fetch_only)
             }),
-        Command::Add { packages, home } => {
-            config().and_then(|config| edit::add(&config, &modules, home.as_deref(), &packages))
+        Command::Add { packages, user } => {
+            config().and_then(|config| edit::add(&config, &modules, user.as_deref(), &packages))
         }
-        Command::Remove { packages, home } => {
-            config().and_then(|config| edit::remove(&config, &modules, home.as_deref(), &packages))
+        Command::Remove { packages, user } => {
+            config().and_then(|config| edit::remove(&config, &modules, user.as_deref(), &packages))
         }
         Command::Install {
             disks,
@@ -1089,6 +1122,30 @@ static REPOSITORY: OnceLock<PathBuf> = OnceLock::new();
 /// The role this machine runs, looked up the first time a command needs it.
 static MACHINE_ROLE: OnceLock<Option<String>> = OnceLock::new();
 
+/// Which configuration `--home` or `--system` asked for, when one did.
+static WANTED: OnceLock<Wanted> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Found,
+    Home,
+    System,
+}
+
+/// Whether, with no configuration given and outside a project, the command acts on the home of
+/// whoever runs it: with `--home`, or for anyone but root who has one (0053).
+fn acts_on_home() -> bool {
+    match WANTED.get().copied().unwrap_or(Wanted::Found) {
+        Wanted::Home => true,
+        Wanted::System => false,
+        Wanted::Found => {
+            current_project().is_none()
+                && !rustix::process::getuid().is_root()
+                && home::find().is_some()
+        }
+    }
+}
+
 pub(crate) fn locked() -> bool {
     LOCKED.get().copied().unwrap_or(false)
 }
@@ -1135,7 +1192,11 @@ fn config_dir(given: Option<&Path>) -> Result<PathBuf, String> {
     if is_project(&config) {
         eprintln!("{}", project::header(&config));
     } else {
-        let kind = if given.is_some() { "config" } else { "system" };
+        let kind = match given {
+            _ if is_home(&config) => "home",
+            Some(_) => "config",
+            None => "system",
+        };
         match given_role() {
             Some(role) => eprintln!("{kind} {shown}, role {role}"),
             None => eprintln!("{kind} {shown}"),
@@ -1144,10 +1205,25 @@ fn config_dir(given: Option<&Path>) -> Result<PathBuf, String> {
     Ok(config)
 }
 
-/// The configuration a command acts on: the one given, the project it runs in, or the system's.
+/// The configuration a command acts on: the one given, the project it runs in, the home of
+/// whoever runs it (see [`acts_on_home`]), or the system's. `--home` and `--system` skip the
+/// project.
 fn find_config(given: Option<&Path>) -> Result<PathBuf, String> {
+    let wanted = WANTED.get().copied().unwrap_or(Wanted::Found);
+    if wanted == Wanted::Home && rustix::process::getuid().is_root() {
+        return Err("root has no home of its own; `--home` is for the person running wrath".into());
+    }
+    if given.is_none() && acts_on_home() {
+        return home::find().ok_or_else(|| {
+            format!(
+                "you have no home of your own here; `~/{}/home.toml` starts one",
+                home::DEFAULT
+            )
+        });
+    }
     let found = match given {
         Some(_) => None,
+        None if wanted == Wanted::System => None,
         None => current_project(),
     };
     let config = given
@@ -1162,13 +1238,6 @@ fn find_config(given: Option<&Path>) -> Result<PathBuf, String> {
     if given.is_none() && found.is_none() && !config_from::holds_configuration(config) {
         return Err(no_system_configuration());
     }
-    if is_home(config) {
-        return Err(format!(
-            "{}: a home of its own, in `home.toml`, isn't supported for now; configure the \
-             user under `[users.NAME]` in the system's configuration instead",
-            config.display()
-        ));
-    }
     Ok(config.to_path_buf())
 }
 
@@ -1180,7 +1249,7 @@ fn no_system_configuration() -> String {
     )
 }
 
-fn is_home(config: &Path) -> bool {
+pub(crate) fn is_home(config: &Path) -> bool {
     wrath_eval::kind_of(&wrath_eval::DirFs::new(config)) == wrath_eval::ConfigKind::Home
 }
 
@@ -2156,6 +2225,15 @@ fn switch(
     };
     if !packages_known(&evaluation, &model) {
         return Ok(ExitCode::FAILURE);
+    }
+    if is_home(&config) {
+        return match how {
+            Switch::Apply => home::apply(&model, yes),
+            _ => Err(
+                "a home switches with `wrath apply`; `try` and `--boot` are for the system"
+                    .to_owned(),
+            ),
+        };
     }
     let record = machine::prepare(
         &config,
