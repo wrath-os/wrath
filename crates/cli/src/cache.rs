@@ -122,13 +122,6 @@ pub fn run(
                 crate::counted(pushed.traces, "build"),
                 crate::counted(pushed.archives, "store path")
             );
-            // A cache from before paths were signed on their own gets theirs with its next push.
-            if let Some(older) = pushed.infos.checked_sub(pushed.archives).filter(|&n| n > 0) {
-                println!(
-                    "signed {} it had already, so machines fetch them by name",
-                    crate::counted(older, "store path")
-                );
-            }
             if !pushed.disagreeing.is_empty() {
                 crate::style::warning(&format!(
                     "the cache has {} signed by {} that say something else, kept as they were: {}",

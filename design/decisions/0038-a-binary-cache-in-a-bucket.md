@@ -181,9 +181,9 @@ trust scoped per cache; and normalized archives.
 
 Each path is also signed on its own under `infos/<address>/<signer>`, so a machine that knows
 only a path's name fetches it, as a binary cache elsewhere answers by path: one `clean` took away,
-or one only a reference names. A path's record of which trace named it stays after it's fetched,
-and a path with none is looked for in the traces kept. A cache gets infos for what it already has
-with its next push, and `cache clean` removes them with their archives.
+or one only a reference names, or one whose build a key no longer trusted signed. A path's record
+of which trace named it stays after it's fetched. A push signs any path the cache lacks an info
+for, and `cache clean` removes infos with their archives.
 
 ## Open
 
