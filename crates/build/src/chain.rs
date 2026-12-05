@@ -3552,12 +3552,11 @@ fn forget_references(lab: &Lab, path: &StorePath) -> Result<(), String> {
 pub fn references_of(lab: &Lab, path: &StorePath) -> Result<Vec<StorePath>, String> {
     let record = references_record(lab, path);
     if let Ok(text) = fs::read_to_string(&record) {
-        return Ok(text.lines().map(StorePath::from_hash).collect());
+        let found = others(lab, path, text.lines());
+        return Ok(found.iter().map(|e| StorePath::from_hash(e)).collect());
     }
-    let found: Vec<String> = references(&lab.on_host(path))?
-        .into_keys()
-        .filter(|hash| hash != path.hash())
-        .collect();
+    let scanned = references(&lab.on_host(path))?;
+    let found = others(lab, path, scanned.keys().map(String::as_str));
     let text: String = found.iter().map(|hash| format!("{hash}\n")).collect();
     // A record that can't be written is only a scan to do again next time.
     let temporary = record.with_extension(format!("tmp{}", std::process::id()));
@@ -3571,6 +3570,32 @@ pub fn references_of(lab: &Lab, path: &StorePath) -> Result<Vec<StorePath>, Stri
         .iter()
         .map(|hash| StorePath::from_hash(hash))
         .collect())
+}
+
+/// The entries `found` names, each [`resolved`] once, other than `path` itself.
+fn others<'a>(lab: &Lab, path: &StorePath, found: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let entries: BTreeSet<String> = found
+        .map(|entry| resolved(lab, entry))
+        .filter(|entry| entry != path.hash())
+        .collect();
+    entries.into_iter().collect()
+}
+
+/// The store entry `entry` names. Where a name ends is a guess in a binary: a compiler may copy a
+/// path with overlapping stores, so the bytes read on past its end, as `…-glibc-2.422.42/lib`
+/// does. The hash is certain, so a name nothing has becomes the longest shorter one with the
+/// same hash that the store or a cache has.
+fn resolved(lab: &Lab, entry: &str) -> String {
+    let there = |name: &str| {
+        let path = StorePath::from_hash(name);
+        lab.on_host(&path).exists() || crate::cache::traced(lab, &path).is_some()
+    };
+    (store::HASH_LENGTH + 2..=entry.len())
+        .rev()
+        .map(|end| &entry[..end])
+        .find(|name| there(name))
+        .unwrap_or(entry)
+        .to_owned()
 }
 
 /// The store paths `dir` refers to, with one file referring to each.
@@ -4873,6 +4898,38 @@ mod reference_tests {
         assert_eq!(references_of(&lab, &path).unwrap(), [other]);
         forget_references(&lab, &path).unwrap();
         assert!(references_of(&lab, &path).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_read_past_its_end_is_the_path_with_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path());
+        let (path, libc) = (
+            StorePath::derive("test", &[b"a"]).named("locale"),
+            StorePath::derive("test", &[b"b"]).named("glibc-2.42"),
+        );
+        fs::create_dir_all(lab.on_host(&libc)).unwrap();
+        let root = lab.on_host(&path);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        // Overlapping copies of `libc`'s path, as a compiler stores it: the name runs on.
+        let code = format!(
+            "{0}2.42/lib/locale\0{1}/lib\0",
+            libc.inside(),
+            path.inside()
+        );
+        fs::write(root.join("bin/locale"), code).unwrap();
+        assert_eq!(
+            references_of(&lab, &path).unwrap(),
+            std::slice::from_ref(&libc)
+        );
+        // A record written before, with the name as read, says the same.
+        let record = references_record(&lab, &path);
+        fs::write(&record, format!("{}2.42\n", libc.hash())).unwrap();
+        assert_eq!(references_of(&lab, &path).unwrap(), [libc]);
+        // Its own path read on is still itself, and a path nothing has stays as found.
+        let gone = StorePath::derive("test", &[b"c"]).named("gone");
+        fs::write(&record, format!("{}.1\n{}\n", path.hash(), gone.hash())).unwrap();
+        assert_eq!(references_of(&lab, &path).unwrap(), [gone]);
     }
 }
 
