@@ -942,6 +942,9 @@ fn unit_action<'a>(
 const INIT: &str = include_str!("../system/init");
 const INITRD_ROOT: &str = include_str!("../system/initrd-root");
 
+/// What runs before the initrd's shell on a machine whose TPM unlocks its disks.
+const INITRD_RESCUE: &str = include_str!("../system/initrd-rescue");
+
 /// Users' homes put in place at boot: their directories, what's kept of them and their files,
 /// once /home is mounted, which may be a filesystem of its own, and before anyone logs in. The
 /// first program does the rest before systemd starts, too early for /home.
@@ -1681,8 +1684,16 @@ fn initrd_files(
         Before=initrd.target\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\n\
         ExecStart=/etc/wrath-root\n";
     // A shell on the console when the root can't be reached, so the machine can be fixed. The
-    // initrd's root has no password, and only the console reaches it.
-    let force_shell = "[Service]\nExecStart=\nExecStart=-/bin/sh\n";
+    // initrd's root has no password, and only the console reaches it. Where the TPM unlocks the
+    // disks, whoever is at the console would get them with that shell, so it only opens once the
+    // TPM refuses them and they're locked again.
+    let tpm_unlocks = disks.crypttab.contains("tpm2-device=");
+    let before_shell = if tpm_unlocks {
+        "ExecStartPre=/etc/wrath-rescue\n"
+    } else {
+        ""
+    };
+    let force_shell = format!("[Service]\n{before_shell}ExecStart=\nExecStart=-/bin/sh\n");
     let groups: String = [
         "tty",
         "disk",
@@ -1734,12 +1745,12 @@ fn initrd_files(
         file(
             "etc/systemd/system/emergency.service.d/wrath.conf",
             0o644,
-            force_shell.to_owned(),
+            force_shell.clone(),
         ),
         file(
             "etc/systemd/system/rescue.service.d/wrath.conf",
             0o644,
-            force_shell.to_owned(),
+            force_shell,
         ),
         // systemd looks for a unit's program in /usr, which the initrd hasn't.
         file(
@@ -1765,6 +1776,9 @@ fn initrd_files(
     ];
     if !hostname.is_empty() {
         files.push(file("etc/hostname", 0o644, format!("{hostname}\n")));
+    }
+    if tpm_unlocks {
+        files.push(file("etc/wrath-rescue", 0o755, INITRD_RESCUE.to_owned()));
     }
     if let Some(ssh) = &disks.ssh {
         files.extend(initrd_ssh_files(ssh));
@@ -3826,6 +3840,35 @@ mod tests {
             files["etc/systemd/system/modprobe@.service.d/wrath.conf"],
             "[Service]\nExecSearchPath=/bin\n"
         );
+        // A passphrase someone typed unlocks these disks, so the shell opens as it is.
+        assert_eq!(
+            files["etc/systemd/system/emergency.service.d/wrath.conf"],
+            "[Service]\nExecStart=\nExecStart=-/bin/sh\n"
+        );
+        assert!(!files.contains_key("etc/wrath-rescue"));
+    }
+
+    #[test]
+    fn an_initrd_whose_tpm_unlocks_the_disks_opens_a_shell_only_once_it_refuses_them() {
+        let disks = early::Disks {
+            crypttab: "main0-system /dev/disk/by-partlabel/main0-system none \
+                       luks,discard,tpm2-device=auto\n"
+                .into(),
+            ..early::Disks::default()
+        };
+        let files: BTreeMap<String, String> = initrd_files(&disks, "", "")
+            .into_iter()
+            .map(|(path, _, text)| (path, text))
+            .collect();
+        for unit in ["emergency", "rescue"] {
+            assert_eq!(
+                files[&format!("etc/systemd/system/{unit}.service.d/wrath.conf")],
+                "[Service]\nExecStartPre=/etc/wrath-rescue\nExecStart=\nExecStart=-/bin/sh\n"
+            );
+        }
+        let rescue = &files["etc/wrath-rescue"];
+        assert!(rescue.contains("systemd-pcrextend --pcr=$pcr"), "{rescue}");
+        assert!(rescue.contains("systemd-cryptsetup detach"), "{rescue}");
     }
 
     #[test]

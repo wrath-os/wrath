@@ -7,7 +7,7 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { prepare_build = "scenarios/fixtures/native-state" },
-  { run = "cp -r /run/wrath-share/configs/native-state /tmp/config && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --name w-01 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { run = "cp -r /run/wrath-share/configs/native-state /tmp/config && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --name w-01 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   { boot_installed = true, passphrase = "correct horse" },
   { run = "findmnt -no FSTYPE /; findmnt -no FSTYPE /var/log; cat /var/lib/wrath/machine.toml", stdout_contains = "tmpfs\nbtrfs\n" },
   { run = "systemctl start sshd; systemctl is-active sshd; test -s /etc/ssh/ssh_host_ed25519_key && echo key; cp /etc/machine-id /tmp/id; cat /etc/machine-id > /var/lib/app/machine-id; sha256sum /etc/ssh/ssh_host_ed25519_key > /var/lib/app/key.sum", stdout_contains = "active\nkey" },

@@ -8,7 +8,7 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { prepare_build = "scenarios/fixtures/native-tpm" },
-  { run = "cp -r /run/wrath-share/configs/native-tpm /tmp/config && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --name t-01 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { run = "cp -r /run/wrath-share/configs/native-tpm /tmp/config && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --name t-01 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   # No passphrase: the boot only gets this far if the TPM unlocked the disk.
   { boot_installed = true },
   { run = "findmnt -no SOURCE /", stdout_contains = "/dev/mapper/main0-system" },
@@ -20,5 +20,9 @@ steps = [
   { run = '''cd /boot/loader/entries && sed 's/^sort-key .*/sort-key wrath-current/; s/^version .*/version 99/' wrath-1.conf > wrath-99+0-3.conf && sed 's/^sort-key .*/sort-key wrath-current/; s/^version .*/version 50/' wrath-1.conf > wrath-50+3.conf && sed -i 's/^sort-key .*/sort-key wrath-other/' wrath-1.conf && sync && echo ready''', stdout_contains = "ready" },
   { boot_installed = true },
   { run = '''tr -cd '[:print:]' < /sys/firmware/efi/efivars/LoaderEntrySelected-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; echo; ls /boot/loader/entries''', stdout_contains = "wrath-50.conf\nwrath-1.conf\nwrath-50.conf\nwrath-99+0-3.conf" },
+  # What the initrd does before its shell: once PCR 7 is extended, the TPM refuses the disk for
+  # the rest of the boot. The disk is open already, so the first try gets its key and no further.
+  { run = '''$(dirname $(readlink -f $(command -v systemctl)))/../lib/systemd/systemd-cryptsetup attach probe /dev/disk/by-partlabel/main0-system - tpm2-device=auto,headless=1 2>&1 | grep -o 'TPM2 acquired key'; true''', stdout_contains = "TPM2 acquired key" },
+  { run = '''lib=$(dirname $(readlink -f $(command -v systemctl)))/../lib/systemd; SYSTEMD_FORCE_MEASURE=1 $lib/systemd-pcrextend --pcr=7 wrath-rescue 2>/dev/null; $lib/systemd-cryptsetup attach probe /dev/disk/by-partlabel/main0-system - tpm2-device=auto,headless=1 2>&1 | grep -oE 'TPM2 acquired key|TPM policy does not match'; true''', stdout_contains = "TPM policy does not match\n" },
 ]
 timeout_secs = 1500

@@ -8,7 +8,7 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { prepare_build = "scenarios/fixtures/native-tpm-pin" },
-  { run = "cp -r /run/wrath-share/configs/native-tpm-pin /tmp/config && printf 'correct horse' > /tmp/passphrase && NEWPIN=2468 wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --name t-05 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "kept the recovery keys on the ESP, encrypted to 1 admin key(s)" },
+  { run = "cp -r /run/wrath-share/configs/native-tpm-pin /tmp/config && printf 'correct horse' > /tmp/passphrase && NEWPIN=2468 wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --name t-05 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "kept the recovery keys on the ESP, encrypted to 1 admin key(s)" },
   # The PIN, and no passphrase: the boot gets this far only if the TPM unlocked the disk with it.
   { boot_installed = true, pin = "2468" },
   { run = "findmnt -no SOURCE /", stdout_contains = "/dev/mapper/main0-system" },

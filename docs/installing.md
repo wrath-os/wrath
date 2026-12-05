@@ -82,6 +82,11 @@ command = ["store-recovery-keys"]     # or a program that takes them instead
 A program in `command` gets `NAME KEY` lines on its standard input and the machine's name as its
 argument, so a password manager's command line, or a module that brings one, can file them away.
 
+When a boot can't reach its disks, the machine gives a shell on its console to fix things with.
+Where the TPM unlocks the disks, the TPM first stops unlocking them for that boot and any disk
+unlocked already is locked again. The shell then opens the disks only with a recovery key or the
+passphrase, so someone at the console of a stolen machine gets nothing from it.
+
 ### Secure Boot
 
 A machine can boot only what it signed itself, with keys of its own. Every switch signs the boot

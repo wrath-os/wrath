@@ -10,7 +10,7 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { prepare_build = "scenarios/fixtures/native-secure-boot-tpm" },
-  { run = "cp -r /run/wrath-share/configs/native-secure-boot-tpm /tmp/config && printf 'battery staple' > /tmp/keypass && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --key-passphrase-file /tmp/keypass --name t-04 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { run = "cp -r /run/wrath-share/configs/native-secure-boot-tpm /tmp/config && printf 'battery staple' > /tmp/keypass && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --passphrase-file /tmp/passphrase --key-passphrase-file /tmp/keypass --name t-04 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   # The firmware enrolls the keys and starts again with Secure Boot, which the TPM key made at
   # install doesn't know.
   { boot_installed = true, passphrase = "correct horse" },

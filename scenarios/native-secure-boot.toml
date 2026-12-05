@@ -9,7 +9,7 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { prepare_build = "scenarios/fixtures/native-secure-boot" },
-  { run = "cp -r /run/wrath-share/configs/native-secure-boot /tmp/config && printf 'battery staple' > /tmp/keypass && wrath install -C /tmp/config --disk /dev/vdb --key-passphrase-file /tmp/keypass --name t-03 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { run = "cp -r /run/wrath-share/configs/native-secure-boot /tmp/config && printf 'battery staple' > /tmp/keypass && wrath install -C /tmp/config --disk /dev/vdb --key-passphrase-file /tmp/keypass --name t-03 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   { boot_installed = true },
   { run = "ls /boot/loader/keys/auto | sort", stdout_contains = "KEK.auth\nPK.auth\ndb.auth" },
   { run = "ls /boot/EFI/wrath | grep -c -- '-system-[0-9a-f]\\{8\\}\\.efi$'", stdout_contains = "1" },

@@ -7,7 +7,7 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { prepare_build = "scenarios/fixtures/native-boot-health" },
-  { run = "cp -r /run/wrath-share/configs/native-boot-health /tmp/config && wrath install -C /tmp/config --disk /dev/vdb --name h-01 --system $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { run = "cp -r /run/wrath-share/configs/native-boot-health /tmp/config && wrath install -C /tmp/config --disk /dev/vdb --name h-01 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   { boot_installed = true },
   { run = "ls /boot/loader/entries; grep -c motd_dir=/wrath/system/notice.d /etc/pam.d/login", stdout_contains = "wrath-1.conf\n1" },
   # The failing generation boots next, with the one try its configuration gives it.

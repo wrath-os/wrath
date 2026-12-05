@@ -1,0 +1,18 @@
+#!@bash@/bin/bash
+# Runs before a shell on the console of a machine whose TPM unlocks its disks. Anyone at the
+# console gets that shell, so first the TPM is made to refuse the disks for the rest of this boot,
+# and those unlocked already are locked again. When either can't be done, no shell opens. The
+# disks then open with a recovery key or a passphrase.
+set -eu
+PATH=@coreutils@/bin:@util-linux@/bin
+# Measured also on a machine whose boot loader measured nothing.
+export SYSTEMD_FORCE_MEASURE=1
+for pcr in 7 11; do
+    @systemd@/lib/systemd/systemd-pcrextend --pcr=$pcr wrath-rescue
+done
+umount -R /sysroot 2>/dev/null || true
+while read -r name _; do
+    case "$name" in '' | '#'*) continue ;; esac
+    @systemd@/lib/systemd/systemd-cryptsetup detach "$name" 2>/dev/null || true
+    [ ! -e "/dev/mapper/$name" ]
+done < /etc/crypttab
