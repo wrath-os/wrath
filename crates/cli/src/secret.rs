@@ -27,6 +27,8 @@ pub enum SecretCommand {
         #[command(flatten)]
         options: Options,
     },
+    /// Print this home's key on this machine, to add to its `secret_recipients`
+    Recipients,
     /// Make the keys a machine doesn't have yet, kept encrypted in `secrets/machines/NAME`: its SSH
     /// host key, made before installing it so its secrets decrypt from its first boot, and its
     /// Secure Boot keys
@@ -50,12 +52,18 @@ pub fn run(command: SecretCommand, config: &Path, modules: &Path) -> Result<Exit
     match command {
         SecretCommand::Edit { name, options } => {
             let secrets = Secrets::load(config, modules)?;
-            secrets.edit(&name, &identities(options.identity)?)
+            secrets.edit(&name, &identities(config, options.identity)?)
         }
         SecretCommand::Rekey { options } => {
             let secrets = Secrets::load(config, modules)?;
-            secrets.rekey(config, &identities(options.identity)?)
+            secrets.rekey(config, &identities(config, options.identity)?)
         }
+        SecretCommand::Recipients if crate::is_home(config) => crate::home::recipients(),
+        SecretCommand::Recipients => Err(
+            "`secret recipients` prints a home's key; a system's machines decrypt with their \
+             host keys, which `wrath secret machine` makes"
+                .to_owned(),
+        ),
         SecretCommand::Machine {
             name,
             passphrase_file,
@@ -66,17 +74,27 @@ pub fn run(command: SecretCommand, config: &Path, modules: &Path) -> Result<Exit
     }
 }
 
-/// The identities given, or the user's SSH key when there are none.
-fn identities(given: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+/// The identities given, or the user's SSH key when there are none. A home's own key decrypts
+/// its secrets too, once it has one.
+fn identities(config: &Path, given: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
     if !given.is_empty() {
         return Ok(given);
     }
     let home = std::env::var_os("HOME").ok_or("no --identity given and HOME is not set")?;
-    Ok(vec![Path::new(&home).join(".ssh/id_ed25519")])
+    let own = Path::new(&home).join(".ssh/id_ed25519");
+    if !crate::is_home(config) {
+        return Ok(vec![own]);
+    }
+    Ok(crate::home::key_file()
+        .into_iter()
+        .chain(Some(own).filter(|key| key.is_file()))
+        .collect())
 }
 
 /// The configuration's secrets and who they are encrypted to.
 struct Secrets {
+    /// The option that says who: the system's, or a home's `secret_recipients`.
+    option: &'static str,
     recipients: Vec<String>,
     /// Each secret's encrypted file.
     files: BTreeMap<String, PathBuf>,
@@ -86,7 +104,17 @@ impl Secrets {
     fn load(dir: &Path, modules: &Path) -> Result<Self, String> {
         let config = Editing(Sourced::dir(dir));
         let evaluation = system::evaluate(&config, modules, crate::role(dir))?;
-        let recipients = match evaluation.get("system.secret_recipients") {
+        let home = crate::is_home(dir);
+        let option = if home {
+            "secret_recipients"
+        } else {
+            "system.secret_recipients"
+        };
+        let path = match std::env::var("USER") {
+            Ok(user) if home => format!("users.{user}.{option}"),
+            _ => option.to_owned(),
+        };
+        let recipients = match evaluation.get(&path) {
             Some(Value::List(items)) => items
                 .iter()
                 .filter_map(|item| match item {
@@ -102,7 +130,11 @@ impl Secrets {
             .flat_map(|rendered| &rendered.output.secrets)
             .map(|(name, secret)| (name.clone(), dir.join(&secret.file)))
             .collect();
-        Ok(Self { recipients, files })
+        Ok(Self {
+            option,
+            recipients,
+            files,
+        })
     }
 
     fn edit(&self, name: &str, identities: &[PathBuf]) -> Result<ExitCode, String> {
@@ -362,11 +394,15 @@ impl Secrets {
 
     fn check_recipients(&self) -> Result<(), String> {
         if self.recipients.is_empty() {
-            return Err(
-                "there is no one to encrypt to\nhelp: set `system.secret_recipients` to \
-                        the machine's public host key and yours"
-                    .to_owned(),
-            );
+            let whose = if self.option == "secret_recipients" {
+                "this home's key, which `wrath secret recipients` prints,"
+            } else {
+                "the machine's public host key"
+            };
+            return Err(format!(
+                "there is no one to encrypt to\nhelp: set `{}` to {whose} and yours",
+                self.option
+            ));
         }
         Ok(())
     }

@@ -25,6 +25,7 @@ mod facts;
 mod fetch;
 mod generations;
 mod home;
+mod home_secrets;
 mod homes;
 mod host;
 mod install;
@@ -369,6 +370,9 @@ enum Command {
         #[arg(long, value_enum, default_value = "root")]
         front: agent::Front,
     },
+    /// Decrypt the secrets of the home in use, as its unit does at login
+    #[command(hide = true)]
+    HomeSecrets,
     /// Fetch or build packages from the running system's grapes into its store for someone, as
     /// the agent asks, and say where each is as JSON
     #[command(hide = true)]
@@ -913,6 +917,7 @@ fn run() -> ExitCode {
             package_context_with(running_system, cli.config.as_deref(), &modules)
                 .and_then(|(model, project)| run::shell(model, &packages, project.as_deref()))
         }
+        Command::HomeSecrets => home::unlock_current(),
         Command::Provide {
             packages,
             uid,
@@ -1739,6 +1744,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Dev { .. }
         | Command::Agent { .. }
         | Command::Provide { .. }
+        | Command::HomeSecrets
         | Command::Activate { .. }
         | Command::FillTemplates { .. } => false,
     }

@@ -84,6 +84,39 @@ it over, move yours aside and apply again.
 Services start in your user's service manager when you apply, and restart when they change.
 Over ssh without a session they start at your next login.
 
+## Secrets
+
+Secrets work as a system's do, with your home's own key where a system has the machine's. Each
+home has a key on each machine, made the first time you ask for it, and
+`wrath secret recipients` prints it:
+
+```console
+$ wrath secret recipients
+age1s8zrhzxdzflh94xw2chw79nq9mj0qe5a9t9acngy9ajmwwdxc4mqkmd0wy
+```
+
+Add it, and your own key, to `secret_recipients`, then `wrath secret edit` encrypts each secret
+into `secrets/` beside `home.toml`, so it goes in git with the rest:
+
+```toml
+secret_recipients = ["age1s8zrhz...", "ssh-ed25519 AAAA... ada@laptop"]
+
+[secrets.github-token]
+
+[files."~/.config/gh/hosts.yml"]
+text = "github.com:\n  oauth_token: ${secret.github-token}\n"
+```
+
+The encrypted files go into the home generation as they are. Your wrath decrypts them with the
+home's key into `$XDG_RUNTIME_DIR/wrath`, which is in memory and yours alone, when you apply and
+at each login, and fills in the files that use them there. `~/.config/gh/hosts.yml` links to
+the filled-in copy, so the plain text never reaches the store. A secret's `path` links it into
+your home as it is, such as `path = "~/.netrc"`. Nothing waits for a passphrase at login, and
+nobody else on the machine, root and the agent included, decrypts them.
+
+On a new machine, add that machine's home key to `secret_recipients` and run
+`wrath secret rekey` where you have a key that already decrypts them.
+
 ## On a wrath machine
 
 Your home uses the system's grapes, so your packages and the system's are the same versions

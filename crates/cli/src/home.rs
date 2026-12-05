@@ -121,6 +121,17 @@ fn show(here: &Here, after: &Value) -> Result<bool, String> {
         ));
     }
     let mut changes = source_changes(here.before.as_ref(), after, &here.followed);
+    let secrets = |model: Option<&Value>| {
+        model
+            .and_then(|m| m["secrets"].as_object().cloned())
+            .unwrap_or_default()
+    };
+    changes.extend(section(
+        "secrets",
+        &secrets(here.before.as_ref()),
+        &secrets(Some(after)),
+        "live",
+    ));
     changes.extend(self::changes(here.running(), entry(after, &here.user)));
     if changes.is_empty() && here.before.is_some() {
         println!("nothing to change");
@@ -136,7 +147,10 @@ fn show(here: &Here, after: &Value) -> Result<bool, String> {
 /// system's being `system`.
 fn clashes(system: &BTreeSet<PathBuf>, home: &Value) -> Vec<String> {
     let files = home["files"].as_object().into_iter().flatten();
-    let files = files.filter_map(|(path, _)| path.strip_prefix("~/").map(str::to_owned));
+    let templates = home["templates"].as_object().into_iter().flatten();
+    let files = files
+        .chain(templates)
+        .filter_map(|(path, _)| path.strip_prefix("~/").map(str::to_owned));
     let units = home["units"].as_object().into_iter().flatten();
     let units = units.map(|(name, _)| format!(".config/systemd/user/{name}"));
     files
@@ -302,6 +316,28 @@ fn shown(source: &Value) -> String {
     }
 }
 
+/// Decrypts the secrets of the home generation in use, as its unit does at login.
+pub fn unlock_current() -> Result<ExitCode, String> {
+    let (user, state) = (owner()?, state()?);
+    let (_, generation) = current(&state).ok_or("there's no home generation in use")?;
+    let home = owner_home().ok_or("`HOME` isn't set")?;
+    for note in crate::home_secrets::unlock(&state, &generation, &user, &home)? {
+        crate::style::note(&note);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The home's key on this machine, which its `secret_recipients` encrypt its secrets to.
+pub fn recipients() -> Result<ExitCode, String> {
+    println!("{}", crate::home_secrets::recipient(&state()?)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Where the home's key is, for `wrath secret edit`, once it has one.
+pub fn key_file() -> Option<PathBuf> {
+    crate::home_secrets::identity_file(&state().ok()?)
+}
+
 /// A home's packages and how many files and services it has, on a line.
 fn summary(home: &Value) -> String {
     let packages = packages(home);
@@ -340,34 +376,46 @@ pub fn changes(before: Option<&Value>, after: &Value) -> Vec<String> {
         lines.push("packages".to_owned());
         lines.extend(packages);
     }
-    let none = Map::new();
-    for (section, tier) in [("files", "live"), ("units", "restart")] {
-        let old = before[section].as_object().unwrap_or(&none);
-        let new = after[section].as_object().unwrap_or(&none);
-        let mut changed = Vec::new();
-        for (name, value) in new {
-            match old.get(name) {
-                None => changed.push(format!("  + {name} (tier: {tier})")),
-                Some(was) if was != value => changed.push(format!("  ~ {name} (tier: {tier})")),
-                Some(_) => {}
-            }
-        }
-        changed.extend(
-            old.keys()
-                .filter(|name| !new.contains_key(*name))
-                .map(|name| format!("  - {name} (tier: {tier})")),
-        );
-        if !changed.is_empty() {
-            lines.push(
-                if section == "units" {
-                    "services"
-                } else {
-                    section
-                }
-                .to_owned(),
-            );
-            lines.extend(changed);
-        }
+    // A file filled in with secrets is a file like any other, to whoever reads the plan.
+    let files = |home: &Value| {
+        let mut files = home["files"].as_object().cloned().unwrap_or_default();
+        files.extend(home["templates"].as_object().cloned().unwrap_or_default());
+        files
+    };
+    let units = |home: &Value| home["units"].as_object().cloned().unwrap_or_default();
+    lines.extend(section("files", &files(before), &files(after), "live"));
+    lines.extend(section(
+        "services",
+        &units(before),
+        &units(after),
+        "restart",
+    ));
+    lines
+}
+
+/// The lines a plan shows under `header` for what's added, changed and gone between `old` and
+/// `new`, each taking effect as `tier` says.
+fn section(
+    header: &str,
+    old: &Map<String, Value>,
+    new: &Map<String, Value>,
+    tier: &str,
+) -> Vec<String> {
+    let mut lines: Vec<String> = new
+        .iter()
+        .filter_map(|(name, value)| match old.get(name) {
+            None => Some(format!("  + {name} (tier: {tier})")),
+            Some(was) if was != value => Some(format!("  ~ {name} (tier: {tier})")),
+            Some(_) => None,
+        })
+        .collect();
+    lines.extend(
+        old.keys()
+            .filter(|name| !new.contains_key(*name))
+            .map(|name| format!("  - {name} (tier: {tier})")),
+    );
+    if !lines.is_empty() {
+        lines.insert(0, header.to_owned());
     }
     lines
 }
@@ -418,6 +466,16 @@ fn build(
     let object = wrath_build::graph::object_name(text.as_bytes());
     entries[MODEL] = json!({"kind": "file", "mode": 0o644, "object": object});
     objects.insert(object, json!(text));
+    let wrath = std::env::current_exe().map_err(|e| format!("where wrath is: {e}"))?;
+    crate::home_secrets::add(
+        model,
+        after,
+        user,
+        state,
+        &wrath,
+        &mut entries,
+        &mut objects,
+    )?;
     let number = generations(state).keys().max().map_or(1, |last| last + 1);
     let link = state.join("generations").join(number.to_string());
     let path = store(&work, &entries, &objects, &link)?;
@@ -503,7 +561,8 @@ fn switch(
     symlink(Path::new("generations").join(number.to_string()), &partial)
         .and_then(|()| fs::rename(&partial, &current))
         .map_err(|e| at(&current, e))?;
-    let source = fs::read_link(link).map_err(|e| at(link, e))?.join("files");
+    let generation = fs::read_link(link).map_err(|e| at(link, e))?;
+    let source = generation.join("files");
     let through = current.join("files");
     let home = owner_home().ok_or("`HOME` isn't set")?;
     let files = crate::homes::Files {
@@ -515,6 +574,10 @@ fn switch(
     };
     for note in crate::homes::link(Path::new("/"), &files, &state.join("linked"))? {
         crate::style::note(&note);
+    }
+    match crate::home_secrets::unlock(state, &generation, user, &home) {
+        Ok(notes) => notes.iter().for_each(|note| crate::style::note(note)),
+        Err(e) => crate::style::warning(&e),
     }
     services(before.map(|model| entry(model, user)), entry(after, user));
     Ok(number)

@@ -170,7 +170,8 @@ Understanding the configuration:
 | `wrath why THING` | Where an option's value, a file such as `/etc/nginx/main.conf`, or a package comes from |
 | `wrath options [PREFIX]` | The options there are, with their types, defaults and docs |
 
-Secrets: `wrath secret edit NAME` and `wrath secret rekey`.
+Secrets: `wrath secret edit NAME` and `wrath secret rekey`; in a home, `wrath secret recipients`
+prints its key on this machine.
 
 Binary caches (0038): `wrath cache key NAME FILE` makes a signing key and prints its public half;
 `wrath cache push DIR --key FILE` pushes everything built here that the cache lacks. `wrath cache
@@ -258,8 +259,9 @@ yet. Projects: found from the current directory, with `shell`, `up`, `run`, `add
 A home of its own, `home.toml` in `~/.config/wrath`: `plan`, `apply`, `add`, `remove`, `status`,
 `history` and `rollback`, built through the agent where the store isn't writable. A home
 uses the system's version of grapes and of each source both declare, unless the home's
-`[sources.NAME]` says `follow_system = false`. Not yet: a home's `from`, roles, secrets, and
-`wrath setup` for other Linux.
+`[sources.NAME]` says `follow_system = false`. A home's
+secrets decrypt with its own key on each machine, which `wrath secret recipients` prints. Not
+yet: a home's `from`, roles, and `wrath setup` for other Linux.
 
 Not yet: versions (`jq@1.7`), `info`, `update PKG`, `plan --exit-code`, and `--json`
 elsewhere.

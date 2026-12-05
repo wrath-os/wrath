@@ -272,6 +272,14 @@ wrath secret rekey [OPTIONS]
 
 - `--identity <IDENTITY>`: A private key that decrypts the secrets [default: ~/.ssh/id_ed25519]
 
+## `wrath secret recipients`
+
+Print this home's key on this machine, to add to its `secret_recipients`
+
+```text
+wrath secret recipients [OPTIONS]
+```
+
 ## `wrath secret machine`
 
 Make the keys a machine doesn't have yet, kept encrypted in `secrets/machines/NAME`: its SSH host key, made before installing it so its secrets decrypt from its first boot, and its Secure Boot keys

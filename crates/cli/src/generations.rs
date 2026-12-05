@@ -82,7 +82,7 @@ fn link_places(
 
 /// Each secret's encrypted file, by name, read from where the configuration has it and checked
 /// against the hash the model was made with, so the system holds what was planned.
-fn encrypted_secrets(model: &Model) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(crate) fn encrypted_secrets(model: &Model) -> Result<BTreeMap<String, Vec<u8>>, String> {
     model
         .secrets
         .iter()

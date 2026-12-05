@@ -153,3 +153,62 @@ fn add_and_remove_change_the_homes_own_packages() {
         "{err}"
     );
 }
+
+#[test]
+fn a_homes_secrets_decrypt_with_its_own_key_into_the_runtime_directory() {
+    let home = Home::new("");
+    let (key, _) = home.ok(&["--home", "secret", "recipients"]);
+    let key = key.trim();
+    assert!(key.starts_with("age1"), "{key}");
+    let recipient: age::x25519::Recipient = key.parse().unwrap();
+    let secrets = home.path().join(".config/wrath/secrets");
+    std::fs::create_dir_all(&secrets).unwrap();
+    std::fs::write(
+        secrets.join("token.age"),
+        age::encrypt(&recipient, b"tok-123").unwrap(),
+    )
+    .unwrap();
+    home.write(&format!(
+        "secret_recipients = [\"{key}\"]\n\n[secrets.token]\n\n\
+         [files.\"~/.netrc\"]\ntext = \"password ${{secret.token}}\\n\"\n"
+    ));
+    let (out, _) = home.ok(&["--home", "plan"]);
+    assert!(out.contains("secrets\n  + token (tier: live)"), "{out}");
+    assert!(out.contains("+ ~/.netrc (tier: live)"), "{out}");
+
+    // The repository's store, which has `age`, since the module adds it for `secret edit`.
+    let runtime = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_wrath"))
+        .arg("--offline")
+        .args(["--home", "apply", "-y"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("USER", "tester")
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("WRATH_GRAPES", grapes())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let netrc = home.path().join(".netrc");
+    assert_eq!(
+        std::fs::read_to_string(&netrc).unwrap(),
+        "password tok-123\n"
+    );
+    assert!(
+        std::fs::read_link(&netrc)
+            .unwrap()
+            .starts_with(runtime.path())
+    );
+    let unit = home
+        .path()
+        .join(".config/systemd/user/wrath-secrets.service");
+    assert!(
+        std::fs::read_to_string(unit)
+            .unwrap()
+            .contains(" home-secrets\n")
+    );
+}
