@@ -569,20 +569,35 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let fetches_follows = matches!(
-        cli.command,
-        Command::Plan {
-            against: None,
-            fresh: false,
-            ..
-        } | Command::Apply { system: None, .. }
-            | Command::Try { system: None, .. }
-            | Command::Check
-            | Command::Build { .. }
-            | Command::Why { .. }
-            | Command::Options { .. }
-            | Command::Update { list: true, .. }
-    );
+    // Commands that only explain read the configuration the running system was built from, which
+    // it carries: nothing to fetch, no token to read, and what they explain is what runs.
+    let explains = matches!(cli.command, Command::Why { .. } | Command::Options { .. });
+    let running = match &follows {
+        Some(follows) if explains => places::running_configuration().inspect(|_| {
+            eprintln!(
+                "reading what the running system was built from; `-C {follows}` reads its newest"
+            );
+        }),
+        _ => None,
+    };
+    if running.is_some() {
+        cli.config = running.clone();
+    }
+    let fetches_follows = running.is_none()
+        && matches!(
+            cli.command,
+            Command::Plan {
+                against: None,
+                fresh: false,
+                ..
+            } | Command::Apply { system: None, .. }
+                | Command::Try { system: None, .. }
+                | Command::Check
+                | Command::Build { .. }
+                | Command::Why { .. }
+                | Command::Options { .. }
+                | Command::Update { list: true, .. }
+        );
     // A configuration from a URL is fetched once, then acted on like a directory, read-only.
     let url = cli
         .config
@@ -620,7 +635,7 @@ fn run() -> ExitCode {
             }
         }
     }
-    if cli.locked || url.is_some() {
+    if cli.locked || url.is_some() || running.is_some() {
         LOCKED.set(true).expect("`--locked` is set once");
         wrath_build::chain::read_only_locks();
     }
@@ -1287,8 +1302,16 @@ fn find_config(given: Option<&Path>) -> Result<PathBuf, String> {
             None => no_system_configuration(),
         });
     }
-    if given.is_none() && found.is_none() && !config_from::holds_configuration(config) {
-        return Err(no_system_configuration());
+    let none_here = !config_from::holds_configuration(config)
+        && wrath_eval::kind_of(&wrath_eval::DirFs::new(config)) == wrath_eval::ConfigKind::System;
+    if found.is_none() && none_here {
+        return Err(match given {
+            Some(dir) if dir != Path::new(SYSTEM_CONFIG) => format!(
+                "{}: there's no configuration here; a system's starts from `system.toml`",
+                dir.display()
+            ),
+            _ => no_system_configuration(),
+        });
     }
     Ok(config.to_path_buf())
 }

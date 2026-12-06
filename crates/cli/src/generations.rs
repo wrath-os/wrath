@@ -248,6 +248,7 @@ pub fn build_generation(model: &Model, test: bool) -> Result<PathBuf, String> {
         text: model.shown(),
         hash: model.hash(),
         secrets: encrypted_secrets(model)?,
+        configuration: model.configuration.0.clone(),
     };
     let mut model = serde_json::from_str(&model.canonical()).map_err(|e| e.to_string())?;
     if test {

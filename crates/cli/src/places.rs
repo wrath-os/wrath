@@ -363,6 +363,12 @@ pub fn running_sources() -> Option<std::collections::BTreeMap<String, Source>> {
     Some(model.sources)
 }
 
+/// The configuration the running system was built from, as it carries it, when it does.
+pub fn running_configuration() -> Option<PathBuf> {
+    let dir = Path::new(RUNNING_SYSTEM).join(wrath_build::graph::CONFIGURATION);
+    (dir.join("system.toml").is_file() || dir.join("roles").is_dir()).then_some(dir)
+}
+
 /// The running system's model and the grapes it was built with, when it carries the whole set:
 /// what a following machine runs packages from, with no configuration on its disk to read.
 pub fn running_system() -> Option<(Model, PathBuf)> {

@@ -89,6 +89,65 @@ impl ConfigFs for DirFs {
     }
 }
 
+/// A configuration tree that keeps every file read from it, so a system can carry the files it
+/// was made from. What comes from a source isn't kept: the lock says where to fetch it.
+pub(crate) struct Recording<'a> {
+    fs: &'a dyn ConfigFs,
+    read: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl<'a> Recording<'a> {
+    pub(crate) fn new(fs: &'a dyn ConfigFs) -> Self {
+        Self {
+            fs,
+            read: Default::default(),
+        }
+    }
+
+    /// Each file read, by its path in the tree.
+    pub(crate) fn take(&self) -> BTreeMap<String, Vec<u8>> {
+        self.read.take()
+    }
+
+    fn keep<T: AsRef<[u8]>>(&self, path: &str, read: io::Result<T>) -> io::Result<T> {
+        if let Ok(bytes) = &read {
+            let bytes = bytes.as_ref().to_vec();
+            self.read.borrow_mut().insert(path.to_owned(), bytes);
+        }
+        read
+    }
+}
+
+impl ConfigFs for Recording<'_> {
+    fn read(&self, path: &str) -> io::Result<String> {
+        self.keep(path, self.fs.read(path))
+    }
+
+    fn read_bytes(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.keep(path, self.fs.read_bytes(path))
+    }
+
+    fn toml_files(&self, dir: &str) -> io::Result<Vec<String>> {
+        self.fs.toml_files(dir)
+    }
+
+    fn subdirs(&self, dir: &str) -> io::Result<Vec<String>> {
+        self.fs.subdirs(dir)
+    }
+
+    fn display(&self, path: &str) -> String {
+        self.fs.display(path)
+    }
+
+    fn source(&self, name: &str, url: &str) -> Result<Box<dyn ConfigFs>, String> {
+        self.fs.source(name, url)
+    }
+
+    fn dir(&self) -> Option<&Path> {
+        self.fs.dir()
+    }
+}
+
 fn collect_toml(root: &Path, dir: &Path, files: &mut Vec<String>) -> io::Result<()> {
     let entries = match std::fs::read_dir(root.join(dir)) {
         Ok(entries) => entries,

@@ -75,6 +75,8 @@ pub struct Evaluation {
     machine_secrets: BTreeMap<String, MachineSecret>,
     patches: BTreeMap<String, String>,
     platform: Platform,
+    /// Every file of the configuration read while evaluating it, by its path there.
+    files_read: BTreeMap<String, Vec<u8>>,
 }
 
 /// Where a configuration keeps each machine's keys, under the machine's name.
@@ -172,6 +174,12 @@ impl Evaluation {
         &self.declared_caches
     }
 
+    /// Every file of the configuration read while evaluating it, by its path there: what a
+    /// system carries of the configuration it was made from.
+    pub fn files_read(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.files_read
+    }
+
     /// What a machine needs to run the configuration, from `[machine.requires]`.
     pub fn requirements(&self) -> &[Requirement] {
         &self.requirements
@@ -241,6 +249,8 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         mut schema,
         modules,
     } = input;
+    let recording = crate::fs::Recording::new(config);
+    let config: &dyn ConfigFs = &recording;
     let mut diagnostics = Vec::new();
     // Options in every entry of a map come last, so the map is declared whatever the order.
     let mut options: Vec<(&dyn Module, OptionPath, OptionSpec)> = modules
@@ -396,6 +406,7 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         machine_secrets,
         patches,
         platform,
+        files_read: recording.take(),
     })
 }
 

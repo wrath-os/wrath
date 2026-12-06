@@ -4,6 +4,7 @@
 //! The model leaves out provenance (which file or module set what), so moving a value from one
 //! file to another doesn't change the system. This is a first draft; the format is versioned.
 
+mod configuration;
 mod lock;
 mod plan;
 mod read;
@@ -14,6 +15,7 @@ use wrath_eval::{
     Evaluation, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper, formats,
 };
 
+pub use configuration::Configuration;
 pub use lock::{Ids, LOCK_FILE, Lock, Source, WRATH_SOURCE, package_source};
 pub use plan::{Activation, Change, ChangeKind, Plan, Tier, plan, rebuilt};
 
@@ -66,6 +68,8 @@ pub struct Model {
     pub needs: BTreeMap<String, BTreeSet<String>>,
     /// The source of the platform the system builds on, or `None` for wrath's own modules.
     pub platform: Option<String>,
+    /// The files of the configuration it came from, for its generation to keep.
+    pub configuration: Configuration,
 }
 
 /// A binary cache a system fetches builds from.
@@ -291,6 +295,9 @@ impl Model {
         model
             .machine
             .extend(templates.flat_map(|template| machine_parts(&template.parts)));
+        let mut hidden = BTreeSet::new();
+        hide_noting(&mut model.to_value(), &mut hidden);
+        model.configuration = configuration::kept(evaluation, &hidden);
         model
     }
 
@@ -545,6 +552,11 @@ fn is_hidden(text: &str) -> bool {
 /// hashes, under keys ending in `hashed_password`, and the text of each file whose mode doesn't
 /// let everyone read it.
 fn hide(value: &mut Value) {
+    hide_noting(value, &mut BTreeSet::new());
+}
+
+/// [`hide`], adding to `hidden` each text it hides.
+fn hide_noting(value: &mut Value, hidden: &mut BTreeSet<String>) {
     match value {
         Value::Table(fields) => {
             let private = matches!(fields.get("mode"), Some(Value::Int(mode)) if mode & 0o004 == 0);
@@ -552,13 +564,14 @@ fn hide(value: &mut Value) {
                 let secret = key.ends_with("hashed_password") || (private && key == "text");
                 match field {
                     Value::Str(text) if secret && !is_hidden(text) => {
+                        hidden.insert(text.clone());
                         *text = format!("{HIDDEN}{}", blake3::hash(text.as_bytes()).to_hex());
                     }
-                    _ => hide(field),
+                    _ => hide_noting(field, hidden),
                 }
             }
         }
-        Value::List(items) => items.iter_mut().for_each(hide),
+        Value::List(items) => items.iter_mut().for_each(|item| hide_noting(item, hidden)),
         Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Runtime(_) => {}
     }
 }

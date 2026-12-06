@@ -230,6 +230,45 @@ mod tests {
     }
 
     #[test]
+    fn a_system_keeps_every_file_of_its_configuration_with_what_only_root_reads_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path();
+        let hash = "$6$salt$0123456789abcdefghijklmnop";
+        std::fs::write(
+            config.join("system.toml"),
+            format!(
+                "include = [\"more.toml\"]\n\n[system]\nhostname = \"box\"\n\n[users.ann]\n\
+                 initial_hashed_password = \"{hash}\"\n\n[files.\"/etc/token\"]\n\
+                 text = \"token-only-root-reads\"\nmode = 0o400\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            config.join("more.toml"),
+            "[files.\"/etc/motd\"]\ntext = \"hello everyone\"\n\n[files.\"/etc/key\"]\n\
+             source = \"key.txt\"\nmode = 0o400\n",
+        )
+        .unwrap();
+        std::fs::write(config.join("key.txt"), "key-only-root-reads\n").unwrap();
+        let modules = crate::places::checkout_for_tests().join("modules");
+        let evaluation = evaluate_dir(config, &modules, ModuleOrder::Sorted, None).unwrap();
+        let kept = Model::from_evaluation(&evaluation).configuration.0;
+        let text = |path: &str| String::from_utf8(kept[path].clone()).unwrap();
+
+        assert_eq!(
+            kept.keys().collect::<Vec<_>>(),
+            ["key.txt", "more.toml", "system.toml"]
+        );
+        let all: String = kept.keys().map(|path| text(path)).collect();
+        for private in [hash, "token-only-root-reads", "key-only-root-reads"] {
+            assert!(!all.contains(private), "{private} is kept:\n{all}");
+        }
+        assert!(text("system.toml").contains("initial_hashed_password = \"$hidden$blake3$"));
+        assert!(text("system.toml").contains("hostname = \"box\""));
+        assert!(text("more.toml").contains("text = \"hello everyone\""));
+    }
+
+    #[test]
     fn an_installed_system_unlocks_and_mounts_its_disks_and_keeps_its_state() {
         let (installed, _) = installed_and_live();
         assert!(installed.base.contains_key("storage"));

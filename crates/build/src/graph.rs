@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -975,6 +975,9 @@ pub struct Kept {
     /// Each secret's encrypted file, by name, read from the configuration. Only the machine can
     /// decrypt them, so they go in the generation as they are.
     pub secrets: BTreeMap<String, Vec<u8>>,
+    /// The configuration it came from, by each file's path in it, kept in `config/` so commands
+    /// that only read work from what the machine runs.
+    pub configuration: BTreeMap<String, Vec<u8>>,
 }
 
 #[cfg(test)]
@@ -986,6 +989,7 @@ impl Kept {
             hash: digest(text.as_bytes()),
             text,
             secrets: BTreeMap::new(),
+            configuration: BTreeMap::new(),
         }
     }
 }
@@ -1152,6 +1156,50 @@ fn runtime_files<'a>(
                         target: target.clone(),
                     },
                 );
+            }
+            Ok(entries)
+        }),
+    })
+}
+
+/// Where a generation keeps the configuration it came from.
+pub const CONFIGURATION: &str = "config";
+
+/// The configuration's files in [`CONFIGURATION`], each at its path there. One the
+/// configuration read from beside it, as `../shared.toml`, has no place inside and is left out.
+fn configuration_files<'a>(
+    files: BTreeMap<String, Vec<u8>>,
+    packages: &'a Packages,
+) -> Result<Action<'a>, String> {
+    let files: BTreeMap<String, Vec<u8>> = files
+        .into_iter()
+        .filter(|(path, _)| {
+            Path::new(path)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        })
+        .collect();
+    let hashes: Map<String, Value> = files
+        .iter()
+        .map(|(path, bytes)| (path.clone(), json!(digest(bytes))))
+        .collect();
+    let record = action_records(
+        &[],
+        packages,
+        |deps| json!({"kind": "configuration", "files": hashes, "deps": deps}),
+    )?;
+    Ok(Action {
+        origin: "configuration".to_owned(),
+        record,
+        run: Box::new(move |objects| {
+            let mut entries = Entries::new();
+            for (path, bytes) in &files {
+                let object = objects.put(bytes)?;
+                let file = Entry::File {
+                    mode: 0o444,
+                    object,
+                };
+                entries.insert(format!("{CONFIGURATION}/{path}"), file);
             }
             Ok(entries)
         }),
@@ -1407,6 +1455,9 @@ fn lower<'a>(
             .is_some_and(|all| !all.is_empty())
     {
         actions.push(runtime_files(model, kept.secrets.clone(), packages)?);
+    }
+    if !kept.configuration.is_empty() {
+        actions.push(configuration_files(kept.configuration.clone(), packages)?);
     }
 
     let disks = early::disks(&model["base"]["storage"]);
@@ -4603,6 +4654,27 @@ mod tests {
             "the generation says which key each package it uses was built under"
         );
         assert!(built_from.contains_key("systemd"));
+    }
+
+    #[test]
+    fn a_generation_keeps_its_configuration_inside_it() {
+        let (_dir, lab, packages) = setup();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let model = model(80, false);
+        let mut kept = Kept::plain(&model);
+        kept.configuration = BTreeMap::from([
+            ("system.toml".to_owned(), b"[system]\n".to_vec()),
+            ("services/web.toml".to_owned(), b"[services.web]\n".to_vec()),
+            ("../shared.toml".to_owned(), b"[shared]\n".to_vec()),
+        ]);
+        let actions = lower(&lab, &model, &kept, &packages).unwrap().actions;
+        let outcome = realise(&lab, &mut db, actions).unwrap();
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        let config = root.join(CONFIGURATION);
+        let read = |path: &str| fs::read_to_string(config.join(path)).unwrap();
+        assert_eq!(read("system.toml"), "[system]\n");
+        assert_eq!(read("services/web.toml"), "[services.web]\n");
+        assert!(!root.join("shared.toml").exists());
     }
 
     #[test]
