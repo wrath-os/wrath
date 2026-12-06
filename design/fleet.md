@@ -164,6 +164,14 @@ change, logs and actions. Those calls go straight to the machine as the viewer's
 machine still decides what a viewer may do, and the coordinator never acts for a person it was
 told about.
 
+That page is a block in the starmole console, the fleet's single view in the way Omni is for
+Talos: machines and their state, rollouts, clusters when the fleet runs Kubernetes, and what
+providers report. Opening a machine goes to that machine's own agent page (`wrath-ui`, 0047):
+its generations, what catching up would change, later logs and actions. Those calls go straight
+to the machine as the viewer's machine, so each machine still decides what a viewer may do, and
+the coordinator never acts for a person it was told about. What the coordinator does as itself,
+moving machines between commits, stays safe because machines check what they're moved to.
+
 ### Providers
 
 Separate processes, each holding its own credentials: Hetzner Robot, Hetzner Cloud, PXE/iPXE,
