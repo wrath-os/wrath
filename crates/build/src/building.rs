@@ -85,6 +85,26 @@ missing=$(for file in bin/* libexec/* libexec/*/*; do
 done)
 [ -z "$missing" ] || { echo "$missing"; exit 1; }"#;
 
+/// Lists, for each library in a package's library output, the libraries it needs that its run
+/// path doesn't find among what that output brings, and fails if there are any. What links or
+/// loads a library gets that output alone, so one the package kept elsewhere, such as in a
+/// subdirectory of `lib`, is missing there while the whole package looks fine.
+const LIBRARIES_FIND_THEIRS: &str = r#"sh: cd "$OUT"
+missing=$(for file in lib/*.so*; do
+  [ -f "$file" ] && [ ! -L "$file" ] || continue
+  dynamic=$(readelf -d "$file" 2>/dev/null) || continue
+  origin=$OUT/$(dirname "$file")
+  path=$(echo "$dynamic" | sed -n 's/.*(R[UN]*PATH).*\[\(.*\)\]$/\1/p' | sed "s#\$ORIGIN#$origin#g")
+  for needed in $(echo "$dynamic" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p'); do
+    found=
+    for dir in $(echo "$path" | tr ':' ' '); do
+      [ -e "$dir/$needed" ] && { found=1; break; }
+    done
+    [ -n "$found" ] || echo "$file: $needed not found"
+  done
+done)
+[ -z "$missing" ] || { echo "$missing"; exit 1; }"#;
+
 /// Prints a suite's own logs when it fails, since the build tree doesn't outlive the step.
 const SHOW_TEST_LOGS: &str = concat!(
     r#"trap 'status=$?; [ $status -eq 0 ] || PATH=$PATH:/usr/bin find /build "#,
@@ -305,6 +325,16 @@ pub fn check_packages(
         let mut libraries = run_final(&lab, &seed, &built.paths[*id], &name, FINDS_LIBRARIES)?;
         libraries.what = "every program finds its libraries".to_owned();
         checks.push(libraries);
+        if let Some(lib) = built
+            .outputs
+            .get(*id)
+            .and_then(|outputs| outputs.get(&crate::split::Class::Lib))
+        {
+            let name = format!("{id}-own-libraries");
+            let mut own = run_final(&lab, &seed, lib, &name, LIBRARIES_FIND_THEIRS)?;
+            own.what = "its libraries find theirs from the library output".to_owned();
+            checks.push(own);
+        }
         if package.check.is_some()
             && let Some(prepared) =
                 chain::rebuild_one(&lab, repository, package, &seed, &mut sources, &mut built)?
