@@ -118,6 +118,19 @@ grapes: a `starmole` package, in the public cache once its repository is public,
 (config, the identity credential, joining with an invite, `[services.wrath]` and its
 `[[allow]]`), and an `agent` module for the socket and unit.
 
+### A page for the starmole console
+
+`wrath agent --front block` serves the machine's page for the starmole console, as the service
+`wrath-ui` (grapes' `agent` module offers it beside `wrath`). starmole's identity line comes
+first, then HTTP: the block manifest at `/.well-known/starmole/block` and the page at `/`. The
+page is what the `status` verb gives, for a viewer `[agent] allow` lets ask for it, and lists
+the verbs that viewer may use. It only reads: anything but `GET` is refused. Writing comes later
+and goes through the same rules, so the viewer's own machine is what's authorized, never a user
+the page is told about.
+
+A fleet view comes from the coordinator's own block, and from the console showing every
+machine's page together; each machine still decides what its viewer sees.
+
 ## Consequences
 
 - A machine is reachable for wrath with no port open and no SSH login, and a person can be given

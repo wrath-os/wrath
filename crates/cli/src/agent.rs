@@ -19,6 +19,8 @@ use wrath_build::store::{STORE_DIR, StorePath, is_entry};
 
 use crate::activate::Unfinished;
 
+mod block;
+
 pub const PROTOCOL: &str = "wrath/agent/1";
 
 /// Where the configuration says who may do what through the agent, `[agent] allow`.
@@ -50,6 +52,9 @@ pub enum Front {
     Starmole,
     /// The socket people on the machine reach: the kernel says which user calls.
     Local,
+    /// A starmole service for the console: its first line says which machine looks, then
+    /// pages are asked for over HTTP, read-only.
+    Block,
 }
 
 /// What opened the stream, with what it says of who calls.
@@ -321,13 +326,7 @@ impl Agent {
         self.log(verb, "");
         let answered = match verb {
             "hello" => {
-                let verbs: Vec<&str> = READING
-                    .iter()
-                    .chain(CHANGING)
-                    .copied()
-                    .filter(|verb| self.allows(verb))
-                    .collect();
-                out.data(json!({ "protocol": PROTOCOL, "verbs": verbs }));
+                out.data(json!({ "protocol": PROTOCOL, "verbs": self.allowed_verbs() }));
                 Ok(0)
             }
             "facts" => {
@@ -376,6 +375,15 @@ impl Agent {
             Ok(exit) => (exit, None),
             Err(error) => (1, Some(error)),
         }
+    }
+
+    fn allowed_verbs(&self) -> Vec<&'static str> {
+        READING
+            .iter()
+            .chain(CHANGING)
+            .copied()
+            .filter(|verb| self.allows(verb))
+            .collect()
     }
 
     fn allows(&self, verb: &str) -> bool {
@@ -986,6 +994,10 @@ pub fn run(front: Front) -> Result<std::process::ExitCode, String> {
         return Err("the agent runs as root".into());
     }
     let opened = match front {
+        Front::Block => {
+            block::serve(Path::new("/"), BufReader::new(io::stdin()), io::stdout())?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
         Front::Root => Opened::Root,
         Front::Starmole => Opened::Starmole,
         // The kernel's word for who's at the other end, never anything the caller sends.
