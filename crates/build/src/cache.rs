@@ -79,6 +79,18 @@ impl SignedRecord for Signed {
     }
 }
 
+impl Trace {
+    /// Whether `other` made the same paths in the same archives, whatever else it says of them,
+    /// such as what they refer to.
+    fn same_build(&self, other: &Trace) -> bool {
+        self.record == other.record
+            && self.paths.len() == other.paths.len()
+            && (self.paths.iter().zip(&other.paths)).all(|((path, this), (theirs, that))| {
+                path == theirs && this.archive == that.archive
+            })
+    }
+}
+
 impl Signed {
     fn trace(&self) -> Result<Trace, String> {
         serde_json::from_str(&self.trace).map_err(|e| format!("a trace wrath can't read: {e}"))
@@ -1426,9 +1438,16 @@ pub fn push(
                 refs,
                 listing: Listing::of(&lab.on_host(&StorePath::from_hash(path)))?,
             };
-            // Written once, as the archive is: one already there stays as it was.
+            // One for another archive stays as it was; one for this archive that says something
+            // else of it, such as what an older wrath read it to refer to, is replaced.
             let info = dir.join(info_name(path, &signer.name));
-            if !info.exists() {
+            let theirs = fs::read(&info)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<SignedPath>(&bytes).ok())
+                .and_then(|signed| serde_json::from_str::<PathInfo>(&signed.info).ok());
+            if theirs.is_none_or(|theirs| {
+                theirs.archived != this && theirs.archived.archive == this.archive
+            }) {
                 let signed = signer.sign_path(&PathInfo {
                     path: path.to_owned(),
                     archived: this.clone(),
@@ -1447,19 +1466,20 @@ pub fn push(
             paths: archived,
         };
         let file = dir.join(trace_name(key, rules, &signer.name));
-        // One this wrath can't read, from an older format, is replaced; one that reads and says
-        // something else is a build that came out differently, and stays as it was.
+        // One this wrath can't read, from an older format, is replaced, as is one of the same
+        // build that says something else of it; one of a build that came out differently stays
+        // as it was.
         let theirs = fs::read(&file).ok().and_then(|bytes| {
             let signed: Signed = serde_json::from_slice(&bytes).ok()?;
             signed.trace().ok()
         });
         match theirs {
             Some(theirs) if theirs == trace => continue,
-            Some(_) => {
+            Some(theirs) if !theirs.same_build(&trace) => {
                 pushed.disagreeing.push(key.to_owned());
                 continue;
             }
-            None => {}
+            Some(_) | None => {}
         }
         let signed = serde_json::to_vec(&signer.sign(&trace)).expect("a trace serializes");
         write_whole(&file, &signed)?;
@@ -2031,6 +2051,67 @@ mod tests {
         let trusted = vec![TrustedKey::parse(&public.public()).unwrap()];
         materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
         assert!(fresh.on_host(&path).exists());
+    }
+
+    #[test]
+    fn a_push_replaces_what_says_something_else_of_the_same_build_and_keeps_a_different_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        push(&built, &cache, &key, None).unwrap();
+        let rules = &crate::fixup::rules()[..16];
+        let file = dir
+            .path()
+            .join("cache")
+            .join(trace_name(KEY, rules, "home"));
+        let info = dir.path().join("cache").join(info_name(PATH, "home"));
+        let (pushed_trace, pushed_info) = (fs::read(&file).unwrap(), fs::read(&info).unwrap());
+        let trace = || {
+            let signed: Signed = serde_json::from_slice(&pushed_trace).unwrap();
+            signed.trace().unwrap()
+        };
+        let rewrite = |change: &dyn Fn(&mut Trace)| {
+            let mut trace = trace();
+            change(&mut trace);
+            fs::write(&file, serde_json::to_vec(&key.sign(&trace)).unwrap()).unwrap();
+            let archived = trace.paths[PATH].clone();
+            let signed = key.sign_path(&PathInfo {
+                path: PATH.into(),
+                archived,
+            });
+            fs::write(&info, serde_json::to_vec(&signed).unwrap()).unwrap();
+        };
+        // An older wrath read the path as referring to something it doesn't.
+        let misread = format!("{}-not-a-ref", &PATH[..40]);
+        rewrite(&|trace| {
+            trace
+                .paths
+                .get_mut(PATH)
+                .unwrap()
+                .refs
+                .push(misread.clone())
+        });
+        let pushed = push(&built, &cache, &key, None).unwrap();
+        assert_eq!((pushed.traces, pushed.disagreeing.len()), (1, 0));
+        assert_eq!(fs::read(&file).unwrap(), pushed_trace);
+        assert_eq!(fs::read(&info).unwrap(), pushed_info);
+        // A build that came out differently is said, and what the cache has stays.
+        rewrite(&|trace| trace.record = "out=another".into());
+        let different = fs::read(&file).unwrap();
+        let pushed = push(&built, &cache, &key, None).unwrap();
+        assert_eq!(
+            (pushed.traces, pushed.disagreeing),
+            (0, vec![KEY.to_owned()])
+        );
+        assert_eq!(fs::read(&file).unwrap(), different);
+        // As is a path whose archive is another.
+        rewrite(&|trace| trace.paths.get_mut(PATH).unwrap().archive = "0".repeat(64));
+        let (different, other_info) = (fs::read(&file).unwrap(), fs::read(&info).unwrap());
+        let pushed = push(&built, &cache, &key, None).unwrap();
+        assert_eq!(pushed.disagreeing, vec![KEY.to_owned()]);
+        assert_eq!(fs::read(&file).unwrap(), different);
+        assert_eq!(fs::read(&info).unwrap(), other_info);
     }
 
     #[test]
