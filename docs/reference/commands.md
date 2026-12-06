@@ -234,14 +234,14 @@ wrath search [OPTIONS] [TERMS]...
 
 ## `wrath why`
 
-Show where an option's value, a file or a package comes from
+Show where an option's value, a file, a package or the caches (`caches`) come from
 
 ```text
 wrath why [OPTIONS] [OPTION]
 ```
 
 - `--all`: Explain every option
-- `[OPTION]`: An option or table of options, a file such as `/etc/nginx/main.conf`, or a package
+- `[OPTION]`: An option or table of options, a file such as `/etc/nginx/main.conf`, a package, or `caches` or `caches.NAME`
 
 ## `wrath secret`
 

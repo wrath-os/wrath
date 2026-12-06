@@ -27,7 +27,7 @@ mod walk;
 mod why;
 mod writers;
 
-pub use caches::DeclaredCache;
+pub use caches::{DeclaredCache, explain as explain_caches};
 pub use diag::{Diagnostic, Label, render};
 pub use eval::{
     Contribution, EvalError, Evaluation, Input, MACHINE_KEYS, MACHINE_VALUES, MachineSecret,

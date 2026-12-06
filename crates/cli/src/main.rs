@@ -336,12 +336,13 @@ enum Command {
         /// Words each package found has in its name or description [default: list them all]
         terms: Vec<String>,
     },
-    /// Show where an option's value, a file or a package comes from
+    /// Show where an option's value, a file, a package or the caches (`caches`) come from
     Why {
         /// Explain every option
         #[arg(long, conflicts_with = "option", required_unless_present = "option")]
         all: bool,
-        /// An option or table of options, a file such as `/etc/nginx/main.conf`, or a package
+        /// An option or table of options, a file such as `/etc/nginx/main.conf`, a package, or
+        /// `caches` or `caches.NAME`
         option: Option<String>,
     },
     /// Edit secrets and encrypt them to the machine and the people who manage it
@@ -2192,6 +2193,14 @@ fn why(config: &Path, modules: &Path, thing: Option<&str>) -> Result<ExitCode, S
         print!("{}", wrath_eval::explain(&evaluation, None)?);
         return Ok(ExitCode::SUCCESS);
     };
+    let cache = match thing {
+        "caches" => Some(None),
+        _ => thing.strip_prefix("caches.").map(Some),
+    };
+    if let Some(name) = cache {
+        print!("{}", wrath_eval::explain_caches(&evaluation, name)?);
+        return Ok(ExitCode::SUCCESS);
+    }
     let as_option =
         OptionPath::parse(thing).and_then(|option| wrath_eval::explain(&evaluation, Some(&option)));
     let message = match as_option {

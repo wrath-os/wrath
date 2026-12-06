@@ -154,9 +154,18 @@ system only carries the parts it uses.
 
 ### A binary cache
 
-Every configuration fetches from wrath's public cache, `https://cache.wrath.build`, which holds
-what grapes builds, signed with a key wrath trusts as it comes. A cache of your own named `wrath`
-replaces it, such as a mirror inside your network:
+Every configuration fetches from wrath's public cache, which holds what grapes builds. It's built
+into wrath, as if each configuration said:
+
+```toml
+[caches.wrath]
+url = "https://cache.wrath.build"
+keys = ["wrath-1:793b2ee271f76e8012a4a25411e9e9a09a432787ee0f693d5d34cfa204b3ba45"]
+```
+
+Writing that out changes nothing. `wrath why caches` lists the caches a configuration fetches
+from, the keys it trusts, and where each was set. A cache of your own named `wrath` replaces the
+public one, such as a mirror inside your network:
 
 ```toml
 [caches.wrath]

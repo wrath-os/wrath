@@ -195,3 +195,43 @@ fn is_key(text: &str) -> bool {
             && hex.chars().all(|c| c.is_ascii_hexdigit())
     })
 }
+
+/// Says which caches the configuration `evaluation` fetches from, or only the one named `name`:
+/// each one's URL, the keys it trusts and where it comes from.
+pub fn explain(evaluation: &crate::Evaluation, name: Option<&str>) -> Result<String, String> {
+    use std::fmt::Write;
+    let declared = evaluation.declared_caches();
+    if let Some(name) = name.filter(|name| !declared.contains_key(*name)) {
+        return Err(if name == PUBLIC {
+            format!("the public cache, `{PUBLIC}`, is turned off")
+        } else if declared.is_empty() {
+            format!("no cache `{name}`: the configuration fetches from none")
+        } else {
+            let used: Vec<&str> = declared.keys().map(String::as_str).collect();
+            format!("no cache `{name}`; there's {}", used.join(", "))
+        });
+    }
+    let mut out = String::new();
+    let shown = declared
+        .iter()
+        .filter(|(cache_name, _)| name.is_none_or(|name| name == *cache_name));
+    for (cache_name, cache) in shown {
+        // Writing to a String cannot fail.
+        let _ = writeln!(out, "{CACHES}.{cache_name} = \"{}\"", cache.url);
+        for key in &cache.keys {
+            let _ = writeln!(out, "  trusts {key}");
+        }
+        let _ = match cache.at {
+            Some(at) => writeln!(out, "  set at {}", evaluation.sources().location(at)),
+            None => writeln!(
+                out,
+                "  built into wrath: `[{CACHES}.{PUBLIC}]` replaces it, `{PUBLIC} = false` turns \
+                 it off"
+            ),
+        };
+    }
+    if name.is_none() && !declared.contains_key(PUBLIC) {
+        let _ = writeln!(out, "the public cache, `{PUBLIC}`, is turned off");
+    }
+    Ok(out)
+}

@@ -148,3 +148,46 @@ fn every_configuration_fetches_from_the_public_cache_unless_it_says_otherwise() 
     let project = eval_project(&[("wrath.toml", HOST)]).unwrap();
     assert_eq!(project.declared_caches()[PUBLIC].keys.len(), 1);
 }
+
+#[test]
+fn why_says_which_caches_a_configuration_uses_and_where_each_comes_from() {
+    let evaluation = ok(&[(
+        "system.toml",
+        &format!(
+            "[system]\nhostname = \"box\"\n\n[caches.home]\nurl = \"https://cache.lan\"\n\
+             keys = [\"{KEY}\"]\n"
+        ),
+    )]);
+    let explain = |name| crate::explain_caches(&evaluation, name);
+    insta::assert_snapshot!(explain(None).unwrap(), @r#"
+    caches.home = "https://cache.lan"
+      trusts home:a8bff5ac710872c25c1abc215d0f4b608ff18866c23b71066069e9f1d0cc7501
+      set at system.toml:4:1
+    caches.wrath = "https://cache.wrath.build"
+      trusts wrath-1:793b2ee271f76e8012a4a25411e9e9a09a432787ee0f693d5d34cfa204b3ba45
+      built into wrath: `[caches.wrath]` replaces it, `wrath = false` turns it off
+    "#);
+    assert!(explain(Some("home")).unwrap().starts_with("caches.home ="));
+    assert_eq!(
+        explain(Some("lan")).unwrap_err(),
+        "no cache `lan`; there's home, wrath"
+    );
+
+    let off = ok(&[(
+        "system.toml",
+        "[system]\nhostname = \"box\"\n\n[caches]\nwrath = false\n",
+    )]);
+    let explain = |name| crate::explain_caches(&off, name);
+    assert_eq!(
+        explain(None).unwrap(),
+        "the public cache, `wrath`, is turned off\n"
+    );
+    assert_eq!(
+        explain(Some("wrath")).unwrap_err(),
+        "the public cache, `wrath`, is turned off"
+    );
+    assert_eq!(
+        explain(Some("lan")).unwrap_err(),
+        "no cache `lan`: the configuration fetches from none"
+    );
+}
