@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use wrath_build::graph::Seed;
+use wrath_build::progress::size;
 use wrath_model::{LOCK_FILE, Lock, Model, Source, Tier, WRATH_SOURCE};
 
 use crate::config_from::ConfigFrom;
@@ -211,25 +212,6 @@ fn builds(takes: &wrath_build::graph::Takes) -> Option<String> {
         named.push_str(&format!("; {with} built with {them}"));
     }
     Some(format!("build {} ({named})", takes.build.len()))
-}
-
-/// `bytes` as people read sizes, such as `40 MB` or `1.2 GB`.
-pub(crate) fn size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1000 {
-        return format!("{bytes} B");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 1000.0 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    if value < 10.0 {
-        format!("{value:.1} {}", UNITS[unit])
-    } else {
-        format!("{value:.0} {}", UNITS[unit])
-    }
 }
 
 /// Builds `model` into a generation with wrath's own builder, from grapes' recipes, and returns
@@ -656,13 +638,38 @@ pub(crate) fn confirmed(yes: bool, question: &str) -> Result<bool, String> {
         Ask::Yes => {
             eprint!("{question} [y/N] ");
             let _ = std::io::stderr().flush();
-            let mut answer = String::new();
-            std::io::stdin()
-                .read_line(&mut answer)
-                .map_err(|e| format!("reading the answer: {e}"))?;
-            Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+            let yes = key().map_err(|e| format!("reading the answer: {e}"))? == Some(true);
+            eprintln!("{}", if yes { "yes" } else { "no" });
+            Ok(yes)
         }
     }
+}
+
+/// The answer from one key at the terminal, without waiting for enter: `Some(true)` for y.
+/// Keys pressed before the question was shown are dropped, so they can't answer it. Ctrl-C
+/// answers no, and the terminal is put back as it was either way.
+fn key() -> std::io::Result<Option<bool>> {
+    use rustix::termios::{LocalModes, OptionalActions, QueueSelector, tcflush, tcgetattr};
+    use rustix::termios::{SpecialCodeIndex, tcsetattr};
+    use std::io::Read;
+    let stdin = std::io::stdin();
+    let shown = tcgetattr(&stdin)?;
+    let mut one_key = shown.clone();
+    one_key
+        .local_modes
+        .remove(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG);
+    one_key.special_codes[SpecialCodeIndex::VMIN] = 1;
+    one_key.special_codes[SpecialCodeIndex::VTIME] = 0;
+    let _ = tcflush(&stdin, QueueSelector::IFlush);
+    tcsetattr(&stdin, OptionalActions::Now, &one_key)?;
+    let mut byte = [0u8];
+    let read = stdin.lock().read(&mut byte);
+    let _ = tcsetattr(&stdin, OptionalActions::Now, &shown);
+    Ok((read? == 1).then(|| answers_yes(byte[0])))
+}
+
+fn answers_yes(key: u8) -> bool {
+    matches!(key, b'y' | b'Y')
 }
 
 /// Whether to ask before switching.
@@ -1161,6 +1168,7 @@ fn to_remove(generations: &[Generation], keep: usize) -> Vec<u32> {
 }
 
 pub fn activate(system: &Path) -> Result<ExitCode, String> {
+    eprintln!("switching...");
     let switched = here::activate(system);
     if wrath_build::progress::verbose() {
         let steps = Path::new("/").join(crate::activate::SWITCH_STEPS);
@@ -1544,9 +1552,6 @@ mod tests {
             "to get there: build the 36 paths home has (195 MB), as it can't be reached, which \
              needs a seed this machine doesn't have"
         );
-        assert_eq!(size(999), "999 B");
-        assert_eq!(size(1_250_000), "1.2 MB");
-        assert_eq!(size(3_400_000_000), "3.4 GB");
     }
 
     #[test]
@@ -1771,6 +1776,15 @@ mod tests {
         assert_eq!(ask(true, false), Ask::No);
         assert_eq!(ask(false, true), Ask::Yes);
         assert_eq!(ask(false, false), Ask::Refuse);
+    }
+
+    #[test]
+    fn only_y_answers_yes_and_enter_or_ctrl_c_answers_no() {
+        assert!(answers_yes(b'y'));
+        assert!(answers_yes(b'Y'));
+        for key in [b'n', b'\n', b'\r', 0x03, 0x04, b' ', b'j'] {
+            assert!(!answers_yes(key), "{key:#x}");
+        }
     }
 
     #[test]

@@ -154,7 +154,7 @@ pub fn run(
             println!(
                 "removes {}, {}, that grapes doesn't build now and weren't pushed within {}",
                 crate::counted(unused.len(), "file"),
-                crate::generations::size(bytes),
+                wrath_build::progress::size(bytes),
                 crate::generations::duration(within)
             );
             if !crate::generations::confirmed(yes, "remove them?")? {
@@ -162,7 +162,7 @@ pub fn run(
                 return Ok(ExitCode::SUCCESS);
             }
             wrath_build::cache::remove_from(&cache, &unused)?;
-            println!("freed {}", crate::generations::size(bytes));
+            println!("freed {}", wrath_build::progress::size(bytes));
             Ok(ExitCode::SUCCESS)
         }
         CacheCommand::Serve { cache, listen } => serve(&cache, &listen),
@@ -333,7 +333,7 @@ pub(crate) fn where_from(package: &str, work: &Path) -> Result<(), String> {
         Found::Here => println!("  here already"),
         Found::Fetched(from) => {
             for (cache, (count, bytes)) in from {
-                let size = crate::generations::size(bytes);
+                let size = wrath_build::progress::size(bytes);
                 let paths = crate::counted(count, "path");
                 println!("  fetched from {}: {paths} ({size})", name_of(&cache));
             }
@@ -361,7 +361,7 @@ pub(crate) fn where_from(package: &str, work: &Path) -> Result<(), String> {
 pub fn say_fetched() {
     let (count, bytes) = wrath_build::cache::fetched();
     if count > 0 {
-        let size = crate::generations::size(bytes);
+        let size = wrath_build::progress::size(bytes);
         eprintln!("fetched {} ({size})", crate::counted(count, "path"));
     }
 }

@@ -97,14 +97,15 @@ pub enum Object {
 /// Downloads `url` into `file`, at most `limit` bytes, as an object in a cache. Answers that may
 /// pass, a lost connection or a server's error, are tried again twice, a little later each time;
 /// what's still wrong after that is an error, as is a server that can't be reached at all, at
-/// once. The time it may take grows with `limit`.
-pub fn object(url: &str, file: &Path, limit: u64) -> Result<Object, String> {
+/// once. The time it may take grows with `limit`. With `shown`, the status line counts the bytes as
+/// they arrive.
+pub fn object(url: &str, file: &Path, limit: u64, shown: bool) -> Result<Object, String> {
     let mut last = String::new();
     for attempt in 0..3u32 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(500 * u64::from(attempt)));
         }
-        match object_once(url, file, limit) {
+        match object_once(url, file, limit, shown) {
             Ok(found) => return Ok(found),
             Err(Failure::Final(message)) => return Err(message),
             Err(Failure::Passing(message)) => last = message,
@@ -139,7 +140,7 @@ fn unreachable(error: &ureq::Error) -> bool {
     }
 }
 
-fn object_once(url: &str, file: &Path, limit: u64) -> Result<Object, Failure> {
+fn object_once(url: &str, file: &Path, limit: u64, shown: bool) -> Result<Object, Failure> {
     counted();
     // A minute, and as long again as `limit` takes at 100 KB/s.
     let time = Duration::from_secs(60 + limit / 100_000);
@@ -159,7 +160,10 @@ fn object_once(url: &str, file: &Path, limit: u64) -> Result<Object, Failure> {
         code => return Err(Failure::Final(format!("{url}: {code}"))),
     }
     let failed = |e: std::io::Error| Failure::Final(format!("{}: {e}", file.display()));
-    let mut written = fs::File::create(file).map_err(failed)?;
+    let mut written = Received {
+        file: fs::File::create(file).map_err(failed)?,
+        shown,
+    };
     let body = response.body_mut().as_reader().take(limit + 1);
     let copied = std::io::copy(&mut { body }, &mut written)
         .map_err(|e| Failure::Passing(format!("{url}: {e}")))?;
@@ -169,6 +173,26 @@ fn object_once(url: &str, file: &Path, limit: u64) -> Result<Object, Failure> {
         )));
     }
     Ok(Object::Got)
+}
+
+/// A file being downloaded into, which counts what it's given in the status line when `shown`.
+struct Received {
+    file: fs::File,
+    shown: bool,
+}
+
+impl std::io::Write for Received {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        if self.shown {
+            crate::progress::received(written as u64);
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 /// Serves the files under `root` to whoever connects to `listener`, as a static file server does,
@@ -326,15 +350,23 @@ mod tests {
             |code: u16| move |_: &str| format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\n\r\n");
         for code in [403, 404] {
             let url = format!("http://127.0.0.1:{}/", serve(status(code)));
-            assert_eq!(object(&url, &file, 100), Ok(Object::Missing), "{code}");
+            assert_eq!(
+                object(&url, &file, 100, false),
+                Ok(Object::Missing),
+                "{code}"
+            );
         }
         let url = format!("http://127.0.0.1:{}/", serve(|_| ok("twelve bytes")));
-        assert_eq!(object(&url, &file, 12), Ok(Object::Got));
+        assert_eq!(object(&url, &file, 12, false), Ok(Object::Got));
         let url = format!("http://127.0.0.1:{}/", serve(|_| ok("twelve bytes")));
-        let error = object(&url, &file, 11).unwrap_err();
+        let error = object(&url, &file, 11, false).unwrap_err();
         assert!(error.contains("larger than the 11 bytes"), "{error}");
         let url = format!("http://127.0.0.1:{}/", serve(status(401)));
-        assert!(object(&url, &file, 100).unwrap_err().ends_with(": 401"));
+        assert!(
+            object(&url, &file, 100, false)
+                .unwrap_err()
+                .ends_with(": 401")
+        );
     }
 
     #[test]
@@ -350,7 +382,8 @@ mod tests {
             object(
                 &format!("http://127.0.0.1:{port}/"),
                 &dir.path().join("got"),
-                100
+                100,
+                false
             )
             .is_err()
         );

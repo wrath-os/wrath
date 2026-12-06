@@ -1,8 +1,8 @@
 //! How builds show their progress on stderr: a line as each starts, a status line kept up to date
 //! on a terminal, or everything each build prints with `--verbose`.
 
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +91,63 @@ pub(crate) struct Running;
 impl Drop for Running {
     fn drop(&mut self) {
         RUNNING.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// What's being fetched, as the status line says it, and the bytes fetched so far by this
+/// command, which the line adds as they arrive.
+static FETCHING: Mutex<String> = Mutex::new(String::new());
+static RECEIVED: AtomicU64 = AtomicU64::new(0);
+
+/// How many bytes arrive between updates of the status line.
+const RECEIVED_STEP: u64 = 256 * 1024;
+
+/// Shows that `name` is being fetched, the `count`th path this command fetches.
+pub(crate) fn fetching(name: &str, count: usize) {
+    *FETCHING.lock().expect("what's fetched is writable") =
+        format!("  fetch  {name}  ({count} so far");
+    show_fetching();
+}
+
+/// Counts `bytes` more of what's being fetched, which the status line shows every so often.
+pub(crate) fn received(bytes: u64) {
+    let before = RECEIVED.fetch_add(bytes, Ordering::Relaxed);
+    if before / RECEIVED_STEP != (before + bytes) / RECEIVED_STEP {
+        show_fetching();
+    }
+}
+
+/// Ends what [`fetching`] shows.
+pub(crate) fn fetched() {
+    FETCHING.lock().expect("what's fetched is writable").clear();
+    RECEIVED.store(0, Ordering::Relaxed);
+    clear();
+}
+
+fn show_fetching() {
+    let line = FETCHING.lock().expect("what's fetched is readable");
+    if !line.is_empty() {
+        let received = size(RECEIVED.load(Ordering::Relaxed));
+        show(&format!("{line}, {received})"));
+    }
+}
+
+/// `bytes` as people read sizes, such as `40 MB` or `1.2 GB`.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit + 1 < UNITS.len() {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if value < 10.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.0} {}", UNITS[unit])
     }
 }
 
@@ -198,6 +255,13 @@ pub(crate) fn width() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_read_as_people_say_them() {
+        assert_eq!(size(999), "999 B");
+        assert_eq!(size(1_250_000), "1.2 MB");
+        assert_eq!(size(3_400_000_000), "3.4 GB");
+    }
 
     #[test]
     fn verbose_wins_and_a_terminal_gets_a_live_line() {

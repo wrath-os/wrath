@@ -304,8 +304,9 @@ impl Location {
         }
     }
 
-    /// Fetches `name`, at most `limit` bytes, into `file`, or says the cache doesn't have it.
-    fn download(&self, name: &str, file: &Path, limit: u64) -> Result<Object, String> {
+    /// Fetches `name`, at most `limit` bytes, into `file`, or says the cache doesn't have it. With
+    /// `shown`, the status line counts the bytes as they arrive.
+    fn download(&self, name: &str, file: &Path, limit: u64, shown: bool) -> Result<Object, String> {
         match self {
             Self::Dir(dir) => {
                 let from = dir.join(name);
@@ -315,18 +316,23 @@ impl Location {
                         from.display()
                     )),
                     Ok(_) => fs::copy(&from, file)
-                        .map(|_| Object::Got)
+                        .map(|copied| {
+                            if shown {
+                                crate::progress::received(copied);
+                            }
+                            Object::Got
+                        })
                         .map_err(with_path(&from)),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Object::Missing),
                     Err(e) => Err(format!("{}: {e}", from.display())),
                 }
             }
-            Self::Http(base) => crate::http::object(&format!("{base}/{name}"), file, limit),
+            Self::Http(base) => crate::http::object(&format!("{base}/{name}"), file, limit, shown),
         }
     }
 
     fn read(&self, name: &str, scratch: &Path) -> Result<Option<Vec<u8>>, String> {
-        if self.download(name, scratch, TRACE_LIMIT)? == Object::Missing {
+        if self.download(name, scratch, TRACE_LIMIT, false)? == Object::Missing {
             return Ok(None);
         }
         let bytes = fs::read(scratch).map_err(with_path(scratch))?;
@@ -966,9 +972,7 @@ fn materialize_from(
 fn fetching(name: &str) {
     let (count, _) = *FETCHED.lock().expect("what was fetched is readable");
     match crate::progress::mode() {
-        crate::progress::Mode::Live => {
-            crate::progress::show(&format!("  fetch  {name}  ({count} so far)"))
-        }
+        crate::progress::Mode::Live => crate::progress::fetching(name, count),
         crate::progress::Mode::Verbose => eprintln!("  fetch  {name}"),
         crate::progress::Mode::Lines => {}
     }
@@ -1220,7 +1224,7 @@ impl From<String> for Refusal {
 /// How many paths, and how many bytes, were fetched since this was last asked, clearing the line
 /// that said what was being fetched.
 pub fn fetched() -> (usize, u64) {
-    crate::progress::clear();
+    crate::progress::fetched();
     std::mem::take(&mut *FETCHED.lock().expect("what was fetched is writable"))
 }
 
@@ -1313,7 +1317,7 @@ fn unpack(
     if target.exists() {
         return Ok(());
     }
-    if cache.download(&archive_name(path), partial, archived.size)? == Object::Missing {
+    if cache.download(&archive_name(path), partial, archived.size, true)? == Object::Missing {
         return Err(format!("it doesn't have {path}").into());
     }
     let actual = sha256_of(partial)?;
@@ -1710,7 +1714,7 @@ fn caches_in_use() -> Vec<Location> {
 fn fetch_seed_from(caches: &[Location], sha256: &str, file: &Path) -> Result<bool, String> {
     let mut failed = Vec::new();
     for cache in caches.iter().filter(|cache| !is_down(cache)) {
-        match cache.download(&seed_name(sha256), file, SEED_LIMIT) {
+        match cache.download(&seed_name(sha256), file, SEED_LIMIT, false) {
             Ok(Object::Got) => return Ok(true),
             Ok(Object::Missing) => {}
             Err(e) => failed.push(format!("{}: {e}", cache.shown())),
