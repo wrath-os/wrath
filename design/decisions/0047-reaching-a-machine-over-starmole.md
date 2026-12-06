@@ -123,10 +123,14 @@ grapes: a `starmole` package, in the public cache once its repository is public,
 `wrath agent --front block` serves the machine's page for the starmole console, as the service
 `wrath-ui` (grapes' `agent` module offers it beside `wrath`). starmole's identity line comes
 first, then HTTP: the block manifest at `/.well-known/starmole/block` and the page at `/`. The
-page is what the `status` verb gives, for a viewer `[agent] allow` lets ask for it, and lists
-the verbs that viewer may use. It only reads: anything but `GET` is refused. Writing comes later
-and goes through the same rules, so the viewer's own machine is what's authorized, never a user
-the page is told about.
+page is what `status` and `history` say, for a viewer `[agent] allow` gives `status`: where
+the running generation came from, the last automatic upgrade and whether what runs was applied
+by hand since, and the recent generations with what changed. It also says what catching up
+with the configuration would change, from `plan`, loaded after the page and kept for ten
+minutes while the machine runs what it was planned against. It lists the verbs the viewer may
+use. It only reads: anything but `GET` is refused. Writing comes later and goes through the
+same rules, so the viewer's own machine is what's authorized, never a user the page is told
+about.
 
 A fleet view comes from the coordinator's own block, and from the console showing every
 machine's page together; each machine still decides what its viewer sees.

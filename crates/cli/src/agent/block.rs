@@ -3,8 +3,10 @@
 //! Then requests come as HTTP, and each page is what that machine may see through the agent's
 //! own `[agent] allow`. It only reads.
 
+use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -103,27 +105,66 @@ impl Agent {
         match path {
             MANIFEST => ("200 OK", "application/json", self.manifest().to_string()),
             "/" => ("200 OK", HTML, framed(&self.overview())),
+            "/plan" => ("200 OK", HTML, self.plan()),
             _ => ("404 Not Found", "text/plain", "not found".into()),
         }
     }
 
-    /// What `status --json` says, when the caller may ask for it.
-    fn status(&self) -> Result<Value, String> {
+    /// What `wrath ARGS --json` prints, when the caller may use `status`, which covers all the
+    /// page shows.
+    fn read_json(&self, args: &[&str]) -> Result<Value, String> {
         if !self.allows("status") {
             self.log("status", "refused");
             return Err(self.refusal("status"));
         }
         self.log("status", "");
+        let command = args.join(" ");
         let output = self
             .wrath()
-            .args(["status", "--json"])
+            .args(args)
+            .arg("--json")
             .output()
-            .map_err(|e| format!("running wrath status: {e}"))?;
-        serde_json::from_slice(&output.stdout).map_err(|e| format!("wrath status said: {e}"))
+            .map_err(|e| format!("running wrath {command}: {e}"))?;
+        serde_json::from_slice(&output.stdout).map_err(|e| {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            match stderr.trim().lines().last() {
+                Some(said) => format!("wrath {command}: {said}"),
+                None => format!("wrath {command} said: {e}"),
+            }
+        })
+    }
+
+    /// What catching up with the configuration would change, as a piece of the page. Working it
+    /// out fetches and evaluates the configuration, so an answer is kept for a while, as long as
+    /// the machine still runs what it was planned against.
+    fn plan(&self) -> String {
+        let cached = self.path(PLAN_CACHE);
+        let fresh = fs::metadata(&cached)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < PLAN_FOR));
+        let kept = fresh
+            .then(|| fs::read(&cached).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let plan = match (kept, self.read_json(&["status"])) {
+            (_, Err(refused)) => Err(refused),
+            (Some(kept), Ok(status)) if kept["against"] == status["running"] => Ok(kept),
+            _ => self.read_json(&["plan"]).inspect(|plan| {
+                // Only a cache: failing to keep it makes the next view slower.
+                if let Some(dir) = cached.parent() {
+                    let _ = fs::create_dir_all(dir);
+                }
+                let _ = fs::write(&cached, plan.to_string());
+            }),
+        };
+        match plan {
+            Ok(plan) => plan_html(&plan),
+            Err(error) => format!("<p>{}</p>", escape(&error)),
+        }
     }
 
     fn manifest(&self) -> Value {
-        let (state, message) = match self.status() {
+        let (state, message) = match self.read_json(&["status"]) {
             Ok(status) => health(&status),
             Err(refused) => ("Unknown", refused),
         };
@@ -135,11 +176,16 @@ impl Agent {
     }
 
     fn overview(&self) -> String {
-        let status = match self.status() {
+        let status = match self.read_json(&["status"]) {
             Ok(status) => status,
             Err(refused) => return format!("<h1>wrath</h1><p>{}</p>", escape(&refused)),
         };
-        let (_, summary) = health(&status);
+        let history = self.read_json(&["history"]).unwrap_or_default();
+        let generations = history.as_array().map(Vec::as_slice).unwrap_or_default();
+        let running = status["generation"]
+            .as_u64()
+            .and_then(|n| generations.iter().find(|g| g["number"].as_u64() == Some(n)));
+
         let mut rows = Vec::new();
         let mut row = |label: &str, value: String| {
             if !value.is_empty() {
@@ -149,22 +195,124 @@ impl Agent {
                 ));
             }
         };
-        row("Running", generation(&status["generation"]));
-        row("Boots next", generation(&status["boots_next"]));
-        row("Built from", fields(&status["from"]));
-        row("Last upgrade", fields(&status["upgrade"]));
+        row("Built from", source(&status["from"]));
+        if status["boots_next"] != status["generation"] {
+            row("Boots next", generation(&status["boots_next"]));
+        }
+        row("Last upgrade", upgrade(&status["upgrade"], running));
         row("Being tried", fields(&status["trying_boot"]));
         row("Boot failed", fields(&status["boot_failed"]));
+
+        let recent: String = generations
+            .iter()
+            .rev()
+            .take(RECENT)
+            .map(|g| {
+                let current = if g["current"] == true {
+                    " (current)"
+                } else {
+                    ""
+                };
+                format!(
+                    "<tr><td>{}{current}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    g["number"],
+                    escape(&day(g["created"].as_str().unwrap_or_default())),
+                    escape(&short_rev(&g["from"])),
+                    escape(g["changes"].as_str().unwrap_or_default()),
+                )
+            })
+            .collect();
+        let recent = if recent.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<h2>Generations</h2><table><tr><th>#</th><th>Made</th><th>From</th>\
+                 <th>What changed</th></tr>{recent}</table>"
+            )
+        };
         format!(
             "<h1>wrath</h1><p>{}</p><table>{}</table>\
+             <h2>Catching up</h2><div id=\"plan\"><p class=\"dim\">Working out what catching \
+             up with the configuration would change...</p></div>{PLAN_SCRIPT}{recent}\
              <p class=\"dim\">Through the agent, {} may: {}</p>",
-            escape(&summary),
+            escape(&health(&status).1),
             rows.join(""),
             escape(&self.caller.describe()),
             escape(&self.allowed_verbs().join(", ")),
         )
     }
 }
+
+/// Where the last plan is kept, and for how long it's used.
+const PLAN_CACHE: &str = "/run/wrath/console-plan.json";
+const PLAN_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// The most changes the page lists.
+const PLAN_CHANGES: usize = 40;
+
+const PLAN_SCRIPT: &str = "<script>
+fetch('plan').then((r) => r.text()).then((html) => {
+  document.getElementById('plan').innerHTML = html;
+});
+</script>";
+
+/// A plan as the page shows it: whether there's anything to catch up with, when it takes effect,
+/// and each change.
+fn plan_html(plan: &Value) -> String {
+    let changes = plan["changes"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if changes.is_empty() {
+        return "<p>Up to date: nothing would change.</p>".into();
+    }
+    let tier = plan["tier"]
+        .as_str()
+        .map(|tier| format!(", taking full effect {}", tier_words(tier)))
+        .unwrap_or_default();
+    let rows: String = changes
+        .iter()
+        .take(PLAN_CHANGES)
+        .map(|change| {
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                escape(change["section"].as_str().unwrap_or_default()),
+                escape(change["kind"].as_str().unwrap_or_default()),
+                escape(change["name"].as_str().unwrap_or_default()),
+                escape(&super::strings(&change["details"]).join("; ")),
+            )
+        })
+        .collect();
+    let more = match changes.len().saturating_sub(PLAN_CHANGES) {
+        0 => String::new(),
+        rest => format!("<p class=\"dim\">and {rest} more</p>"),
+    };
+    let noun = if changes.len() == 1 {
+        "change"
+    } else {
+        "changes"
+    };
+    format!(
+        "<p>{} {noun}{tier}.</p><table>{rows}</table>{more}",
+        changes.len()
+    )
+}
+
+fn tier_words(tier: &str) -> &str {
+    match tier {
+        "live" => "right away",
+        "next-login" => "at the next login",
+        "soft-reboot" => "after a soft reboot",
+        "reboot" => "after a reboot",
+        other => other,
+    }
+}
+
+/// How many generations the page lists.
+const RECENT: usize = 8;
+
+/// The length of a commit shown.
+const REV: usize = 12;
 
 /// Whether the machine is as it should be, and a sentence saying so.
 fn health(status: &Value) -> (&'static str, String) {
@@ -182,6 +330,57 @@ fn generation(value: &Value) -> String {
     value
         .as_u64()
         .map_or_else(String::new, |number| format!("generation {number}"))
+}
+
+/// Where a generation was built from: `URL @ REV, DAY`, or the directory.
+fn source(from: &Value) -> String {
+    match (from["url"].as_str(), from["dir"].as_str()) {
+        (Some(url), _) => {
+            let mut text = url.to_owned();
+            let rev = short_rev(from);
+            if !rev.is_empty() {
+                text += &format!(" @ {rev}");
+            }
+            if let Some(date) = from["date"].as_str() {
+                text += &format!(", {date}");
+            }
+            text
+        }
+        (None, Some(dir)) => dir.to_owned(),
+        (None, None) => String::new(),
+    }
+}
+
+fn short_rev(from: &Value) -> String {
+    let rev = from["rev"].as_str().unwrap_or_default();
+    rev.get(..REV).unwrap_or(rev).to_owned()
+}
+
+/// `2026-12-05 23:01:23` as `2026-12-05 23:01`.
+fn day(at: &str) -> String {
+    at.get(..16).unwrap_or(at).to_owned()
+}
+
+/// How the last automatic upgrade went, and whether the running generation was applied by hand
+/// since.
+fn upgrade(outcome: &Value, running: Option<&Value>) -> String {
+    let Some(at) = outcome["at"].as_str() else {
+        return String::new();
+    };
+    let mut text = format!(
+        "{}, {}: {}",
+        day(at),
+        outcome["kind"].as_str().unwrap_or_default(),
+        outcome["message"].as_str().unwrap_or_default()
+    );
+    // Both are UTC as `YYYY-MM-DD HH:MM:SS`, so they compare as text.
+    if running
+        .and_then(|g| g["created"].as_str())
+        .is_some_and(|made| made > at)
+    {
+        text += "; what runs was applied by hand since";
+    }
+    text
 }
 
 /// An object's fields as `key value` pairs, for a table cell; empty for null.
@@ -303,6 +502,82 @@ mod tests {
         let failed = json!({ "generation": 7, "boot_failed": { "generation": 8 } });
         assert_eq!(health(&failed).0, "False");
         assert_eq!(health(&json!({})).0, "Unknown");
+    }
+
+    #[test]
+    fn where_a_generation_came_from_reads_as_url_commit_and_day() {
+        let from = json!({
+            "url": "github:alice/machines//vega",
+            "rev": "604264138232ca295f7a7a94e02ea59457d3f89f",
+            "date": "2026-12-06",
+        });
+        assert_eq!(
+            source(&from),
+            "github:alice/machines//vega @ 604264138232, 2026-12-06"
+        );
+        assert_eq!(source(&json!({ "dir": "/etc/wrath" })), "/etc/wrath");
+        assert_eq!(source(&Value::Null), "");
+    }
+
+    #[test]
+    fn the_last_upgrade_says_when_what_runs_was_applied_by_hand_since() {
+        let outcome = json!({
+            "at": "2026-12-05 23:01:23",
+            "kind": "done",
+            "message": "up to date",
+        });
+        let later = json!({ "created": "2026-12-06 20:10:00" });
+        let earlier = json!({ "created": "2026-12-05 23:00:00" });
+        assert_eq!(
+            upgrade(&outcome, Some(&later)),
+            "2026-12-05 23:01, done: up to date; what runs was applied by hand since"
+        );
+        assert_eq!(
+            upgrade(&outcome, Some(&earlier)),
+            "2026-12-05 23:01, done: up to date"
+        );
+        assert_eq!(
+            upgrade(&outcome, None),
+            "2026-12-05 23:01, done: up to date"
+        );
+        assert_eq!(upgrade(&Value::Null, Some(&later)), "");
+    }
+
+    #[test]
+    fn a_plan_says_whether_anything_would_change_and_when_it_takes_effect() {
+        assert_eq!(
+            plan_html(&json!({ "changes": [] })),
+            "<p>Up to date: nothing would change.</p>"
+        );
+        let one = plan_html(&json!({
+            "tier": "reboot",
+            "changes": [{
+                "section": "packages",
+                "kind": "changed",
+                "name": "linux",
+                "details": ["6.18.1 -> 6.18.2"],
+            }],
+        }));
+        assert!(
+            one.starts_with("<p>1 change, taking full effect after a reboot.</p>"),
+            "{one}"
+        );
+        assert!(
+            one.contains("<td>linux</td><td>6.18.1 -&gt; 6.18.2</td>"),
+            "{one}"
+        );
+        let change = json!({ "section": "files", "kind": "added", "name": "/etc/x" });
+        let many = plan_html(&json!({ "changes": vec![change; PLAN_CHANGES + 3] }));
+        assert!(many.starts_with("<p>43 changes.</p>"), "{many}");
+        assert!(many.ends_with("<p class=\"dim\">and 3 more</p>"), "{many}");
+    }
+
+    #[test]
+    fn a_caller_without_status_gets_no_plan() {
+        let root = allowing("[]");
+        let answer = ask(root.path(), MAC, "GET /plan HTTP/1.1\r\n\r\n");
+        assert!(answer.contains("may not `status` here"), "{answer}");
+        assert!(!root.path().join(&PLAN_CACHE[1..]).exists());
     }
 
     #[test]
