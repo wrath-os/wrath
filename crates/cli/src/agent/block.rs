@@ -103,38 +103,39 @@ impl Agent {
         match path {
             MANIFEST => ("200 OK", "application/json", self.manifest().to_string()),
             "/" => ("200 OK", HTML, framed(&self.overview())),
+            "/now" => ("200 OK", HTML, self.now()),
             "/plan" => ("200 OK", HTML, self.plan()),
             _ => ("404 Not Found", "text/plain", "not found".into()),
         }
     }
 
-    /// What `wrath ARGS --json` prints, when the caller may use `status`, which covers all the
-    /// page shows.
-    fn read_json(&self, args: &[&str]) -> Result<Value, String> {
-        self.may_read()?;
-        self.log("status", "");
+    /// What `wrath ARGS --json` prints, when the caller may use `verb`.
+    fn read_json(&self, verb: &str, args: &[&str]) -> Result<Value, String> {
+        self.may(verb)?;
         self.wrath_json(args)
     }
 
-    /// Whether the caller may use `status`, which covers all the page shows.
-    fn may_read(&self) -> Result<(), String> {
-        if !self.allows("status") {
-            self.log("status", "refused");
-            return Err(self.refusal("status"));
+    /// Whether the caller may use `verb`, said in the journal either way.
+    fn may(&self, verb: &str) -> Result<(), String> {
+        if !self.allows(verb) {
+            self.log(verb, "refused");
+            return Err(self.refusal(verb));
         }
+        self.log(verb, "");
         Ok(())
     }
 
-    /// What catching up with the configuration would change, as a piece of the page.
+    /// What catching up with the configuration would change, as a piece of the page, for a
+    /// caller allowed [`PLAN`].
     fn plan(&self) -> String {
-        match self.may_read().and_then(|()| self.catching_up()) {
+        match self.may(PLAN).and_then(|()| self.catching_up()) {
             Ok(plan) => plan_html(&plan),
             Err(error) => format!("<p>{}</p>", escape(&error)),
         }
     }
 
     fn manifest(&self) -> Value {
-        let (state, message) = match self.read_json(&["status"]) {
+        let (state, message) = match self.read_json("status", &["status"]) {
             Ok(status) => health(&status),
             Err(refused) => ("Unknown", refused),
         };
@@ -145,12 +146,32 @@ impl Agent {
         })
     }
 
+    /// The page: what runs now, which the page asks for again every so often, then what
+    /// catching up would change, loaded after it for a caller allowed [`PLAN`].
     fn overview(&self) -> String {
-        let status = match self.read_json(&["status"]) {
-            Ok(status) => status,
-            Err(refused) => return format!("<h1>wrath</h1><p>{}</p>", escape(&refused)),
+        let catching_up = if self.allows(PLAN) {
+            "<h2>Catching up</h2><div id=\"plan\"><p class=\"dim\">Working out what catching up \
+             with the configuration would change...</p></div>"
+        } else {
+            ""
         };
-        let history = self.read_json(&["history"]).unwrap_or_default();
+        let may = self.allowed_verbs();
+        format!(
+            "<h1>wrath</h1><div id=\"now\">{}</div>{catching_up}\
+             <p class=\"dim\">Through the agent, {} may: {}</p>{LIVE_SCRIPT}",
+            self.now(),
+            escape(&self.caller.describe()),
+            escape(&may.join(", ")),
+        )
+    }
+
+    /// What runs and the recent generations, as a piece of the page.
+    fn now(&self) -> String {
+        let status = match self.read_json("status", &["status"]) {
+            Ok(status) => status,
+            Err(refused) => return format!("<p>{}</p>", escape(&refused)),
+        };
+        let history = self.read_json("status", &["history"]).unwrap_or_default();
         let generations = history.as_array().map(Vec::as_slice).unwrap_or_default();
         let running = status["generation"]
             .as_u64()
@@ -201,25 +222,33 @@ impl Agent {
             )
         };
         format!(
-            "<h1>wrath</h1><p>{}</p><table>{}</table>\
-             <h2>Catching up</h2><div id=\"plan\"><p class=\"dim\">Working out what catching \
-             up with the configuration would change...</p></div>{PLAN_SCRIPT}{recent}\
-             <p class=\"dim\">Through the agent, {} may: {}</p>",
+            "<p>{}</p><table>{}</table>{recent}",
             escape(&health(&status).1),
             rows.join(""),
-            escape(&self.caller.describe()),
-            escape(&self.allowed_verbs().join(", ")),
         )
     }
 }
 
+/// The verb for the page's Catching up section. `status` doesn't cover it: working out a plan
+/// has the machine fetch and evaluate its configuration.
+const PLAN: &str = "plan";
+
 /// The most changes the page lists.
 const PLAN_CHANGES: usize = 40;
 
-const PLAN_SCRIPT: &str = "<script>
-fetch('plan').then((r) => r.text()).then((html) => {
-  document.getElementById('plan').innerHTML = html;
-});
+/// Loads the plan, then asks again for what runs every 15 seconds and for the plan every
+/// minute, which mostly comes from its cache. A piece the page doesn't have isn't asked for,
+/// and a failed ask leaves the piece as it was.
+const LIVE_SCRIPT: &str = "<script>
+async function into(id) {
+  const piece = document.getElementById(id);
+  if (!piece) return;
+  const response = await fetch(id, { cache: 'no-store' }).catch(() => null);
+  if (response?.ok) piece.innerHTML = await response.text();
+}
+into('plan');
+setInterval(() => into('now'), 15000);
+setInterval(() => into('plan'), 60000);
 </script>";
 
 /// A plan as the page shows it: whether there's anything to catch up with, when it takes effect,
@@ -540,11 +569,31 @@ mod tests {
     }
 
     #[test]
-    fn a_caller_without_status_gets_no_plan() {
+    fn what_runs_comes_as_a_piece_of_the_page_and_the_page_asks_for_it_again() {
         let root = allowing("[]");
+        let page = ask(root.path(), MAC, "GET / HTTP/1.1\r\n\r\n");
+        assert!(page.contains("<div id=\"now\">"), "{page}");
+        assert!(page.contains("into('now')"), "{page}");
+        let piece = ask(root.path(), MAC, "GET /now HTTP/1.1\r\n\r\n");
+        assert!(piece.starts_with("HTTP/1.1 200 OK"), "{piece}");
+        assert!(piece.contains("may not `status` here"), "{piece}");
+        assert!(!piece.contains("<html>"), "{piece}");
+    }
+
+    #[test]
+    fn status_alone_doesnt_have_the_machine_work_out_a_plan() {
+        let root = allowing(r#"[{ "from": "tag:admin", "verbs": ["status"] }]"#);
         let answer = ask(root.path(), MAC, "GET /plan HTTP/1.1\r\n\r\n");
-        assert!(answer.contains("may not `status` here"), "{answer}");
+        assert!(answer.contains("may not `plan` here"), "{answer}");
         assert!(!root.path().join(&PLAN_CACHE[1..]).exists());
+        let page = ask(root.path(), MAC, "GET / HTTP/1.1\r\n\r\n");
+        assert!(!page.contains("Catching up"), "{page}");
+        assert!(page.contains("may: status</p>"), "{page}");
+
+        let root = allowing(r#"[{ "from": "tag:admin", "verbs": ["status", "plan"] }]"#);
+        let page = ask(root.path(), MAC, "GET / HTTP/1.1\r\n\r\n");
+        assert!(page.contains("<div id=\"plan\">"), "{page}");
+        assert!(page.contains("may: status, plan</p>"), "{page}");
     }
 
     #[test]

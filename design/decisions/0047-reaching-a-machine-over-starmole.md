@@ -125,9 +125,12 @@ grapes: a `starmole` package, in the public cache once its repository is public,
 first, then HTTP: the block manifest at `/.well-known/starmole/block` and the page at `/`. The
 page is what `status` and `history` say, for a viewer `[agent] allow` gives `status`: where
 the running generation came from, the last automatic upgrade and whether what runs was applied
-by hand since, and the recent generations with what changed. It also says what catching up
-with the configuration would change, from `plan`, loaded after the page and kept for ten
-minutes while the machine runs what it was planned against. It lists the verbs the viewer may
+by hand since, and the recent generations with what changed. For a viewer also given `plan`,
+it says what catching up with the configuration would change, from `plan`, loaded after the
+page and kept for ten minutes while the machine runs what it was planned against. `status`
+alone doesn't cover that, since working out a plan has the machine fetch and evaluate its
+configuration. The page asks again for what
+runs every 15 seconds (`/now`) and for the plan every minute. It lists the verbs the viewer may
 use. It only reads: anything but `GET` is refused. Writing comes later and goes through the
 same rules, so the viewer's own machine is what's authorized, never a user the page is told
 about.
