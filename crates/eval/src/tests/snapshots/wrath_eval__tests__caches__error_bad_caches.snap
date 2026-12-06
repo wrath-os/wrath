@@ -1,6 +1,6 @@
 ---
 source: crates/eval/src/tests/caches.rs
-expression: "err(&[(\"system.toml\",\n\"[system]\\nhostname = \\\"box\\\"\\n\\n[caches.none]\\n\\n[caches.bad]\\nurl = 3\\n\\n\\\n             [caches.typo]\\nurl = \\\"/c\\\"\\nkey = []\\n\\n[caches.short]\\nurl = \\\"/c\\\"\\n\\\n             keys = [\\\"home:abc\\\"]\\n\\n[caches.home]\\nurl = \\\"/c\\\"\\n\",),\n(\"services/other.toml\", \"[caches.home]\\nurl = \\\"/elsewhere\\\"\\n\"),\n(\"services/flat.toml\", \"caches = \\\"/c\\\"\\n\"),\n(\"services/s3.toml\", \"[caches.bucket]\\nurl = \\\"s3://bucket\\\"\\n\"),])"
+expression: "err(&[(\"system.toml\",\n\"[system]\\nhostname = \\\"box\\\"\\n\\n[caches.none]\\n\\n[caches.bad]\\nurl = 3\\n\\n\\\n             [caches.typo]\\nurl = \\\"/c\\\"\\nkey = []\\n\\n[caches.short]\\nurl = \\\"/c\\\"\\n\\\n             keys = [\\\"home:abc\\\"]\\n\\n[caches.home]\\nurl = \\\"/c\\\"\\n\",),\n(\"services/other.toml\", \"[caches.home]\\nurl = \\\"/elsewhere\\\"\\n\"),\n(\"services/flat.toml\", \"caches = \\\"/c\\\"\\n\"),\n(\"services/s3.toml\", \"[caches.bucket]\\nurl = \\\"s3://bucket\\\"\\n\"),\n(\"services/off.toml\", \"[caches]\\nwrath = false\\nhome = false\\n\"),\n(\"services/mirror.toml\", \"[caches.wrath]\\nurl = \\\"/m\\\"\\n\"),])"
 ---
 error: a cache's `url` is a string, found integer
  --> system.toml:7:7
@@ -33,6 +33,23 @@ error: `caches` is a table of caches by name
 1 | caches = "/c"
   |          ^^^^ expected `[caches.NAME]`
   = help: for example `[caches.home]` with `url = "https://..."`
+
+error: cache `home` is a table with its `url`
+ --> services/off.toml:3:8
+  |
+3 | home = false
+  |        ^^^^^ expected `{ url = "..." }`
+  = help: only the public cache is turned off, with `wrath = false`
+
+error: cache `wrath` is defined twice, differently
+ --> services/mirror.toml:1:1
+  |
+1 | [caches.wrath]
+  | ^^^^^^^^^^^^^^ once here
+ --> services/off.toml:2:9
+  |
+2 | wrath = false
+  |         ^^^^^ and again here
 
 error: cache `home` is defined twice, differently
   --> system.toml:17:1

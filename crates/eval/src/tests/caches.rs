@@ -1,6 +1,7 @@
 //! Caches: part of the configuration's frame, read while loading like `[sources]`. Only a
 //! system trusts keys.
 
+use crate::caches::PUBLIC;
 use crate::{ConfigKind, Input, MemFs, Sources, evaluate};
 
 use super::{err, ok, schema};
@@ -10,10 +11,12 @@ const HOST: &str = "[system]\nhostname = \"dev\"\n\n";
 
 const KEY: &str = "home:a8bff5ac710872c25c1abc215d0f4b608ff18866c23b71066069e9f1d0cc7501";
 
+/// The caches a configuration declares, beside the public one.
 fn caches(evaluation: &crate::Evaluation) -> Vec<String> {
     evaluation
         .declared_caches()
         .iter()
+        .filter(|(name, _)| *name != PUBLIC)
         .map(|(name, cache)| format!("{name} {} {:?}", cache.url, cache.keys))
         .collect()
 }
@@ -94,6 +97,11 @@ fn error_bad_caches() {
             "services/s3.toml",
             "[caches.bucket]\nurl = \"s3://bucket\"\n"
         ),
+        (
+            "services/off.toml",
+            "[caches]\nwrath = false\nhome = false\n"
+        ),
+        ("services/mirror.toml", "[caches.wrath]\nurl = \"/m\"\n"),
     ]));
 }
 
@@ -109,7 +117,34 @@ fn caches_are_read_before_anything_is_evaluated() {
     let declared = crate::declared_caches(&fs, None);
     let urls: Vec<(&str, &str)> = declared
         .iter()
+        .filter(|(name, _)| *name != PUBLIC)
         .map(|(name, cache)| (name.as_str(), cache.url.as_str()))
         .collect();
     assert_eq!(urls, [("ci", "/srv/cache"), ("home", "https://cache.lan")]);
+}
+
+#[test]
+fn every_configuration_fetches_from_the_public_cache_unless_it_says_otherwise() {
+    let public = |files: &[(&str, &str)]| {
+        let cache = ok(files).declared_caches().get(PUBLIC).cloned();
+        cache.map(|cache| (cache.url, cache.keys.len()))
+    };
+    let system = |caches: &str| format!("[system]\nhostname = \"box\"\n\n{caches}");
+    assert_eq!(
+        public(&[("system.toml", &system(""))]),
+        Some(("https://cache.wrath.build".to_owned(), 1))
+    );
+    assert_eq!(
+        public(&[(
+            "system.toml",
+            &system("[caches.wrath]\nurl = \"https://mirror.lan\"\n")
+        )]),
+        Some(("https://mirror.lan".to_owned(), 0))
+    );
+    assert_eq!(
+        public(&[("system.toml", &system("[caches]\nwrath = false\n"))]),
+        None
+    );
+    let project = eval_project(&[("wrath.toml", HOST)]).unwrap();
+    assert_eq!(project.declared_caches()[PUBLIC].keys.len(), 1);
 }

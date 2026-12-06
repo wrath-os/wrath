@@ -154,6 +154,19 @@ system only carries the parts it uses.
 
 ### A binary cache
 
+Every configuration fetches from wrath's public cache, `https://cache.wrath.build`, which holds
+what grapes builds, signed with a key wrath trusts as it comes. A cache of your own named `wrath`
+replaces it, such as a mirror inside your network:
+
+```toml
+[caches.wrath]
+url = "https://cache.internal"
+keys = ["internal-1:4f0c..."]
+```
+
+and `wrath = false` under `[caches]` turns it off, so only the caches the configuration names are
+asked.
+
 A machine with a fast sibling doesn't have to build what the sibling built. Make a key on the
 machine that builds, and push what it built into a directory:
 
@@ -222,9 +235,9 @@ are part of it: a plan shows each cache added or moved and each key it starts or
 and `apply` asks before switching, as for any change. An automatic upgrade that would trust a new
 cache or key is held instead, and logins say so until someone runs `wrath apply`.
 
-Only a system's configuration trusts keys. A project can list a cache by its `url`, and what it
-holds is fetched when a key the command trusts signed it. For one command, `--cache URL` and
-`--cache-key KEY` add a cache and a key to those the configuration gives.
+Only a system's configuration trusts keys of its own. A project can list a cache by its `url`, and
+what it holds is fetched when a key the command trusts signed it. For one command, `--cache URL`
+and `--cache-key KEY` add a cache and a key to those the configuration gives.
 
 ## Generations
 

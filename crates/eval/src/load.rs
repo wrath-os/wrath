@@ -90,6 +90,7 @@ pub(crate) fn load(
         seen: HashMap::new(),
         declared: BTreeMap::new(),
         caches: BTreeMap::new(),
+        public_off: None,
         pending: Vec::new(),
         trees: HashMap::new(),
         diagnostics: Vec::new(),
@@ -126,6 +127,7 @@ pub(crate) fn load(
     for (include, root) in std::mem::take(&mut loader.pending) {
         loader.add_from_source(include, &root);
     }
+    crate::caches::with_public(&mut loader.caches, loader.public_off);
     let mut diagnostics = loader.diagnostics;
     diagnostics.extend(mark_defaults(&mut loader.files, loader.sources));
     Loaded {
@@ -149,6 +151,8 @@ struct Loader<'a> {
     seen: HashMap<(Option<String>, String), Option<usize>>,
     declared: BTreeMap<String, DeclaredSource>,
     caches: BTreeMap<String, DeclaredCache>,
+    /// Where a local file turns the public cache off.
+    public_off: Option<Span>,
     /// Includes from sources, loaded once every local file is, with the root they configure.
     pending: Vec<(Include, OptionPath)>,
     /// The files of each source fetched so far, or `None` when it couldn't be.
@@ -334,6 +338,7 @@ impl Loader<'_> {
                     file,
                     self.kind,
                     &mut self.caches,
+                    &mut self.public_off,
                     &mut self.diagnostics,
                 ),
                 Some(name) => self.diagnostics.push(

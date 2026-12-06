@@ -1,5 +1,6 @@
 //! `[caches]`: binary caches to fetch builds from, each with the keys whose signatures on what it
 //! holds are trusted. Part of the configuration's frame, read while loading like `[sources]`.
+//! Every configuration fetches from wrath's public cache unless it says otherwise.
 
 use std::collections::BTreeMap;
 
@@ -14,22 +15,47 @@ use crate::walk::only_keys;
 /// The table of caches.
 pub(crate) const CACHES: &str = "caches";
 
+/// The name of the public cache grapes' packages are pushed to. A configuration replaces it with
+/// a cache of its own by that name, or turns it off with `wrath = false`.
+pub const PUBLIC: &str = "wrath";
+const PUBLIC_URL: &str = "https://cache.wrath.build";
+const PUBLIC_KEY: &str = "wrath-1:793b2ee271f76e8012a4a25411e9e9a09a432787ee0f693d5d34cfa204b3ba45";
+
 /// A cache as a configuration declares it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredCache {
     /// A directory, or an `http(s)://` URL.
     pub url: String,
-    /// The keys trusted to sign what it holds, as `name:hex`. Only a system trusts keys.
+    /// The keys trusted to sign what it holds, as `name:hex`. Only a system trusts keys of its
+    /// own; the public cache's is trusted everywhere.
     pub keys: Vec<String>,
-    pub at: Span,
+    /// Where it's declared, unless it's the public cache.
+    pub at: Option<Span>,
 }
 
-/// Reads `[caches]` from a file of a configuration of `kind` into `declared`.
+/// Adds the public cache to `declared`, unless a cache of that name is there already or `off`
+/// says where the configuration turned it off.
+pub(crate) fn with_public(declared: &mut BTreeMap<String, DeclaredCache>, off: Option<Span>) {
+    if off.is_some() {
+        return;
+    }
+    declared
+        .entry(PUBLIC.to_owned())
+        .or_insert_with(|| DeclaredCache {
+            url: PUBLIC_URL.to_owned(),
+            keys: vec![PUBLIC_KEY.to_owned()],
+            at: None,
+        });
+}
+
+/// Reads `[caches]` from a file of a configuration of `kind` into `declared`, and into `off` where
+/// it turns the public cache off.
 pub(crate) fn declare(
     value: &Spanned<DeValue<'_>>,
     file: FileId,
     kind: ConfigKind,
     declared: &mut BTreeMap<String, DeclaredCache>,
+    off: &mut Option<Span>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let DeValue::Table(caches) = value.get_ref() else {
@@ -43,31 +69,52 @@ pub(crate) fn declare(
         let name = name.get_ref();
         let at = Span::new(file, cache.span());
         let found = match cache.get_ref() {
+            DeValue::Boolean(false) if name == PUBLIC => {
+                match declared.get(PUBLIC) {
+                    Some(existing) => diagnostics.push(twice(name, existing.at, at)),
+                    None => *off = Some(at),
+                }
+                continue;
+            }
             DeValue::Table(table) => read(name, table, at, kind),
-            _ => Err(
-                Diagnostic::error(format!("cache `{name}` is a table with its `url`"))
-                    .label(at, "expected `{ url = \"...\" }`"),
-            ),
+            other => {
+                let mut error =
+                    Diagnostic::error(format!("cache `{name}` is a table with its `url`"))
+                        .label(at, "expected `{ url = \"...\" }`");
+                if matches!(other, DeValue::Boolean(_)) {
+                    error = error.note(format!(
+                        "help: only the public cache is turned off, with `{PUBLIC} = false`"
+                    ));
+                }
+                Err(error)
+            }
         };
         let cache = match found {
-            Ok((url, keys)) => DeclaredCache { url, keys, at },
+            Ok((url, keys)) => DeclaredCache {
+                url,
+                keys,
+                at: Some(at),
+            },
             Err(diagnostic) => {
                 diagnostics.push(diagnostic);
                 continue;
             }
         };
         match declared.get(name.as_ref()) {
+            None if name == PUBLIC && off.is_some() => diagnostics.push(twice(name, *off, at)),
             None => {
                 declared.insert(name.to_string(), cache);
             }
             Some(existing) if (&existing.url, &existing.keys) == (&cache.url, &cache.keys) => {}
-            Some(existing) => diagnostics.push(
-                Diagnostic::error(format!("cache `{name}` is defined twice, differently"))
-                    .label(existing.at, "once here")
-                    .label(cache.at, "and again here"),
-            ),
+            Some(existing) => diagnostics.push(twice(name, existing.at, at)),
         }
     }
+}
+
+fn twice(name: &str, once: Option<Span>, again: Span) -> Diagnostic {
+    Diagnostic::error(format!("cache `{name}` is defined twice, differently"))
+        .label_opt(once, "once here")
+        .label(again, "and again here")
 }
 
 fn read(
