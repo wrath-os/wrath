@@ -19,6 +19,7 @@ use crate::sandbox::{self, Identity, Limits, Status, Step, View};
 use crate::seed::{self, run as run_host, sha256_of};
 use crate::split;
 use crate::store::{self, Lab, StorePath, with_path};
+use crate::untrusted;
 use crate::view;
 
 /// A part of every non-boot package's key, and its build's environment as `WRATH_ARM`, left from
@@ -1041,9 +1042,15 @@ fn merge(from: &Path, to: &Path) -> Result<(), String> {
 /// `names` in `from`, packed into `to` the same way whenever their files are the same: sorted, with
 /// no times, owners or version control, under one top directory as a downloaded source is. `skip`
 /// names directories to leave out wherever they are.
-fn pack(from: &Path, names: &[String], skip: &[&str], to: &Path) -> Result<(), String> {
+fn pack(
+    from: &Path,
+    names: &[String],
+    skip: &[&str],
+    to: &Path,
+    uid: Option<u32>,
+) -> Result<(), String> {
     run_host(
-        Command::new("tar")
+        untrusted::command(&mut Command::new("tar"), uid)
             .args(["--create", "--file"])
             .arg(to)
             .arg("--directory")
@@ -1487,7 +1494,7 @@ impl Sources {
         fs::create_dir_all(&dir).map_err(with_path(&dir))?;
         let partial = dir.join(format!("tree.partial{}", std::process::id()));
         // What was built in the repository, `target`, is left out.
-        pack(&from, &include, &["target"], &partial)?;
+        pack(&from, &include, &["target"], &partial, None)?;
         let hash = sha256_of(&partial)?;
         let path = dir.join(&hash);
         fs::rename(&partial, &path).map_err(with_path(&path))?;
@@ -1530,11 +1537,17 @@ impl Sources {
             "  fetch  {repository} at {}",
             &commit[..commit.len().min(12)]
         );
-        let checkout = dir.join(format!("git.partial{}", std::process::id()));
-        fresh(&checkout)?;
+        let work = dir.join(format!("git.{}", std::process::id()));
+        let checkout = work.join("checkout");
+        let partial = work.join("tree.tar");
+        fresh(&work)?;
+        fs::create_dir(&checkout).map_err(with_path(&checkout))?;
+        let uid = untrusted::uid(&work);
+        untrusted::give(&work, uid)?;
+        untrusted::give(&checkout, uid)?;
         let git = |args: &[&str]| {
             run_host(
-                Command::new("git")
+                untrusted::command(&mut Command::new("git"), uid)
                     .arg("-C")
                     .arg(&checkout)
                     .args(["-c", "advice.detachedHead=false"])
@@ -1544,7 +1557,8 @@ impl Sources {
                     // The host's own settings, such as `insteadOf` or filters, change nothing.
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .env("GIT_TERMINAL_PROMPT", "0"),
+                    .env("GIT_TERMINAL_PROMPT", "0")
+                    .env("HOME", &work),
                 &format!("fetching {commit} of {repository}"),
             )
         };
@@ -1564,19 +1578,20 @@ impl Sources {
                     "1",
                 ])
             })
-            .map_err(|e| format!("{url}: {e}"))?;
-        let partial = dir.join(format!("git.partial{}.tar", std::process::id()));
-        pack(&checkout, &[".".to_owned()], &[], &partial)?;
-        remove(&checkout)?;
+            .map_err(|e| format!("{url}: {e}"))
+            .and_then(|()| pack(&checkout, &[".".to_owned()], &[], &partial, uid))
+            .and_then(|()| untrusted::take(&partial, uid))
+            .inspect_err(|_| drop(remove(&work)))?;
         let hash = sha256_of(&partial)?;
         if let Some(known) = &known
             && hash != *known
         {
-            fs::remove_file(&partial).map_err(with_path(&partial))?;
+            remove(&work)?;
             return Err(format!("{url} has hash {hash}, and {known} is pinned"));
         }
         let path = dir.join(&hash);
         fs::rename(&partial, &path).map_err(with_path(&path))?;
+        remove(&work)?;
         Ok((path, hash))
     }
 
@@ -1605,21 +1620,31 @@ impl Sources {
             "  fetch  {}",
             url.split_once("://").map_or(url, |(_, rest)| rest)
         );
-        let partial = dir.join(format!("partial.{}", std::process::id()));
+        let work = dir.join(format!("fetch.{}", std::process::id()));
+        fresh(&work)?;
+        let uid = untrusted::uid(&work);
+        untrusted::give(&work, uid)?;
+        let partial = work.join("download");
         run_host(
-            Command::new("curl")
-                .args(["-q", "--fail", "--location", "--silent", "--show-error"])
-                // Never a local file, SSH or another protocol, even where a redirect points.
-                .args(["--proto", &format!("={WEB_PROTOCOLS}")])
-                .args(["--proto-redir", &format!("={WEB_PROTOCOLS}")])
-                // Five tries over about half a minute outlast a network still coming up.
-                .args(["--max-time", "1800", "--retry", "5", "--output"])
-                .arg(&partial)
-                .arg(url),
+            untrusted::command(
+                Command::new("curl")
+                    .args(["-q", "--fail", "--location", "--silent", "--show-error"])
+                    // Never a local file, SSH or another protocol, even where a redirect points.
+                    .args(["--proto", &format!("={WEB_PROTOCOLS}")])
+                    .args(["--proto-redir", &format!("={WEB_PROTOCOLS}")])
+                    // Five tries over about half a minute outlast a network still coming up.
+                    .args(["--max-time", "1800", "--retry", "5", "--output"])
+                    .arg(&partial)
+                    .arg(url)
+                    .env("HOME", &work),
+                uid,
+            ),
             &format!("downloading {url}"),
-        )?;
+        )
+        .and_then(|()| untrusted::take(&partial, uid))
+        .inspect_err(|_| drop(remove(&work)))?;
         if is_web_page(&partial)? {
-            fs::remove_file(&partial).map_err(with_path(&partial))?;
+            remove(&work)?;
             return Err(format!(
                 "{url} gave a web page, such as a sign-in or missing-release page"
             ));
@@ -1628,14 +1653,14 @@ impl Sources {
             && let Some(sri) = &source.integrity
             && let Err(e) = crate::integrity::check(&partial, url, sri)
         {
-            fs::remove_file(&partial).map_err(with_path(&partial))?;
+            remove(&work)?;
             return Err(e);
         }
         let hash = sha256_of(&partial)?;
         if let Some(known) = known
             && hash != known
         {
-            fs::remove_file(&partial).map_err(with_path(&partial))?;
+            remove(&work)?;
             let what = if expected.is_some() {
                 "was expected"
             } else {
@@ -1645,6 +1670,7 @@ impl Sources {
         }
         let path = dir.join(&hash);
         fs::rename(&partial, &path).map_err(with_path(&path))?;
+        remove(&work)?;
         Ok((path, hash))
     }
 }
@@ -2425,14 +2451,15 @@ fn read_in(archive: &Path, relative: &str) -> Result<String, String> {
 
 /// The names in an archive, a tarball or a zip, one per line.
 fn listing(archive: &Path) -> Result<String, String> {
+    let uid = untrusted::uid(archive);
     if is_zip(archive) {
-        let zip = opened_zip(archive)?;
-        let names: Vec<_> = zip.file_names().filter_map(Result::ok).collect();
-        return Ok(names.join("\n"));
+        return untrusted::as_uid(uid.map(|uid| (uid, uid)), || {
+            let zip = opened_zip(archive)?;
+            let names: Vec<_> = zip.file_names().filter_map(Result::ok).collect();
+            Ok(names.join("\n"))
+        });
     }
-    let output = Command::new("tar")
-        .arg("-tf")
-        .arg(archive)
+    let output = untrusted::command(Command::new("tar").arg("-tf").arg(archive), uid)
         .output()
         .map_err(|e| format!("tar: {e}"))?;
     if !output.status.success() {
@@ -2492,16 +2519,21 @@ fn unpack(archive: &Path, target: &Path) -> Result<(), String> {
 fn unpack_alone(archive: &Path, target: &Path) -> Result<(), String> {
     let names = listing(archive)?;
     store::usual_umask();
+    let uid = untrusted::uid(target);
+    untrusted::give(target, uid)?;
     if is_zip(archive) {
-        let mut zip = opened_zip(archive)?;
-        let unpacked = if top_directory(&names).is_some() {
-            zip.extract_unwrapped_root_dir(target, |_: &Path| true)
-        } else {
-            zip.extract(target)
-        };
-        return unpacked.map_err(|e| format!("unpacking {}: {e}", archive.display()));
+        return untrusted::as_uid(uid.map(|uid| (uid, uid)), || {
+            let mut zip = opened_zip(archive)?;
+            let unpacked = if top_directory(&names).is_some() {
+                zip.extract_unwrapped_root_dir(target, |_: &Path| true)
+            } else {
+                zip.extract(target)
+            };
+            unpacked.map_err(|e| format!("unpacking {}: {e}", archive.display()))
+        });
     }
     let mut command = Command::new("tar");
+    untrusted::command(&mut command, uid);
     // Owners and modes from the archive stay out, also when building as root.
     command.args(["--no-same-owner", "--no-same-permissions", "-xf"]);
     command.arg(archive).arg("-C").arg(target);
@@ -2521,24 +2553,27 @@ fn unpack_one(archive: &Path, relative: &str) -> Result<Option<String>, String> 
         Some(top) => format!("{top}/{relative}"),
         None => relative.to_owned(),
     };
+    let uid = untrusted::uid(archive);
     if is_zip(archive) {
-        let mut zip = opened_zip(archive)?;
-        let mut file = match zip.by_name(&path) {
-            Ok(file) => file,
-            Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-            Err(e) => return Err(format!("{}: {e}", archive.display())),
-        };
-        let mut text = String::new();
-        file.read_to_string(&mut text)
-            .map_err(|_| format!("`{relative}` isn't text"))?;
-        return Ok(Some(text));
+        return untrusted::as_uid(uid.map(|uid| (uid, uid)), || {
+            let mut zip = opened_zip(archive)?;
+            let mut file = match zip.by_name(&path) {
+                Ok(file) => file,
+                Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+                Err(e) => return Err(format!("{}: {e}", archive.display())),
+            };
+            let mut text = String::new();
+            file.read_to_string(&mut text)
+                .map_err(|_| format!("`{relative}` isn't text"))?;
+            Ok(Some(text))
+        });
     }
     // An archive appended to can hold a file twice, and unpacking it leaves the last one.
     let copies = names.lines().filter(|name| *name == path).count();
     if copies == 0 {
         return Ok(None);
     }
-    let output = Command::new("tar")
+    let output = untrusted::command(&mut Command::new("tar"), uid)
         .arg("-xOf")
         .arg(archive)
         .arg(format!("--occurrence={copies}"))
@@ -4930,6 +4965,82 @@ mod crate_tests {
             .fetch_source(&lab, &source(missing), &test_lock())
             .unwrap_err();
         assert!(error.contains(&"0".repeat(40)), "{error}");
+    }
+
+    /// What root downloads, clones and unpacks is worked on by a uid of its own, and comes out as
+    /// it does for anyone else. Run as root, with `--ignored as_root`.
+    #[test]
+    #[ignore = "runs as root"]
+    fn as_root_sources_are_worked_on_by_a_uid_of_their_own() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        assert!(rustix::process::geteuid().is_root(), "run this as root");
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let lab = Lab::new(dir.path().join("work"));
+        let mut sources = Sources::load(dir.path()).unwrap();
+        let owner = |path: &Path| path.symlink_metadata().unwrap().uid();
+        let run = |command: &mut Command| assert!(command.status().unwrap().success());
+
+        let tree = dir.path().join("hello-1.0");
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("README"), "hello\n").unwrap();
+        let archive = dir.path().join("hello-1.0.tar");
+        run(Command::new("tar")
+            .arg("-cf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(dir.path())
+            .arg("hello-1.0"));
+        let url = format!("file://{}", archive.display());
+        let (path, _) = sources
+            .fetch_source(&lab, &source(url), &test_lock())
+            .unwrap();
+        assert_eq!(owner(&path), 0);
+        let target = dir.path().join("build/src");
+        unpack(&path, &target).unwrap();
+        assert_eq!(
+            fs::read_to_string(target.join("README")).unwrap(),
+            "hello\n"
+        );
+        let unpacker = untrusted::uid(&dir.path().join("build/.src.unpacking")).unwrap();
+        assert_eq!(owner(&target.join("README")), unpacker);
+
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("lib.rs"), "fn main() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            let mut command = Command::new("git");
+            command
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+            let out = command.args(args).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "one"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        // git reads a repository only as its owner, here the one cloning it.
+        let work = lab.work.join(format!("sources/git.{}", std::process::id()));
+        let cloner = untrusted::uid(&work).unwrap();
+        run(Command::new("chown")
+            .arg("-R")
+            .arg(format!("{cloner}:{cloner}"))
+            .arg(&repo));
+        let url = format!("git+file://{}#{commit}", repo.display());
+        let (path, hash) = sources
+            .fetch_source(&lab, &source(url), &test_lock())
+            .unwrap();
+        assert_eq!(owner(&path), 0);
+        let again = dir.path().join("again.tar");
+        pack(&repo, &[".".to_owned()], &[], &again, None).unwrap();
+        assert_eq!(sha256_of(&again).unwrap(), hash);
     }
 
     #[test]

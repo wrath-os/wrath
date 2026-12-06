@@ -212,7 +212,7 @@ fn decrypt(system: &Path, activation: &Value, dir: &Path) {
 /// of theirs on the way leads nowhere they couldn't go.
 fn link_secret(name: &str, link: &Path) {
     let account = home_holding(Path::new("/etc/passwd"), link);
-    let made = crate::homes::as_owner(account, || {
+    let made = wrath_build::untrusted::as_uid(account, || {
         if let Some(parent) = link.parent() {
             let _ = fs::create_dir_all(parent);
         }

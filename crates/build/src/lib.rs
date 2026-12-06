@@ -25,6 +25,7 @@ pub(crate) mod settle;
 pub mod split;
 pub mod store;
 pub mod uki;
+pub mod untrusted;
 pub mod upstream;
 pub mod view;
 

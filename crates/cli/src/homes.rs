@@ -72,40 +72,14 @@ fn read_record(record: &Path) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// Runs `work` as `owner`, on a thread of its own, when root runs it for someone else. What it
-/// does in their home goes only as far as they could go themselves, so a link they made there
-/// leads root nowhere.
-pub(crate) fn as_owner<T: Send>(
-    owner: Option<(u32, u32)>,
-    work: impl FnOnce() -> Result<T, String> + Send,
-) -> Result<T, String> {
-    let Some((uid, gid)) = owner.filter(|_| rustix::process::geteuid().is_root()) else {
-        return work();
-    };
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            use rustix::process::{Gid, Uid};
-            use rustix::thread::{set_thread_groups, set_thread_res_gid, set_thread_res_uid};
-            // Only this thread changes, and it ends with the work.
-            let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
-            let becoming = |e| format!("becoming uid {}: {e}", uid.as_raw());
-            set_thread_groups(&[gid]).map_err(becoming)?;
-            set_thread_res_gid(gid, gid, gid).map_err(becoming)?;
-            set_thread_res_uid(uid, uid, uid).map_err(becoming)?;
-            work()
-        });
-        worker
-            .join()
-            .unwrap_or_else(|_| Err("working in a home stopped short".to_owned()))
-    })
-}
-
 /// Links `files` into the home under `root`, keeping what it linked in `record`, and returns
 /// notes about files it left alone. Root keeps the record, and the home is changed as its owner.
 pub fn link(root: &Path, files: &Files<'_>, record: &Path) -> Result<Vec<String>, String> {
     let wanted = crate::activate::files_in(files.source).unwrap_or_default();
     let before = read_record(record);
-    let (notes, linked) = as_owner(files.owner, || link_in_home(root, files, &wanted, &before))?;
+    let (notes, linked) = wrath_build::untrusted::as_uid(files.owner, || {
+        link_in_home(root, files, &wanted, &before)
+    })?;
     if let Some(parent) = record.parent() {
         fs::create_dir_all(parent).map_err(at(parent))?;
     }
