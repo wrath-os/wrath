@@ -1689,22 +1689,40 @@ struct FirmwarePaths {
 }
 
 impl FirmwarePaths {
+    /// The firmware `OVMF_CODE` and `OVMF_VARS` name (`OVMF_SECURE_*` with Secure Boot), or else
+    /// the one edk2-ovmf installs, found in `XDG_DATA_DIRS` as the machine's packages give it.
     fn from_env(firmware: Firmware) -> Result<Self, String> {
-        let var = |name: &str| {
-            std::env::var_os(name)
-                .map(PathBuf::from)
-                .ok_or_else(|| format!("{name} is not set; run inside the devenv shell"))
+        let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+        let (code, vars, dir) = match firmware {
+            Firmware::Uefi => ("OVMF_CODE", "OVMF_VARS", "OVMF"),
+            Firmware::SecureBoot => ("OVMF_SECURE_CODE", "OVMF_SECURE_VARS", "OVMF/secure"),
         };
-        let (code, vars) = match firmware {
-            Firmware::Uefi => ("OVMF_CODE", "OVMF_VARS"),
-            Firmware::SecureBoot => ("OVMF_SECURE_CODE", "OVMF_SECURE_VARS"),
+        let file = |var: &str, name: &str| {
+            std::env::var_os(var)
+                .map(PathBuf::from)
+                .or_else(|| found_in(&data_dirs, &format!("{dir}/{name}")))
+                .ok_or_else(|| {
+                    format!(
+                        "{var} is not set and no {dir}/{name} is in XDG_DATA_DIRS; \
+                         add edk2-ovmf to the machine's packages"
+                    )
+                })
         };
         Ok(Self {
-            code: var(code)?,
-            vars: var(vars)?,
+            code: file(code, "OVMF_CODE.fd")?,
+            vars: file(vars, "OVMF_VARS.fd")?,
             secure_boot: firmware == Firmware::SecureBoot,
         })
     }
+}
+
+/// The first of `data_dirs`, a list like `XDG_DATA_DIRS`, that has `relative`.
+fn found_in(data_dirs: &str, relative: &str) -> Option<PathBuf> {
+    data_dirs
+        .split(':')
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| Path::new(dir).join(relative))
+        .find(|path| path.is_file())
 }
 
 struct KillOnDrop(Child);
@@ -1917,6 +1935,33 @@ mod tests {
 
     fn spec(text: &str) -> Result<VmSpec, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    #[test]
+    fn firmware_is_found_in_the_first_data_dir_that_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (empty, first, second) = (
+            dir.path().join("a"),
+            dir.path().join("b"),
+            dir.path().join("c"),
+        );
+        for with in [&first, &second] {
+            fs::create_dir_all(with.join("OVMF")).unwrap();
+            fs::write(with.join("OVMF/OVMF_CODE.fd"), "").unwrap();
+        }
+        let dirs = format!(
+            "{}::{}:{}",
+            empty.display(),
+            first.display(),
+            second.display()
+        );
+
+        assert_eq!(
+            found_in(&dirs, "OVMF/OVMF_CODE.fd"),
+            Some(first.join("OVMF/OVMF_CODE.fd"))
+        );
+        assert_eq!(found_in(&dirs, "OVMF/secure/OVMF_CODE.fd"), None);
+        assert_eq!(found_in("", "OVMF/OVMF_CODE.fd"), None);
     }
 
     #[test]
