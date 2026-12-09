@@ -17,6 +17,7 @@ mod module;
 mod ordered;
 mod path;
 mod platform;
+mod project_modules;
 mod requires;
 mod schema;
 mod source;
@@ -44,6 +45,7 @@ pub use module::{
 };
 pub use path::OptionPath;
 pub use platform::{Platform, declared_caches, declared_source, declared_sources, platform};
+pub use project_modules::{ModuleSet, project_modules};
 pub use requires::{Check, FACTS, Kind, Requirement};
 pub use schema::{EVERY, ListMerge, OptionSpec, Record, Schema, Type};
 pub use source::{FileId, Position, Sources, Span};

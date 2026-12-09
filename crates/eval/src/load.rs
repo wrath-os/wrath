@@ -17,6 +17,7 @@ use crate::diag::Diagnostic;
 use crate::fs::ConfigFs;
 use crate::path::OptionPath;
 use crate::platform::{self, PLATFORM, Platform};
+use crate::project_modules::{self, Listed, MODULES, ModuleSet};
 use crate::source::{FileId, Sources, Span};
 use crate::suggest::did_you_mean;
 use crate::walk::only_keys;
@@ -66,6 +67,8 @@ pub(crate) struct Loaded {
     pub caches: BTreeMap<String, DeclaredCache>,
     /// The platform the starting file chooses.
     pub platform: Platform,
+    /// Where a project takes modules from, when its files list them.
+    pub modules: Option<Vec<ModuleSet>>,
 }
 
 /// Loads the files of a configuration, starting from `role_given`, or else its only role or
@@ -97,6 +100,7 @@ pub(crate) fn load(
         kind,
         starting: None,
         platform: Platform::Grapes,
+        modules: None,
     };
     let start = match kind {
         ConfigKind::System => starting_file(fs, role_given),
@@ -128,6 +132,9 @@ pub(crate) fn load(
         loader.add_from_source(include, &root);
     }
     crate::caches::with_public(&mut loader.caches, loader.public_off);
+    let modules = loader
+        .modules
+        .map(|listed| project_modules::resolve(listed, &loader.declared, &mut loader.diagnostics));
     let mut diagnostics = loader.diagnostics;
     diagnostics.extend(mark_defaults(&mut loader.files, loader.sources));
     Loaded {
@@ -137,6 +144,7 @@ pub(crate) fn load(
         sources: loader.declared,
         caches: loader.caches,
         platform: loader.platform,
+        modules,
     }
 }
 
@@ -162,6 +170,8 @@ struct Loader<'a> {
     /// The file the configuration starts from.
     starting: Option<String>,
     platform: Platform,
+    /// `modules` as a project's files list them, in order.
+    modules: Option<Vec<Listed>>,
 }
 
 impl Loader<'_> {
@@ -189,6 +199,26 @@ impl Loader<'_> {
                 self.fs.display(dir)
             ))),
         }
+    }
+
+    /// Reads `modules` in `file`, which only a project's own files have.
+    fn list_modules(&mut self, value: &Spanned<DeValue<'_>>, file: FileId, origin: Option<&str>) {
+        let at = Span::new(file, value.span());
+        let refused = match (self.kind, origin) {
+            (ConfigKind::Project, None) => {
+                let listed = project_modules::parse(value, file, &mut self.diagnostics);
+                self.modules.get_or_insert_default().extend(listed);
+                return;
+            }
+            (ConfigKind::Project, Some(name)) => {
+                Diagnostic::error(format!("a file from source `{name}` can't list modules"))
+                    .note("help: list them in the project's own files")
+            }
+            (ConfigKind::System, _) => Diagnostic::error("only a project lists its modules")
+                .note("help: a system's modules come from its `platform`"),
+            (ConfigKind::Home, _) => Diagnostic::error("only a project lists its modules"),
+        };
+        self.diagnostics.push(refused.label(at, "listed here"));
     }
 
     /// Loads a file included from a source, fetching the source the first time.
@@ -360,6 +390,9 @@ impl Loader<'_> {
                         .label(Span::new(file, value.span()), "chosen here"),
                 );
             }
+        }
+        if let Some(value) = table.get_ref().get(MODULES).filter(|_| frame) {
+            self.list_modules(value, file, origin);
         }
         let (includes, diagnostics) = includes(table.get_ref(), file);
         self.diagnostics.extend(diagnostics);

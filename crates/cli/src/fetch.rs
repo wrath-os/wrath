@@ -146,6 +146,10 @@ impl<F: ConfigFs> ConfigFs for Sourced<F> {
             .insert(name.to_owned(), source);
         Ok(Box::new(DirFs::new(path)))
     }
+
+    fn dir(&self) -> Option<&Path> {
+        self.inner.dir()
+    }
 }
 
 /// Adds the sources fetched for files to the lock next to `config`, when it doesn't have them at

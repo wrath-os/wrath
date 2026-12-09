@@ -263,12 +263,23 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         })
         .collect();
     options.sort_by_key(|(_, path, _)| path.segments().iter().any(|segment| segment == EVERY));
+    let mut declared_by: HashMap<OptionPath, &str> = HashMap::new();
     for (module, path, spec) in options {
-        if let Err(e) = schema.declare_at(&path, spec) {
-            diagnostics.push(Diagnostic::error(format!(
-                "module `{}`: {e}",
-                module.name()
-            )));
+        match schema.declare_at(&path, spec) {
+            Ok(()) => {
+                declared_by.insert(path, module.name());
+            }
+            Err(e) => {
+                let mut diagnostic = Diagnostic::error(format!("module `{}`: {e}", module.name()));
+                if let Some(other) = declared_by.get(&path) {
+                    diagnostic = diagnostic.note(format!("module `{other}` declares it too"));
+                    if kind == ConfigKind::Project {
+                        diagnostic = diagnostic
+                            .note("help: take only one of them, with `only` in `modules`");
+                    }
+                }
+                diagnostics.push(diagnostic);
+            }
         }
     }
     diagnostics.extend(undeclared_writes(&schema, modules));
@@ -281,6 +292,7 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         sources: declared_sources,
         caches: declared_caches,
         platform,
+        modules: _,
     } = load::load(config, &mut sources, kind, user, role);
     diagnostics.extend(load_diagnostics);
     let walked = walk::walk(&schema, &sources, &files, kind == ConfigKind::Home);
@@ -349,6 +361,7 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         },
         ids,
         config,
+        kind,
         diagnostics: Vec::new(),
     };
     for id in 0..modules.len() {
@@ -871,6 +884,7 @@ struct Resolver<'a> {
     ids: crate::Ids,
     /// The configuration's files, which file options name.
     config: &'a dyn ConfigFs,
+    kind: ConfigKind,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -1882,6 +1896,30 @@ impl ConfigReader for Reader<'_, '_> {
 
     fn locked_ids(&self) -> Value {
         self.resolver.ids.to_value()
+    }
+
+    fn project_file(&mut self, path: &str) -> Result<Option<String>, ReadError> {
+        if self.resolver.kind != ConfigKind::Project {
+            return Err(ReadError::Invalid(
+                "only a project's modules read its files".into(),
+            ));
+        }
+        let plain = !path.is_empty()
+            && !path.starts_with('/')
+            && !path.split('/').any(|part| matches!(part, "" | "." | ".."));
+        if !plain {
+            return Err(ReadError::Invalid(format!(
+                "`{path}` isn't a path in the project: write it relative to the project, as \
+                 `rust-toolchain.toml`"
+            )));
+        }
+        match self.resolver.config.read(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(ReadError::Invalid(format!(
+                "cannot read `{path}` in the project: {e}"
+            ))),
+        }
     }
 }
 

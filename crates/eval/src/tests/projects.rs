@@ -1,6 +1,6 @@
 //! Projects: a configuration that starts from `wrath.toml`, or `wrath.local.toml` over it.
 
-use crate::{ConfigKind, Input, MemFs, Sources, evaluate};
+use crate::{ConfigKind, Input, MemFs, ModuleSet, Sources, evaluate};
 
 use super::{schema, why};
 
@@ -91,4 +91,100 @@ fn error_a_project_choosing_a_platform() {
     );
     let config = MemFs::new([("wrath.toml", "platform = { source = \"acme\" }\n")]);
     assert_eq!(crate::platform(&config, None), Ok(crate::Platform::Grapes));
+}
+
+#[test]
+fn a_project_lists_the_directories_and_sources_its_modules_come_from() {
+    let files = [
+        (
+            "wrath.toml",
+            "modules = [\"tools/wrath\", { source = \"team\", only = [\"pg\"] }]\n\n\
+             [system]\nhostname = \"dev\"\n\n[sources.team]\nurl = \"github:acme/modules\"\n",
+        ),
+        (
+            "wrath.local.toml",
+            "include = [\"wrath.toml\"]\nmodules = [\"mine\"]\n",
+        ),
+    ];
+    eval_project(&files).unwrap();
+    assert_eq!(
+        crate::project_modules(&MemFs::new(files)),
+        [
+            ModuleSet::Dir("mine".into()),
+            ModuleSet::Dir("tools/wrath".into()),
+            ModuleSet::Source {
+                name: "team".into(),
+                url: "github:acme/modules".into(),
+                only: vec!["pg".into()],
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_project_that_lists_no_modules_takes_wrath_if_it_has_it() {
+    let with = MemFs::new([("wrath.toml", ""), ("wrath/pg.star", "")]);
+    assert_eq!(
+        crate::project_modules(&with),
+        [ModuleSet::Dir("wrath".into())]
+    );
+    let without = MemFs::new([("wrath.toml", ""), ("src/main.rs", "")]);
+    assert_eq!(crate::project_modules(&without), []);
+}
+
+#[test]
+fn error_modules_listed_wrongly() {
+    insta::assert_snapshot!(eval_project(&[(
+        "wrath.toml",
+        "modules = [\"../shared\", { source = \"teem\" }, { only = [\"pg\"] }, 3]\n\n\
+         [sources.team]\nurl = \"github:acme/modules\"\n",
+    )])
+    .unwrap_err(), @r#"
+    error: module directory `../shared` must stay inside the project and be written plainly, as `tools/wrath`
+     --> wrath.toml:1:12
+      |
+    1 | modules = ["../shared", { source = "teem" }, { only = ["pg"] }, 3]
+      |            ^^^^^^^^^^^ listed here
+
+    error: modules from a source say which one
+     --> wrath.toml:1:46
+      |
+    1 | modules = ["../shared", { source = "teem" }, { only = ["pg"] }, 3]
+      |                                              ^^^^^^^^^^^^^^^^^ no `source` here
+      = help: `{ source = "team" }`
+
+    error: an entry of `modules` is a directory or a source, found integer
+     --> wrath.toml:1:65
+      |
+    1 | modules = ["../shared", { source = "teem" }, { only = ["pg"] }, 3]
+      |                                                                 ^ expected a string or a table
+
+    error: there's no source `teem`
+     --> wrath.toml:1:36
+      |
+    1 | modules = ["../shared", { source = "teem" }, { only = ["pg"] }, 3]
+      |                                    ^^^^^^ modules taken from here
+      = help: did you mean `team`?
+    "#);
+    insta::assert_snapshot!(
+        eval_project(&[("wrath.toml", "modules = \"wrath\"\n")]).unwrap_err(),
+        @r#"
+    error: `modules` is a list
+     --> wrath.toml:1:11
+      |
+    1 | modules = "wrath"
+      |           ^^^^^^^ expected a list
+      = help: `modules = ["wrath", { source = "team" }]`
+    "#
+    );
+}
+
+#[test]
+fn error_a_system_listing_modules() {
+    let errors = super::eval(&[("system.toml", "modules = [\"wrath\"]\n")]).unwrap_err();
+    assert!(
+        errors.contains("only a project lists its modules"),
+        "{errors}"
+    );
+    assert!(errors.contains("come from its `platform`"), "{errors}");
 }

@@ -221,7 +221,11 @@ impl ConfigFs for MemFs {
     }
 
     fn subdirs(&self, dir: &str) -> io::Result<Vec<String>> {
-        let prefix = format!("{dir}/");
+        let prefix = if dir.is_empty() {
+            String::new()
+        } else {
+            format!("{dir}/")
+        };
         let dirs: BTreeSet<String> = self
             .files
             .keys()

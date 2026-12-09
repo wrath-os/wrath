@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use wrath_eval::{ConfigFs, DirFs, Evaluation, Input, Module, Schema, Sources, render};
+use wrath_eval::{ConfigFs, ConfigKind, DirFs, Evaluation, Input, Module, Schema, Sources, render};
 
 /// The order modules are loaded and run in. The result must not depend on it.
 #[derive(Debug, Clone, Copy)]
@@ -109,8 +109,16 @@ fn evaluate_with(
 ) -> Result<Evaluation, String> {
     let mut sources = Sources::default();
     let kind = wrath_eval::kind_of(config);
-    let mut modules = crate::platforms::modules(config, role, modules, &mut sources, order)?;
-    modules.retain(|module| module.configurations().contains(&kind));
+    let (modules, others): (Vec<_>, Vec<_>) =
+        crate::platforms::modules(config, role, modules, &mut sources, order)?
+            .into_iter()
+            .partition(|module| module.configurations().contains(&kind));
+    // Setting another kind's option says which module it belongs to.
+    let mut schema = Schema::default();
+    for module in &others {
+        let paths = module.options().into_iter().map(|(path, _)| path).collect();
+        schema.elsewhere(module.name(), kinds(module.configurations()), paths);
+    }
     // A home belongs to whoever runs the command.
     let user = std::env::var("USER").ok();
     let evaluation = wrath_eval::evaluate(Input {
@@ -119,7 +127,7 @@ fn evaluate_with(
         kind,
         user: user.as_deref(),
         role,
-        schema: Schema::default(),
+        schema,
         modules: &modules,
     })
     .map_err(|e| e.to_string())?;
@@ -127,9 +135,42 @@ fn evaluate_with(
     Ok(evaluation)
 }
 
-/// Loads every Starlark module (`*.star`) in `dir`.
+/// What modules for `configurations` are for, as "systems" or "systems and homes".
+fn kinds(configurations: &[ConfigKind]) -> &'static str {
+    let has = |kind| configurations.contains(&kind);
+    match (
+        has(ConfigKind::System),
+        has(ConfigKind::Home),
+        has(ConfigKind::Project),
+    ) {
+        (true, true, _) => "systems and homes",
+        (true, false, true) => "systems and projects",
+        (false, true, true) => "homes and projects",
+        (true, false, false) => "systems",
+        (false, true, false) => "homes",
+        _ => "projects",
+    }
+}
+
+/// Loads every Starlark module (`*.star`) in `dir`, each named inside its set, such as
+/// `modules/accounts.star`, wherever the set is on disk, so errors read the same from a checkout
+/// of grapes or a copy its lock fetched.
 pub fn load_modules(
     dir: &Path,
+    sources: &mut Sources,
+    order: ModuleOrder,
+) -> Result<Vec<Box<dyn Module>>, String> {
+    let set = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    load_modules_as(dir, set.as_deref().unwrap_or(""), sources, order)
+}
+
+/// Loads every Starlark module in `dir`, with errors naming each file as in `shown`, such as
+/// `team: modules/postgres.star`.
+pub fn load_modules_as(
+    dir: &Path,
+    shown: &str,
     sources: &mut Sources,
     order: ModuleOrder,
 ) -> Result<Vec<Box<dyn Module>>, String> {
@@ -155,13 +196,11 @@ pub fn load_modules(
             continue;
         }
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        // Named inside its set, such as `modules/accounts.star`, wherever the set is on disk, so
-        // errors read the same from a checkout of grapes or a copy its lock fetched.
-        let shown = match (dir.file_name(), path.file_name()) {
-            (Some(set_dir), Some(file)) => Path::new(set_dir).join(file).display().to_string(),
+        let named = match path.file_name() {
+            Some(file) if !shown.is_empty() => format!("{shown}/{}", file.to_string_lossy()),
             _ => path.display().to_string(),
         };
-        match wrath_starlark::load(sources, &shown, text, dir) {
+        match wrath_starlark::load(sources, &named, text, dir) {
             Ok(module) => modules.push(module),
             Err(diagnostic) => errors.push(diagnostic),
         }

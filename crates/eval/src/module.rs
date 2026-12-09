@@ -81,6 +81,14 @@ pub trait ConfigReader {
     fn locked_ids(&self) -> Value {
         crate::Ids::default().to_value()
     }
+
+    /// The text of a file in the project, by its path relative to the project, or `None` when
+    /// there's no such file. Only a project's modules read its files.
+    fn project_file(&mut self, _path: &str) -> Result<Option<String>, ReadError> {
+        Err(ReadError::Invalid(
+            "only a project's modules read its files".into(),
+        ))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

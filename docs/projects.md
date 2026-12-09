@@ -77,6 +77,58 @@ packages = ["lazygit"]
 What it adds gets pinned in its own `wrath.local.lock`, so the shared lock stays the same for
 everyone.
 
+## Modules of your own
+
+When a project needs more than a list, such as a database set up the same way in every
+checkout, or a variable taken from a file the project already has, write a module for it. A
+project's modules go in `wrath/` next to `wrath.toml`, and they're written like any other
+[module](modules.md), saying they're for projects:
+
+```python
+# wrath/toolchain.star
+def render(ctx: Context) -> None:
+    text = ctx.project_file("rust-toolchain.toml")
+    channel = "stable"
+    if text:
+        for line in text.splitlines():
+            if line.startswith("channel"):
+                channel = line.split("=")[1].strip().strip('"')
+    ctx.set("environment.RUST_CHANNEL", channel)
+
+module(
+    name = "toolchain",
+    options = {},
+    render = render,
+    configurations = ["project"],
+)
+```
+
+`ctx.project_file` reads a file in the project, or gives `None` when there's no such file. A
+module can't read anything outside the project, and the project is evaluated afresh for every
+command, so editing the file changes the next shell.
+
+Modules can also come from elsewhere: other directories in the project, and repositories your
+projects share, declared as sources. `modules` lists them all:
+
+```toml
+modules = [
+  "wrath",                                  # this project's own
+  { source = "team" },                      # every module for projects in team's modules/
+  { source = "infra", only = ["minio"] },   # just this one
+]
+
+[sources.team]
+url = "github:acme/wrath-modules"
+
+[sources.infra]
+url = "github:acme/infra-modules"
+```
+
+Without `modules`, a project takes `wrath/` when it has one. A module goes by where it comes
+from, such as `wrath/toolchain` or `team:postgres`. The options it declares don't: you write
+`[postgres]` whichever repository the module is in. When two modules declare the same option,
+wrath says which two, and `only` picks one.
+
 ## Locking
 
 Projects have a `wrath.lock` like machines do. `wrath check` pins anything new, and
@@ -87,5 +139,5 @@ versions of everything.
 
 - Building the project itself. Projects describe the tools around your code, and building the
   code is up to your own build tool for now.
-- Projects can use a handful of modules (packages, environment, services). Most of what machines
-  have, like `files`, isn't there for projects.
+- Grapes gives projects a handful of modules (packages, environment, services). Most of what
+  machines have, like `files`, isn't there for projects.

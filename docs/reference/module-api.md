@@ -110,6 +110,10 @@ Says a package the system has must ship `path` among what packages share, such a
 
 Adds a package to the system, or with `user`, to that user's packages. `stable#git` is `git` from the source `stable`.
 
+### `ctx.project_file(path)`
+
+The text of a file in the project, by its path relative to the project, or `None` when it has no such file, such as `ctx.project_file("rust-toolchain.toml")`. Only a project's modules read its files, and a change to one changes what the module renders.
+
 ### `ctx.read(path)`
 
 The value of an option, or a dictionary of everything under a table of options.

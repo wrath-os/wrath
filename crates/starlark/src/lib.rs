@@ -27,7 +27,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 4;
+pub const HOST_API: u32 = 5;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -805,6 +805,25 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         let (rendering, _) = rendering(eval)?;
         let ids = rendering.config.borrow().locked_ids();
         Ok(convert::to_starlark(heap, &ids))
+    }
+
+    /// The text of a file in the project, by its path relative to the project, or `None` when
+    /// it has no such file, such as `ctx.project_file("rust-toolchain.toml")`. Only a project's
+    /// modules read its files, and a change to one changes what the module renders.
+    fn project_file<'v>(
+        #[starlark(this)] _this: StarValue<'v>,
+        #[starlark(require = pos)] path: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<StarValue<'v>> {
+        let heap = eval.heap();
+        let (rendering, at) = rendering(eval)?;
+        let read = rendering.config.borrow_mut().project_file(path);
+        match read {
+            Ok(Some(text)) => Ok(heap.alloc(text)),
+            Ok(None) => Ok(StarValue::new_none()),
+            Err(ReadError::Invalid(message)) => Err(rendering.invalid(at, message)),
+            Err(ReadError::Failed) => Err(rendering.stop(Stop::Failed)),
+        }
     }
 
     /// Sets an option.

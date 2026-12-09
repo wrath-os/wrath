@@ -364,12 +364,16 @@ fn check_ordered_item(item: &Type, value: &Value) -> Result<(), String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schema {
     root: OptionSpec,
+    /// Options of modules for other kinds of configuration, each with its module and what it's
+    /// for, so setting one says why it isn't there.
+    elsewhere: BTreeMap<OptionPath, (String, &'static str)>,
 }
 
 impl Default for Schema {
     fn default() -> Self {
         Self {
             root: OptionSpec::new(Type::Record(Record::default())),
+            elsewhere: BTreeMap::new(),
         }
     }
 }
@@ -377,6 +381,26 @@ impl Default for Schema {
 impl Schema {
     pub fn root(&self) -> &OptionSpec {
         &self.root
+    }
+
+    /// Records the options `module` declares for other kinds of configuration, which `kinds`
+    /// names, such as "systems", so setting one here says which module it belongs to.
+    pub fn elsewhere(&mut self, module: &str, kinds: &'static str, paths: Vec<OptionPath>) {
+        for path in paths {
+            self.elsewhere.insert(path, (module.to_owned(), kinds));
+        }
+    }
+
+    /// An option of a module for other configurations at `path`, above it or under it: its path,
+    /// the module and what that module is for.
+    pub(crate) fn declared_elsewhere(
+        &self,
+        path: &OptionPath,
+    ) -> Option<(&OptionPath, &str, &'static str)> {
+        self.elsewhere
+            .iter()
+            .find(|(declared, _)| declared.starts_with(path) || path.starts_with(declared))
+            .map(|(declared, (module, kinds))| (declared, module.as_str(), *kinds))
     }
 
     /// Declares an option, creating the records above it.

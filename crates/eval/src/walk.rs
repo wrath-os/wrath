@@ -12,6 +12,7 @@ use crate::load::{INCLUDE, LoadedFile, SOURCES};
 use crate::module::ModuleId;
 use crate::path::OptionPath;
 use crate::platform::PLATFORM;
+use crate::project_modules::MODULES;
 use crate::requires::{self, Requirement};
 use crate::schema::{Child, OptionSpec, Schema, Type};
 use crate::source::{FileId, Sources, Span};
@@ -112,6 +113,7 @@ pub(crate) struct Walked {
 pub(crate) fn walk(schema: &Schema, sources: &Sources, files: &[LoadedFile], home: bool) -> Walked {
     let mut walker = Walker {
         sources,
+        schema,
         home,
         frame: false,
         starting: false,
@@ -126,6 +128,8 @@ pub(crate) fn walk(schema: &Schema, sources: &Sources, files: &[LoadedFile], hom
 
 struct Walker<'a> {
     sources: &'a Sources,
+    /// Every option, and those of modules for other kinds of configuration.
+    schema: &'a Schema,
     /// Whether this is a user's own configuration, which can't set their account.
     home: bool,
     /// Whether the file being walked is one of the configuration's own.
@@ -238,7 +242,7 @@ impl Walker<'_> {
                 continue;
             }
             // Read while loading, with the includes.
-            if top && self.frame && (name == SOURCES || name == CACHES) {
+            if top && self.frame && (name == SOURCES || name == CACHES || name == MODULES) {
                 continue;
             }
             // Read while loading, and before the modules load.
@@ -262,7 +266,21 @@ impl Walker<'_> {
                     None => {
                         let mut diagnostic = Diagnostic::error(format!("unknown option `{child}`"))
                             .label(Span::new(file, key.span()), "no option with this name");
-                        if let Some(note) = did_you_mean(name, record.fields.keys()) {
+                        if let Some((declared, module, kinds)) =
+                            self.schema.declared_elsewhere(&child)
+                        {
+                            diagnostic = diagnostic.note(if child.starts_with(declared) {
+                                format!(
+                                    "`{declared}` belongs to module `{module}`, which is for \
+                                     {kinds}"
+                                )
+                            } else {
+                                format!(
+                                    "options under `{child}` are for {kinds}, such as \
+                                     `{declared}` from module `{module}`"
+                                )
+                            });
+                        } else if let Some(note) = did_you_mean(name, record.fields.keys()) {
                             diagnostic = diagnostic.note(note);
                         }
                         self.out.diagnostics.push(diagnostic);
