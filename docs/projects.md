@@ -24,6 +24,10 @@ needs = ["seed"]
 ready = "tcp:8080"
 ```
 
+A variable can use others as `$NAME` or `${NAME}`, read from the environment you run wrath in,
+and `$WRATH_PROJECT` is the project's directory, so `GRAPES = "$WRATH_PROJECT/../grapes"` names
+the same checkout from anywhere in the project.
+
 Any wrath command run from inside the project, or a directory below it, acts on the project
 instead of the machine. The first line of output says so:
 

@@ -38,11 +38,11 @@ pub fn shell(
     packages: &[String],
     project: Option<&Path>,
 ) -> Result<ExitCode, String> {
-    let lookup = |name: &str| std::env::var(name).ok();
+    let lookup = in_project(project);
     let (mut wanted, variables): (Vec<String>, _) = match project {
         Some(_) => (
             model.packages.iter().cloned().collect(),
-            project::variables(&model, lookup),
+            project::variables(&model, &lookup),
         ),
         None => (Vec::new(), Vec::new()),
     };
@@ -66,7 +66,7 @@ pub fn shell(
             &environment.programs(),
             &variables,
             &inherited,
-            lookup,
+            &lookup,
         );
         if !shadowed.is_empty() {
             eprintln!("  hides {} from your home", shadowed.join(", "));
@@ -97,8 +97,7 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let file = state.join("process-compose.yaml");
     std::fs::write(&file, compose).map_err(|e| format!("{}: {e}", file.display()))?;
-    let lookup = |name: &str| std::env::var(name).ok();
-    let variables = project::variables(&model, lookup);
+    let variables = project::variables(&model, in_project(Some(project)));
     let mut wanted: Vec<String> = model.packages.iter().cloned().collect();
     wanted.push(PROCESS_COMPOSE.to_owned());
     let link = state.join("up");
@@ -118,6 +117,17 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
 
 /// What runs a project's services.
 const PROCESS_COMPOSE: &str = "process-compose";
+
+/// What `$NAME` in a project's variables reads: this process's environment, and
+/// `$WRATH_PROJECT`, the project's directory, so a path beside it is right from any directory in
+/// it.
+fn in_project(project: Option<&Path>) -> impl Fn(&str) -> Option<String> {
+    let project = project.map(|dir| dir.display().to_string());
+    move |name| match (name, &project) {
+        ("WRATH_PROJECT", Some(dir)) => Some(dir.clone()),
+        _ => std::env::var(name).ok(),
+    }
+}
 
 /// The `PATH` this process inherited.
 fn inherited_path() -> Vec<PathBuf> {
@@ -523,6 +533,17 @@ pub(crate) fn no_such_source<'a>(
 mod tests {
     use super::*;
     use wrath_model::Source;
+
+    #[test]
+    fn a_project_names_its_directory_and_nothing_else_changes() {
+        let lookup = in_project(Some(Path::new("/src/app")));
+        assert_eq!(lookup("WRATH_PROJECT").as_deref(), Some("/src/app"));
+        assert_eq!(lookup("HOME"), std::env::var("HOME").ok());
+        assert_eq!(
+            in_project(None)("WRATH_PROJECT"),
+            std::env::var("WRATH_PROJECT").ok()
+        );
+    }
 
     fn with_acme() -> Model {
         let mut model = Model::default();
