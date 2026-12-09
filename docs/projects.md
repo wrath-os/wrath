@@ -119,10 +119,18 @@ The hook needs the store at `/wrath/store`, as on a wrath machine. Elsewhere, us
 
 `wrath shell --export json` prints what to change for the project's environment, as data, without
 waiting: the variables to set, those to unset as `null`, and a message when there's news. An
-editor that loads environments per folder can read it.
+editor that loads environments per folder can read it. Greed does: its shell and the commands
+its agent runs get an allowed project's environment, the prompt saying `❄ wrath`.
 
-For Claude Code, a session-start hook in its settings makes every command it runs pick up the
-project it's in:
+For Claude Code on a wrath machine, the `claude-code` module installs it with every command it
+runs in the environment of the project it's in:
+
+```toml
+[programs.claude-code]
+enable = true
+```
+
+Elsewhere, a session-start hook in its settings does the same:
 
 ```json
 {
