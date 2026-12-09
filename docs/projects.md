@@ -43,9 +43,9 @@ no errors: 14 options, 3 packages, ...
 wrath shell
 ```
 
-That starts your shell with the project's packages first on `PATH` and its environment set, and
-tells you what it hides from your own setup (a different `go`, say). `exit` and you're back.
-Nothing gets installed. `wrath shell ripgrep` adds a package on top, just for that shell.
+That starts your shell with the project's packages first on `PATH` and `XDG_DATA_DIRS`, and its
+environment set, and tells you what it hides from your own setup (a different `go`, say). `exit`
+and you're back. Nothing gets installed. `wrath shell ripgrep` adds a package on top, just for that shell.
 
 `wrath run` works too: `wrath run jq -- --version` runs a package's program, in the project
 if that's where you are.

@@ -84,6 +84,7 @@ pub fn shell(
             .command(Path::new(&shell))
             .envs(variables)
             .env("PATH", path)
+            .env("XDG_DATA_DIRS", environment.data_dirs()?)
             .env("WRATH_SHELL", names),
     ))
 }
@@ -111,7 +112,8 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
             .args(["up", "--config"])
             .arg(&file)
             .envs(variables)
-            .env("PATH", path),
+            .env("PATH", path)
+            .env("XDG_DATA_DIRS", environment.data_dirs()?),
     ))
 }
 
@@ -141,6 +143,21 @@ fn inherited_path() -> Vec<PathBuf> {
 fn path_with(dir: &Path, inherited: &[PathBuf]) -> Result<OsString, String> {
     std::env::join_paths(std::iter::once(dir).chain(inherited.iter().map(PathBuf::as_path)))
         .map_err(|e| format!("cannot set PATH: {e}"))
+}
+
+/// An `XDG_DATA_DIRS` with `shares` first, then `inherited`, or where nothing is inherited the
+/// directories the specification says to use then.
+fn data_dirs(shares: &[PathBuf], inherited: Option<OsString>) -> Result<OsString, String> {
+    let inherited = inherited
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    std::env::join_paths(
+        shares
+            .iter()
+            .cloned()
+            .chain(std::env::split_paths(&inherited)),
+    )
+    .map_err(|e| format!("cannot set XDG_DATA_DIRS: {e}"))
 }
 
 fn exec(command: &mut Command) -> String {
@@ -289,6 +306,9 @@ struct Environment {
     store: PathBuf,
     /// Each package's name, in the order asked for.
     packages: Vec<String>,
+    /// The `share` directories of the packages that have one, in the same order, where programs
+    /// see them.
+    shares: Vec<PathBuf>,
 }
 
 impl Environment {
@@ -325,15 +345,27 @@ impl Environment {
             }
             eprintln!("{name} from {from}");
         }
+        let shares = paths
+            .iter()
+            .filter(|built| store.join(built.hash()).join("share").is_dir())
+            .map(|built| Path::new(STORE).join(built.hash()).join("share"))
+            .collect();
         Ok(Self {
             path,
             store,
             packages,
+            shares,
         })
     }
 
     fn bin(&self) -> PathBuf {
         self.path.join("bin")
+    }
+
+    /// `XDG_DATA_DIRS` with the packages' data first, so what reads it, like the VM harness
+    /// looking for UEFI firmware, finds it.
+    fn data_dirs(&self) -> Result<OsString, String> {
+        data_dirs(&self.shares, std::env::var_os("XDG_DATA_DIRS"))
     }
 
     fn programs(&self) -> Vec<String> {
@@ -542,6 +574,29 @@ mod tests {
         assert_eq!(
             in_project(None)("WRATH_PROJECT"),
             std::env::var("WRATH_PROJECT").ok()
+        );
+    }
+
+    #[test]
+    fn the_packages_data_comes_before_what_the_shell_inherits() {
+        let shares = [PathBuf::from("/wrath/store/abc/share")];
+        let dirs = |inherited: Option<&str>| {
+            data_dirs(&shares, inherited.map(OsString::from))
+                .unwrap()
+                .into_string()
+                .unwrap()
+        };
+        assert_eq!(
+            dirs(Some("/run/current-system/share")),
+            "/wrath/store/abc/share:/run/current-system/share"
+        );
+        assert_eq!(
+            dirs(None),
+            "/wrath/store/abc/share:/usr/local/share:/usr/share"
+        );
+        assert_eq!(
+            dirs(Some("")),
+            "/wrath/store/abc/share:/usr/local/share:/usr/share"
         );
     }
 

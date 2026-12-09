@@ -1690,7 +1690,7 @@ struct FirmwarePaths {
 
 impl FirmwarePaths {
     /// The firmware `OVMF_CODE` and `OVMF_VARS` name (`OVMF_SECURE_*` with Secure Boot), or else
-    /// the one edk2-ovmf installs, found in `XDG_DATA_DIRS` as the machine's packages give it.
+    /// the one edk2-ovmf installs, found in `XDG_DATA_DIRS` as packages give it.
     fn from_env(firmware: Firmware) -> Result<Self, String> {
         let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
         let (code, vars, dir) = match firmware {
@@ -1704,7 +1704,7 @@ impl FirmwarePaths {
                 .ok_or_else(|| {
                     format!(
                         "{var} is not set and no {dir}/{name} is in XDG_DATA_DIRS; \
-                         add edk2-ovmf to the machine's packages"
+                         add edk2-ovmf to the project's packages"
                     )
                 })
         };

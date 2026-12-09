@@ -1,13 +1,16 @@
 # What working on wrath needs: `wrath shell` here, then `giant check` runs what CI runs.
-# The VM tests also need KVM, and UEFI firmware from edk2-ovmf among the machine's packages.
+# The VM tests also need KVM.
 packages = [
   # Rust, and the C compiler cargo links with and the bundled SQLite and zstd build with.
   "rust-bin", "rust-tools", "rust-analyzer", "cc", "pkgconf", "cargo-insta",
   "taplo", "giant",
-  # Tests that need age, and the VM harness: QEMU, a TPM for it, and forwarding to a cache.
-  "age", "qemu", "swtpm", "socat",
+  # Tests that need age, and the VM harness: QEMU, a TPM and UEFI firmware for it, and
+  # forwarding to a cache.
+  "age", "qemu", "swtpm", "edk2-ovmf", "socat",
   # The builder: its sandbox, fetching sources, and making disk images.
   "bubblewrap", "cpio", "curl", "dosfstools", "e2fsprogs", "mtools", "tar", "xz", "zstd",
+  # Publishing the cache.
+  "awscli2",
 ]
 
 [environment]
