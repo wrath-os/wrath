@@ -2529,6 +2529,14 @@ fn check_tree(entries: &Entries, objects: &Map<String, Value>) -> Result<(), Str
         if !inside {
             return Err(format!("`{path}` isn't a path inside the tree"));
         }
+        // Writing it would go through that link or fail on that file. A link into the store
+        // would have root write in someone else's build.
+        let mut parents = path.match_indices('/').map(|(at, _)| &path[..at]);
+        if let Some(parent) = parents.find(|parent| entries.contains_key(*parent)) {
+            return Err(format!(
+                "`{path}` is under `{parent}`, which the tree has as a file or link"
+            ));
+        }
         match entry {
             Entry::File { mode, object } => {
                 if *mode & !0o777 != 0 {
@@ -5014,5 +5022,23 @@ mod stored_trees {
                 .contains("isn't a kind of tree")
         );
         assert!(!work.path().join("store").exists());
+    }
+
+    #[test]
+    fn nothing_in_a_tree_is_under_one_of_its_links_or_files() {
+        let work = tempfile::tempdir().unwrap();
+        let other = work
+            .path()
+            .join("store/0000000000000000000000000000000000000000-wrath/bin");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("wrath"), "root's").unwrap();
+        let target = "/wrath/store/0000000000000000000000000000000000000000-wrath/bin";
+        let (entries, objects) = tree(&[("x/wrath", 0o755, "mine")], &[("x", target)]);
+        let error = store_tree(work.path(), "home", &entries, &objects).unwrap_err();
+        assert!(error.contains("`x/wrath` is under `x`"), "{error}");
+        assert_eq!(fs::read_to_string(other.join("wrath")).unwrap(), "root's");
+        let (entries, objects) = tree(&[("a", 0o644, "x"), ("a/b", 0o644, "y")], &[]);
+        let error = store_tree(work.path(), "home", &entries, &objects).unwrap_err();
+        assert!(error.contains("`a/b` is under `a`"), "{error}");
     }
 }
