@@ -441,14 +441,25 @@ fn check(dir: &Path) -> Result<(), String> {
         )
     })?;
     let api = needed_api(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    if api == HOST_API {
-        Ok(())
+    let from_variable = std::env::var_os(GRAPES_VARIABLE)
+        .and_then(|given| Path::new(&given).canonicalize().ok())
+        .is_some_and(|given| dir.canonicalize().ok() == Some(given));
+    let named = if from_variable {
+        format!("{} (from `{GRAPES_VARIABLE}`)", dir.display())
     } else {
-        Err(format!(
-            "{} needs version {api} of wrath's host API, and this wrath has version {HOST_API}; \
-             use a wrath that has it, or a version of the set made for this one",
-            dir.display()
-        ))
+        dir.display().to_string()
+    };
+    let versions = format!("it's made for host API {api}, and this wrath has {HOST_API}");
+    match api.cmp(&HOST_API) {
+        std::cmp::Ordering::Equal => Ok(()),
+        std::cmp::Ordering::Less => Err(format!(
+            "{named} is older than this wrath: {versions}; update it, as with `jj git fetch` \
+             and `jj new main@origin` in a checkout"
+        )),
+        std::cmp::Ordering::Greater => Err(format!(
+            "{named} is newer than this wrath: {versions}; update wrath, or use a version of \
+             the set made for this one"
+        )),
     }
 }
 
@@ -823,10 +834,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         set(dir.path(), &format!("api = {}\n", HOST_API + 1));
         let error = check(dir.path()).unwrap_err();
-        assert!(
-            error.contains(&format!("needs version {}", HOST_API + 1)),
-            "{error}"
-        );
+        assert!(error.contains("newer than this wrath"), "{error}");
+        assert!(error.contains("update wrath"), "{error}");
+        set(dir.path(), &format!("api = {}\n", HOST_API - 1));
+        let error = check(dir.path()).unwrap_err();
+        assert!(error.contains("older than this wrath"), "{error}");
+        assert!(error.contains("update it"), "{error}");
         set(dir.path(), &format!("api = {HOST_API}\n"));
         assert!(check(dir.path()).is_ok());
         set(dir.path(), "name = \"grapes\"\n");
