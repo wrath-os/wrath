@@ -709,7 +709,8 @@ fn run() -> ExitCode {
         | Command::Apply { .. }
         | Command::Try { .. }
         | Command::Add { .. }
-        | Command::Remove { .. } => fetch::Fetching::Missing,
+        | Command::Remove { .. }
+        | Command::Shell { allow: true, .. } => fetch::Fetching::Missing,
         _ => fetch::Fetching::Pinned,
     });
     let json = cli.json;
@@ -1013,6 +1014,10 @@ fn run() -> ExitCode {
         Command::Shell { allow: true, .. } => package_context(cli.config.as_deref(), &modules)
             .and_then(|(model, project)| {
                 let dir = project.ok_or("only a project has an environment to allow")?;
+                // What it uses and the lock doesn't pin yet is pinned now, as `check` would.
+                if generations::needs_locking(&dir, &model)? {
+                    lock(&dir, &modules, None)?;
+                }
                 environment::trust::allow(&dir, &model)
             }),
         Command::Shell {
