@@ -492,6 +492,19 @@ machine, into `/run/wrath/secrets`, by the keys in `secret_identities` (the mach
 by default). A file that uses a secret, like `/etc/app/env` above, is filled in there too, so the
 plain text never ends up in the store or in a build.
 
+A file you already have, such as an SSH key, goes in with `--from`, and `path` links the
+decrypted copy where programs look for it:
+
+```sh
+wrath secret edit ssh-key --from ~/.ssh/id_ed25519
+```
+
+```toml
+[secrets.ssh-key]
+owner = "ada"
+path = "/home/ada/.ssh/id_ed25519"
+```
+
 ## Checking before applying
 
 `wrath check` evaluates the configuration and reports every error with its file and line,

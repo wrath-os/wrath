@@ -18,6 +18,10 @@ pub enum SecretCommand {
     Edit {
         /// The secret, as declared under `[secrets.<name>]`
         name: String,
+        /// Replace it with this file, such as `~/.ssh/id_ed25519`, or `-` for stdin, instead of
+        /// opening it
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
         #[command(flatten)]
         options: Options,
     },
@@ -50,9 +54,17 @@ pub struct Options {
 
 pub fn run(command: SecretCommand, config: &Path, modules: &Path) -> Result<ExitCode, String> {
     match command {
-        SecretCommand::Edit { name, options } => {
+        SecretCommand::Edit {
+            name,
+            from,
+            options,
+        } => {
             let secrets = Secrets::load(config, modules)?;
-            secrets.edit(&name, &identities(config, options.identity)?)
+            secrets.edit(
+                &name,
+                from.as_deref(),
+                &identities(config, options.identity)?,
+            )
         }
         SecretCommand::Rekey { options } => {
             let secrets = Secrets::load(config, modules)?;
@@ -137,7 +149,12 @@ impl Secrets {
         })
     }
 
-    fn edit(&self, name: &str, identities: &[PathBuf]) -> Result<ExitCode, String> {
+    fn edit(
+        &self,
+        name: &str,
+        from: Option<&Path>,
+        identities: &[PathBuf],
+    ) -> Result<ExitCode, String> {
         let file = self.files.get(name).ok_or_else(|| {
             let declared: Vec<&str> = self.files.keys().map(String::as_str).collect();
             let mut message = format!("there is no secret `{name}`");
@@ -147,6 +164,20 @@ impl Secrets {
             format!("{message}\nhelp: declare it under `[secrets.{name}]` first")
         })?;
         self.check_recipients()?;
+        // Replacing it needs no key that decrypts it.
+        if let Some(from) = from {
+            let given = if from == Path::new("-") {
+                let mut given = Vec::new();
+                std::io::stdin()
+                    .read_to_end(&mut given)
+                    .map_err(|e| format!("cannot read stdin: {e}"))?;
+                given
+            } else {
+                std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?
+            };
+            self.encrypt(name, &replacement(name, given)?, file)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         let current = if file.exists() {
             Some(decrypt(file, identities)?)
         } else {
@@ -537,6 +568,16 @@ fn age(command: &mut Command, input: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What `--from` gave as the new contents of `name`. An empty one is refused: an empty file or a
+/// pipe with nothing in it would otherwise empty the secret.
+fn replacement(name: &str, given: Vec<u8>) -> Result<Vec<u8>, String> {
+    if given.is_empty() {
+        Err(format!("nothing to put in {name}, so it is unchanged"))
+    } else {
+        Ok(given)
+    }
+}
+
 /// Opens `contents` in $VISUAL or $EDITOR and returns what was saved.
 fn edit_in_editor(name: &str, contents: &[u8]) -> Result<Vec<u8>, String> {
     let dir = private_dir()?;
@@ -605,6 +646,13 @@ impl ConfigFs for Editing {
 mod tests {
     use super::*;
     use age::secrecy::ExposeSecret;
+
+    #[test]
+    fn nothing_on_stdin_leaves_a_secret_as_it_was() {
+        let error = replacement("key", Vec::new()).unwrap_err();
+        assert!(error.contains("key, so it is unchanged"), "{error}");
+        assert_eq!(replacement("key", b"x".to_vec()).unwrap(), b"x");
+    }
 
     #[test]
     fn age_keys_encrypt_and_decrypt_without_the_age_program() {

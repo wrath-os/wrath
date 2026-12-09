@@ -266,6 +266,7 @@ wrath secret edit [OPTIONS] <NAME>
 ```
 
 - `<NAME>`: The secret, as declared under `[secrets.<name>]`
+- `--from <FILE>`: Replace it with this file, such as `~/.ssh/id_ed25519`, or `-` for stdin, instead of opening it
 - `--identity <IDENTITY>`: A private key that decrypts the secrets [default: ~/.ssh/id_ed25519]
 
 ## `wrath secret rekey`
