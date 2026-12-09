@@ -1165,8 +1165,10 @@ fn runtime_files<'a>(
 /// Where a generation keeps the configuration it came from.
 pub const CONFIGURATION: &str = "config";
 
-/// The configuration's files in [`CONFIGURATION`], each at its path there. One the
-/// configuration read from beside it, as `../shared.toml`, has no place inside and is left out.
+/// The configuration's files in [`CONFIGURATION`], each at its path there. Only root may read
+/// them: a file only its owner reads can be made from any part of the configuration, more than
+/// hiding finds. One the configuration read from beside it, as `../shared.toml`, has no place
+/// inside and is left out.
 fn configuration_files<'a>(
     files: BTreeMap<String, Vec<u8>>,
     packages: &'a Packages,
@@ -1196,7 +1198,7 @@ fn configuration_files<'a>(
             for (path, bytes) in &files {
                 let object = objects.put(bytes)?;
                 let file = Entry::File {
-                    mode: 0o444,
+                    mode: 0o400,
                     object,
                 };
                 entries.insert(format!("{CONFIGURATION}/{path}"), file);
@@ -4682,6 +4684,11 @@ mod tests {
         let read = |path: &str| fs::read_to_string(config.join(path)).unwrap();
         assert_eq!(read("system.toml"), "[system]\n");
         assert_eq!(read("services/web.toml"), "[services.web]\n");
+        let mode = fs::metadata(config.join("system.toml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o400);
         assert!(!root.join("shared.toml").exists());
     }
 

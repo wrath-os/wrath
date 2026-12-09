@@ -1,7 +1,7 @@
 //! The configuration a system was made from, as its generation keeps it: every file read while
 //! evaluating it, so commands that only read, such as `why`, work from what the machine runs.
-//! The generation is readable by anyone, so what only root may read is hidden in it as in the
-//! model it keeps.
+//! Only root may read it there, and what only root may read is hidden in it as in the model the
+//! generation keeps, for wherever else the generation goes, such as a cache.
 
 use std::collections::{BTreeMap, BTreeSet};
 

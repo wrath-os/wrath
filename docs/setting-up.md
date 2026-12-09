@@ -411,11 +411,11 @@ copy there, `plan` says nothing reads it. Any command takes the URL directly too
 wrath plan -C github:you/machines//framework
 ```
 
-Every system also carries the configuration it was built from, at `/run/system/config`, with
-password hashes and the text of files only root may read left out, since anyone on the machine
-can read it. `wrath why` and `wrath options` read that copy on a machine that follows a
-repository, so they work offline and without the repository's token, and explain what runs.
-`-C` with the URL explains its newest commit instead.
+Every system also carries the configuration it was built from, at `/run/system/config`, which
+only root may read, with password hashes and the text of files only root may read left out.
+Run as root on a machine that follows a repository, `wrath why` and `wrath options` read that
+copy, so they work offline and without the repository's token, and explain what runs. Anyone
+else, or `-C` with the URL, gets the repository's newest commit.
 
 A machine applies the lock the repository has, so update the lock where you edit the
 configuration (`wrath update`, then commit and push) and every machine picks it up. `wrath add`

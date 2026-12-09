@@ -363,10 +363,20 @@ pub fn running_sources() -> Option<std::collections::BTreeMap<String, Source>> {
     Some(model.sources)
 }
 
-/// The configuration the running system was built from, as it carries it, when it does.
+/// The configuration the running system was built from, as it carries it, when it does and
+/// whoever runs this may read it: only root may.
 pub fn running_configuration() -> Option<PathBuf> {
-    let dir = Path::new(RUNNING_SYSTEM).join(wrath_build::graph::CONFIGURATION);
-    (dir.join("system.toml").is_file() || dir.join("roles").is_dir()).then_some(dir)
+    carried_configuration(&Path::new(RUNNING_SYSTEM).join(wrath_build::graph::CONFIGURATION))
+}
+
+fn carried_configuration(dir: &Path) -> Option<PathBuf> {
+    let readable = |path: &Path| fs::read(path).is_ok();
+    let mut roles = fs::read_dir(dir.join("roles"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    (readable(&dir.join("system.toml")) || roles.any(|role| readable(&role.path())))
+        .then(|| dir.to_owned())
 }
 
 /// The running system's model and the grapes it was built with, when it carries the whole set:
@@ -786,6 +796,26 @@ mod tests {
             .insert(wrath_model::WRATH_SOURCE.to_owned(), pin);
         std::fs::write(&file, model.canonical()).unwrap();
         assert_eq!(on(installed), None);
+    }
+
+    #[test]
+    fn a_carried_configuration_is_read_only_by_whoever_may() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path();
+        assert_eq!(carried_configuration(config), None);
+        fs::create_dir(config.join("roles")).unwrap();
+        fs::write(config.join("roles/web.toml"), "").unwrap();
+        assert_eq!(carried_configuration(config).as_deref(), Some(config));
+        fs::remove_file(config.join("roles/web.toml")).unwrap();
+        let system = config.join("system.toml");
+        fs::write(&system, "").unwrap();
+        assert_eq!(carried_configuration(config).as_deref(), Some(config));
+        fs::set_permissions(&system, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it whatever its mode.
+        if fs::read(&system).is_err() {
+            assert_eq!(carried_configuration(config), None);
+        }
     }
 
     #[test]
