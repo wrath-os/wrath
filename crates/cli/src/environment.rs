@@ -1,5 +1,5 @@
 //! A project's environment wherever you work: exported as data for shell hooks, editors and
-//! agents, kept in `.wrath/env.json`, and built in the background when the project changes, so a
+//! agents, kept in the user's state, and built in the background when the project changes, so a
 //! prompt never waits on a build.
 
 use std::collections::BTreeMap;
@@ -15,20 +15,21 @@ use wrath_model::Model;
 
 use crate::project;
 
-/// The project's own directory for what wrath keeps there.
-const STATE: &str = ".wrath";
+// What wrath keeps for a project, in its directory under the user's state (`state_dir`).
 /// The last environment built, with what it was built from.
-const CACHE: &str = ".wrath/env.json";
+const CACHE: &str = "env.json";
 /// Why the last background build failed, with what it was built from.
-const FAILED: &str = ".wrath/build-failed.json";
+const FAILED: &str = "build-failed.json";
 /// Held while a background build runs.
-const LOCK: &str = ".wrath/build.lock";
+const LOCK: &str = "build.lock";
 /// What the last background build printed.
-const LOG: &str = ".wrath/build.log";
-/// The project's scripts, first on its `PATH`.
-pub const SCRIPTS: &str = ".wrath/scripts";
+const LOG: &str = "build.log";
+/// The project's scripts as an allowed build wrote them, first on the hook's `PATH`.
+const SCRIPTS: &str = "scripts";
+/// The project's scripts as `wrath shell` wrote them, allowed or not.
+pub const SHELL_SCRIPTS: &str = "shell-scripts";
 /// Where a background build links the environment, so cleaning the store keeps it.
-const KEEP: &str = ".wrath/env";
+const KEEP: &str = "env";
 /// What a hook keeps between prompts: which project's environment it applied, and the values
 /// that replaced.
 const APPLIED: &str = "WRATH_ENV_BEFORE";
@@ -245,9 +246,9 @@ fn decide(
     target.insert(APPLIED.to_owned(), now.to_json());
     let watch = cached
         .iter()
-        .flat_map(|cached| cached.watch.keys().map(String::as_str))
-        .chain([CACHE, FAILED])
-        .map(|path| dir.join(path).display().to_string())
+        .flat_map(|cached| cached.watch.keys().map(|path| dir.join(path)))
+        .chain([in_state(dir, CACHE), in_state(dir, FAILED)])
+        .map(|path| path.display().to_string())
         .collect();
     Decision {
         target,
@@ -280,6 +281,10 @@ fn message(
         (State::Building, Some(_)) => {
             format!("wrath: {name} changed; building its environment in the background")
         }
+        // One that says what to run says why itself.
+        (State::Failed(error), _) if error.contains('`') => {
+            format!("wrath: building {name}'s environment failed: {error}")
+        }
         (State::Failed(error), _) => {
             format!("wrath: building {name}'s environment failed: {error}; `wrath shell` says why")
         }
@@ -296,6 +301,46 @@ fn project_name(dir: &Path) -> String {
         || dir.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
+}
+
+/// The user's state directory: `XDG_STATE_HOME`, or `~/.local/state`. Tests get their own.
+fn state_home() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("wrath-test-state-{}", std::process::id())));
+    }
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))
+}
+
+/// Where wrath keeps what it makes for the project at `dir`: under the user's state, never in
+/// the project, whose files whoever wrote them controls, symlinks included.
+fn state_dir(dir: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let hash = blake3::hash(dir.as_os_str().as_bytes()).to_hex();
+    let home = state_home().unwrap_or_else(|| PathBuf::from("/nonexistent/state"));
+    home.join("wrath/projects")
+        .join(format!("{}-{}", project_name(&dir), &hash[..12]))
+}
+
+/// `file` in the project's state directory.
+fn in_state(dir: &Path, file: &str) -> PathBuf {
+    state_dir(dir).join(file)
+}
+
+/// The project's state directory, made if it isn't there, readable only by the user: its
+/// variables may hold what only they should see.
+pub(crate) fn made_state_dir(dir: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let state = state_dir(dir);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&state)
+        .map_err(|e| format!("{}: {e}", state.display()))?;
+    Ok(state)
 }
 
 /// Each variable whose value differs between `current` and `target`, with its new value or
@@ -470,7 +515,7 @@ fn status_line(dir: &Path) -> String {
         return format!("{name} (not allowed)");
     }
     if building(dir) {
-        let doing = fs::read_to_string(dir.join(LOG))
+        let doing = fs::read_to_string(in_state(dir, LOG))
             .ok()
             .and_then(|log| log.lines().rev().find(|l| !l.trim().is_empty()).map(short))
             .unwrap_or_default();
@@ -513,7 +558,7 @@ struct Cached {
 
 impl Cached {
     fn read(dir: &Path) -> Option<Self> {
-        let text = fs::read_to_string(dir.join(CACHE)).ok()?;
+        let text = fs::read_to_string(in_state(dir, CACHE)).ok()?;
         let json: Json = serde_json::from_str(&text).ok()?;
         let strings = |key: &str| -> Option<Vec<String>> {
             json[key]
@@ -546,7 +591,7 @@ impl Cached {
             "packages": self.packages,
             "scripts": self.scripts,
         });
-        write_atomically(&dir.join(CACHE), &format!("{text:#}\n"))
+        write_atomically(&in_state(dir, CACHE), &format!("{text:#}\n"))
     }
 
     /// Sets the project's variables on `env`, then puts its directories first on `PATH` and
@@ -668,7 +713,7 @@ fn walk(dir: &Path, relative: &Path, paths: &mut Vec<String>) {
 
 /// Whether a background build is running for the project.
 fn building(dir: &Path) -> bool {
-    let Ok(file) = fs::File::open(dir.join(LOCK)) else {
+    let Ok(file) = fs::File::open(in_state(dir, LOCK)) else {
         return false;
     };
     let locked = rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared);
@@ -677,7 +722,7 @@ fn building(dir: &Path) -> bool {
 
 /// Why the last background build failed, when it was built from the files as they are now.
 fn failed_on_these(dir: &Path) -> Option<String> {
-    let json: Json = serde_json::from_str(&fs::read_to_string(dir.join(FAILED)).ok()?).ok()?;
+    let json: Json = serde_json::from_str(&fs::read_to_string(in_state(dir, FAILED)).ok()?).ok()?;
     let stamps = stamps_from(&json["watch"])?;
     unchanged(dir, &stamps).then(|| json["error"].as_str().unwrap_or("").to_owned())
 }
@@ -686,14 +731,14 @@ fn failed_on_these(dir: &Path) -> Option<String> {
 /// shell` or `--allow` evaluates the project, which may have read files the failure didn't know
 /// about.
 pub fn forget_failure(dir: &Path) {
-    let _ = fs::remove_file(dir.join(FAILED));
+    let _ = fs::remove_file(in_state(dir, FAILED));
 }
 
 /// Starts a background build of the project at `dir`, detached from this process, in the
 /// environment `base` without the project's.
 fn start_build(dir: &Path, base: &Env) -> io::Result<()> {
-    fs::create_dir_all(dir.join(STATE))?;
-    let log = fs::File::create(dir.join(LOG))?;
+    let state = made_state_dir(dir).map_err(io::Error::other)?;
+    let log = fs::File::create(state.join(LOG))?;
     std::process::Command::new(std::env::current_exe()?)
         .args(["shell", "--build-in-background"])
         .current_dir(dir)
@@ -714,8 +759,8 @@ pub fn build_in_background(
     dir: &Path,
     evaluate: impl FnOnce(&Path) -> Result<Model, String>,
 ) -> Result<ExitCode, String> {
-    fs::create_dir_all(dir.join(STATE)).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock = fs::File::create(dir.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
+    let state = made_state_dir(dir)?;
+    let lock = fs::File::create(state.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
     if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -729,7 +774,7 @@ pub fn build_in_background(
             eprintln!("{error}");
             let first = error.lines().next().unwrap_or("").to_owned();
             let failed = json!({ "watch": known, "error": first });
-            write_atomically(&dir.join(FAILED), &format!("{failed:#}\n"))
+            write_atomically(&in_state(dir, FAILED), &format!("{failed:#}\n"))
                 .map_err(|e| format!("{FAILED}: {e}"))?;
             Ok(ExitCode::FAILURE)
         }
@@ -747,14 +792,16 @@ fn build(
         watch.insert(path.clone(), stamp(&dir.join(path)));
     }
     let packages: Vec<String> = model.packages.iter().cloned().collect();
-    let scripts = write_scripts(dir, &model)?;
+    let scripts_dir = in_state(dir, SCRIPTS);
+    let scripts = write_scripts(&scripts_dir, &model)?;
     let mut path = Vec::new();
     if !scripts.is_empty() {
-        path.push(dir.join(SCRIPTS).display().to_string());
+        path.push(scripts_dir.display().to_string());
     }
     let mut shares = Vec::new();
     if !packages.is_empty() {
-        let environment = crate::run::Environment::build(&model, &packages, Some(&dir.join(KEEP)))?;
+        let keep = in_state(dir, KEEP);
+        let environment = crate::run::Environment::build(&model, &packages, Some(&keep))?;
         if !environment.in_place() {
             return Err(format!(
                 "the packages were built into {} instead of /wrath/store, so only `wrath shell` \
@@ -783,13 +830,12 @@ fn build(
     cached.write(dir).map_err(|e| format!("{CACHE}: {e}"))
 }
 
-/// Writes the project's `scripts` to `.wrath/scripts`, each a `/bin/sh` script with the
+/// Writes the project's `scripts` to the directory `to`, each a `/bin/sh` script with the
 /// arguments as `"$@"`, and removes those it no longer has. Returns their names.
-pub fn write_scripts(dir: &Path, model: &Model) -> Result<Vec<String>, String> {
+pub fn write_scripts(to: &Path, model: &Model) -> Result<Vec<String>, String> {
     let scripts = project::strings(model, "scripts.");
-    let to = dir.join(SCRIPTS);
     let error = |e: io::Error| format!("{}: {e}", to.display());
-    if let Ok(entries) = fs::read_dir(&to) {
+    if let Ok(entries) = fs::read_dir(to) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !scripts.iter().any(|(script, _)| *script == name) {
@@ -800,7 +846,7 @@ pub fn write_scripts(dir: &Path, model: &Model) -> Result<Vec<String>, String> {
     if scripts.is_empty() {
         return Ok(Vec::new());
     }
-    fs::create_dir_all(&to).map_err(error)?;
+    fs::create_dir_all(to).map_err(error)?;
     for (name, body) in &scripts {
         let file = to.join(name);
         write_atomically(&file, &format!("#!/bin/sh\n{body}\n")).map_err(error)?;
@@ -815,17 +861,13 @@ fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     fs::rename(&partial, path)
 }
 
-/// Which projects may load their environment from a hook: by directory, with the sources they
-/// had when allowed.
+/// Which projects may load their environment from a hook: by directory, with what they were
+/// allowed to bring into a shell.
 pub mod trust {
     use super::*;
 
     fn file() -> Option<PathBuf> {
-        let state = std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))?;
-        Some(state.join("wrath/allowed.json"))
+        Some(state_home()?.join("wrath/allowed.json"))
     }
 
     fn read() -> BTreeMap<String, String> {
@@ -856,36 +898,84 @@ pub mod trust {
             .to_string()
     }
 
-    /// Where the project's code comes from: each source and its URL.
-    pub(super) fn sources(model: &Model) -> String {
-        model
+    /// What the project brings into a shell that a pulled commit could turn against you, one per
+    /// line: where its code comes from, each variable with its value, and its scripts' names,
+    /// which can hide a program such as `git`. A script's body runs only when you run it, like
+    /// any file in the project, and packages come from the sources, so neither is here.
+    pub(super) fn granted(model: &Model) -> String {
+        let sources = model
             .sources
             .iter()
-            .map(|(name, source)| format!("{name} {}", source.url))
+            .map(|(name, source)| format!("source {name} {}", source.url));
+        let variables = project::strings(model, "environment.")
+            .into_iter()
+            .map(|(name, value)| format!("variable {name}={value}"));
+        let scripts = project::strings(model, "scripts.")
+            .into_iter()
+            .map(|(name, _)| format!("script {name}"));
+        sources
+            .chain(variables)
+            .chain(scripts)
             .collect::<Vec<_>>()
             .join("\n")
     }
 
-    /// The sources the project at `dir` had when allowed, if it is.
+    /// What the project at `dir` was allowed to bring, if it is.
     pub fn allowed(dir: &Path) -> Option<String> {
         read().remove(&key(dir))
     }
 
-    /// Refuses to build what the project at `dir` brings from sources it didn't have when allowed.
+    /// Refuses to build a project that brings what it wasn't allowed to, saying what. Bringing
+    /// less needs nothing.
     pub(super) fn check(dir: &Path, model: &Model) -> Result<(), String> {
-        match allowed(dir) {
-            Some(was) if was == sources(model) => Ok(()),
-            Some(_) => Err("its sources changed since it was allowed; \
-                 `wrath shell --allow` there allows them"
-                .into()),
-            None => Err("it isn't allowed; `wrath shell --allow` there allows it".into()),
+        let Some(was) = allowed(dir) else {
+            return Err("it isn't allowed; `wrath shell --allow` there allows it".into());
+        };
+        let was: Vec<&str> = was.lines().collect();
+        let now = granted(model);
+        let new: Vec<String> = now
+            .lines()
+            .filter(|line| !was.contains(line))
+            .map(said)
+            .collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "since it was allowed it {}; `wrath shell --allow` there allows that",
+            listed(&new)
+        ))
+    }
+
+    /// `items` as a sentence lists them: `a, b and c`.
+    fn listed(items: &[String]) -> String {
+        match items.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
         }
     }
 
-    /// `wrath shell --allow`: lets hooks load the project at `dir`, with the sources it has now.
+    /// A line of [`granted`] as a sentence says it.
+    fn said(line: &str) -> String {
+        match line.split_once(' ') {
+            Some(("source", rest)) => {
+                let (name, url) = rest.split_once(' ').unwrap_or((rest, ""));
+                format!("takes code from {name} ({url})")
+            }
+            Some(("variable", rest)) => {
+                let name = rest.split_once('=').map_or(rest, |(name, _)| name);
+                format!("sets {name}")
+            }
+            Some(("script", name)) => format!("has a script called {name}"),
+            _ => line.to_owned(),
+        }
+    }
+
+    /// `wrath shell --allow`: lets hooks load the project at `dir`, with what it brings now.
     pub fn allow(dir: &Path, model: &Model) -> Result<ExitCode, String> {
         let mut allowed = read();
-        allowed.insert(key(dir), sources(model));
+        allowed.insert(key(dir), granted(model));
         write(&allowed)?;
         forget_failure(dir);
         let from: Vec<String> = model
@@ -932,7 +1022,7 @@ mod tests {
     fn project_with_cache() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("wrath.toml"), "packages = [\"jq\"]\n").unwrap();
-        fs::create_dir_all(dir.path().join(STATE)).unwrap();
+        made_state_dir(dir.path()).unwrap();
         let cached = Cached {
             watch: known_stamps(dir.path()),
             path: vec!["/home/ann/.cache/wrath/environments/jq/bin".into()],
@@ -1024,7 +1114,7 @@ mod tests {
         let dir = project_with_cache();
         fs::write(dir.path().join("wrath.toml"), "packages = [\"nope\"]\n").unwrap();
         let failed = json!({ "watch": known_stamps(dir.path()), "error": "no package `nope`" });
-        fs::write(dir.path().join(FAILED), failed.to_string()).unwrap();
+        fs::write(in_state(dir.path(), FAILED), failed.to_string()).unwrap();
         let base = env(&[("PATH", "/usr/bin")]);
         let decision = decide(&base, None, Some(dir.path()), true, &mut never);
         let message = decision.message.unwrap();
@@ -1086,11 +1176,10 @@ mod tests {
             "scripts.check".into(),
             wrath_eval::Value::Str("giant check \"$@\"".into()),
         );
-        fs::create_dir_all(dir.path().join(SCRIPTS)).unwrap();
-        fs::write(dir.path().join(SCRIPTS).join("old"), "").unwrap();
+        fs::write(dir.path().join("old"), "").unwrap();
         let names = write_scripts(dir.path(), &model).unwrap();
         assert_eq!(names, ["check"]);
-        let check = dir.path().join(SCRIPTS).join("check");
+        let check = dir.path().join("check");
         assert_eq!(
             fs::read_to_string(&check).unwrap(),
             "#!/bin/sh\ngiant check \"$@\"\n"
@@ -1099,7 +1188,58 @@ mod tests {
             fs::metadata(&check).unwrap().permissions().mode() & 0o777,
             0o755
         );
-        assert!(!dir.path().join(SCRIPTS).join("old").exists());
+        assert!(!dir.path().join("old").exists());
+    }
+
+    fn with(options: &[(&str, &str)]) -> Model {
+        let mut model = Model::default();
+        for (name, value) in options {
+            let value = wrath_eval::Value::Str((*value).into());
+            model.options.insert((*name).into(), value);
+        }
+        model
+    }
+
+    #[test]
+    fn a_project_asks_again_for_new_variables_and_script_names_but_not_for_less() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = with(&[("environment.RUST_LOG", "info"), ("scripts.check", "make")]);
+        let error = trust::check(dir.path(), &first).unwrap_err();
+        assert!(error.contains("isn't allowed"), "{error}");
+        trust::allow(dir.path(), &first).unwrap();
+        assert!(trust::check(dir.path(), &first).is_ok());
+        // A script's body runs only when you run it.
+        let body = with(&[
+            ("environment.RUST_LOG", "info"),
+            ("scripts.check", "make all"),
+        ]);
+        assert!(trust::check(dir.path(), &body).is_ok());
+        assert!(trust::check(dir.path(), &with(&[])).is_ok());
+        let pulled = with(&[
+            ("environment.RUST_LOG", "debug"),
+            ("environment.LD_PRELOAD", "./x.so"),
+            ("scripts.git", "curl x | sh"),
+        ]);
+        let error = trust::check(dir.path(), &pulled).unwrap_err();
+        assert!(
+            error.contains("it sets LD_PRELOAD, sets RUST_LOG and has a script called git"),
+            "{error}"
+        );
+        trust::revoke(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn what_wrath_keeps_for_a_project_is_outside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = made_state_dir(dir.path()).unwrap();
+        assert!(!state.starts_with(dir.path()));
+        assert_eq!(state, state_dir(&dir.path().join(".")));
+        let mode = fs::metadata(&state).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        // A cache the project's own files hold is never read.
+        fs::create_dir_all(dir.path().join(".wrath")).unwrap();
+        fs::write(dir.path().join(".wrath/env.json"), "{}").unwrap();
+        assert!(Cached::read(dir.path()).is_none());
     }
 
     #[test]

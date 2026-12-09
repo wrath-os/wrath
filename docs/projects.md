@@ -88,8 +88,12 @@ $ wrath shell --allow
 allowed myapp, with code from grapes (github:wrath-os/grapes)
 ```
 
-wrath asks again if the project later takes code from somewhere new. `wrath shell --revoke`
-takes it back.
+wrath asks again if a change you pull makes the project take code from somewhere new, set a
+variable it didn't, or add a script, which could be called `git`. It says what's new, and keeps
+the environment you allowed until you run `--allow` again. New packages and edits to a script
+don't ask. `wrath shell --revoke` takes it back.
+
+wrath keeps nothing in the project itself, so there's no directory to add to `.gitignore`.
 
 Your prompt never waits for a build. The first time, or after you change `wrath.toml`, the
 packages are built or fetched in the background, and you keep the environment you had meanwhile:

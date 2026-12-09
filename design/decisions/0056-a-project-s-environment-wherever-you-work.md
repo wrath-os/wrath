@@ -46,17 +46,17 @@ project's, without starting anything:
 
 `null` unsets a variable. `watch` is every file evaluating the project read, which the
 evaluator already records, so a module reading `rust-toolchain.toml` with `ctx.project_file`
-puts it there without anyone listing it, plus `.wrath/env.json`, which changes when a background
-build is done. `FORMAT` is `json`, or the commands to eval for POSIX shells (`posix`) and fish
-(`fish`); nushell, elvish, xonsh and anything else that reads JSON takes `json`.
+puts it there without anyone listing it, plus the cached environment, which changes when a
+background build is done. `FORMAT` is `json`, or the commands to eval for POSIX shells
+(`posix`) and fish (`fish`); nushell, elvish, xonsh and anything else that reads JSON takes `json`.
 
 Everything else in this decision is a consumer of that one output.
 
 ### It answers at once, from a cache
 
 Hooks call it at every prompt, so it must cost about a stat and a read. The last result is kept
-in `.wrath/env.json` with the hashes of its `watch` files. If they match, that's the answer
-(`"state": "ready"`).
+in the project's directory under `~/.local/state/wrath/projects/` with the hashes of its `watch`
+files. If they match, that's the answer (`"state": "ready"`).
 
 ### It never blocks: builds go in the background
 
@@ -66,12 +66,12 @@ build for the project and returns straight away:
 - with the last good environment and `"state": "building"`, or, the first time, no `vars` and
   `"state": "building"`;
 - the build evaluates, builds or fetches the packages (through the machine's agent where the
-  user can't write the store, as `wrath shell` does now), writes the new `.wrath/env.json`, and
-  prints what it fetches and builds to `.wrath/build.log`;
-- one build per project at a time, under a lock in `.wrath/`; a change while it runs starts
+  user can't write the store, as `wrath shell` does now), writes the new cached environment,
+  and prints what it fetches and builds to its log;
+- one build per project at a time, under a lock; a change while it runs starts
   another when it finishes;
 - if it fails, the last good environment stays, `"state": "failed"` says so with the first line
-  of the error, and the log is in `.wrath/build.log`. `wrath shell` in the project shows the
+  of the error, and the log says more. `wrath shell` in the project shows the
   whole error.
 
 The new environment is applied at the next prompt after it's ready, never under a running
@@ -116,20 +116,31 @@ check = "giant check"
 vm = "wrath dev test scenarios/native-switch.toml \"$@\""
 ```
 
-Each is written to `.wrath/scripts/NAME` as a `/bin/sh` script, and that directory comes first
-on the environment's `PATH`, so `check` runs in bash, nushell, greed's shell and the agent's
-commands alike, and only in the project. Arguments are `"$@"`. A script runs with the project's
-environment, and only changes what any program can: `cd` and `export` stay inside it. Scripts are
-data like the rest: they're in the export's `PATH` and listed by `wrath shell` when it starts.
+Each is written as a `/bin/sh` script to a directory of the project's state, and that directory
+comes first on the environment's `PATH`, so `check` runs in bash, nushell, greed's shell and the
+agent's commands alike, and only in the project. Arguments are `"$@"`. A script runs with the
+project's environment, and only changes what any program can: `cd` and `export` stay inside it.
+Scripts are data like the rest: they're in the export's `PATH` and listed by `wrath shell` when it
+starts.
 
 ### Trust
 
 Going into a directory you cloned mustn't put its programs ahead of yours on `PATH`, and since
 0055 a project brings Starlark and recipes from its sources. The hook loads a project only after
-`wrath shell --allow` there. Trust is kept per directory with the project's sources as they were,
-and asked again when the sources change: new places code comes from. Edits to `wrath.toml` that
-keep its sources don't ask again. An untrusted project gets one line saying how to allow it, and
-nothing is built. Running `wrath shell` yourself needs no trust: you asked for it.
+`wrath shell --allow` there. Trust is kept per directory with what the project brings into a
+shell, as the model evaluates it: its sources, each variable with its value, and its scripts'
+names. A pulled commit that adds a source, sets `LD_PRELOAD` or adds a script called `git` stops
+the background build, which names what's new and asks for `--allow` again; until then the last
+allowed environment stays. Changes to packages, to a script's body (which runs only when you run
+it, like any file in the project) and taking things away don't ask. An untrusted project gets one
+line saying how to allow it, and nothing is built. Running `wrath shell` yourself needs no trust:
+you asked for it, and its scripts go to a directory of their own that the hook never uses.
+
+Nothing wrath keeps for a project is in the project: the cache, the build's lock, log and
+failure, the scripts and the links that keep the environment from being cleaned are under
+`~/.local/state/wrath/projects/`, readable only by the user. A repository decides what its files
+hold, so a `.wrath/env.json` or a symlink committed to it would otherwise be read as wrath's own,
+or written through.
 
 `--revoke` takes it back.
 

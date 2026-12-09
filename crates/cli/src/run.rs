@@ -40,18 +40,25 @@ pub fn shell(
     command: &[String],
 ) -> Result<ExitCode, String> {
     let lookup = in_project(project);
-    let (mut wanted, variables, scripts): (Vec<String>, _, _) = match project {
-        Some(dir) => {
-            let scripts = crate::environment::write_scripts(dir, &model)?;
-            crate::environment::forget_failure(dir);
-            (
-                model.packages.iter().cloned().collect(),
-                project::variables(&model, &lookup),
-                scripts,
-            )
-        }
-        None => (Vec::new(), Vec::new(), Vec::new()),
-    };
+    let state = project
+        .map(crate::environment::made_state_dir)
+        .transpose()?;
+    let shell_scripts = state
+        .as_ref()
+        .map(|s| s.join(crate::environment::SHELL_SCRIPTS));
+    let (mut wanted, variables, scripts): (Vec<String>, _, _) =
+        match project.zip(shell_scripts.as_deref()) {
+            Some((dir, to)) => {
+                let scripts = crate::environment::write_scripts(to, &model)?;
+                crate::environment::forget_failure(dir);
+                (
+                    model.packages.iter().cloned().collect(),
+                    project::variables(&model, &lookup),
+                    scripts,
+                )
+            }
+            None => (Vec::new(), Vec::new(), Vec::new()),
+        };
     wanted.extend(
         packages
             .iter()
@@ -62,7 +69,7 @@ pub fn shell(
     if wanted.is_empty() && scripts.is_empty() {
         return Err("name the packages the shell should have".into());
     }
-    let kept = project.map(|dir| dir.join(".wrath/shell"));
+    let kept = state.map(|state| state.join("shell"));
     let environment = Environment::build(&model, &wanted, kept.as_deref())?;
     let inherited = inherited_path();
     if let Some(link) = kept.as_deref().filter(|_| command.is_empty()) {
@@ -79,8 +86,8 @@ pub fn shell(
         }
     }
     let mut first = Vec::new();
-    if let Some(dir) = project.filter(|_| !scripts.is_empty()) {
-        first.push(dir.join(crate::environment::SCRIPTS));
+    if let Some(to) = shell_scripts.filter(|_| !scripts.is_empty()) {
+        first.push(to);
     }
     first.push(environment.bin());
     let path = path_with(&first, &inherited)?;
@@ -115,8 +122,7 @@ pub fn shell(
 pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
     let compose = project::compose(&model)
         .ok_or("the project has no services; add them under `[services]`")?;
-    let state = project.join(".wrath");
-    std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let state = crate::environment::made_state_dir(project)?;
     let file = state.join("process-compose.yaml");
     std::fs::write(&file, compose).map_err(|e| format!("{}: {e}", file.display()))?;
     let variables = project::variables(&model, in_project(Some(project)));
