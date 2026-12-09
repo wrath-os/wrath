@@ -42,7 +42,7 @@ const ALWAYS: [&str; 4] = [
     project::LOCAL_LOCK,
 ];
 
-pub(crate) type Env = BTreeMap<String, String>;
+type Env = BTreeMap<String, String>;
 
 /// What `--export` prints in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -117,12 +117,6 @@ fn restored(current: &Env, applied: Option<&Applied>) -> Env {
         };
     }
     base
-}
-
-/// `current` as it was before any hook applied a project's environment to it.
-pub(crate) fn without_hook(current: &Env) -> Env {
-    let applied = current.get(APPLIED).and_then(|text| Applied::parse(text));
-    restored(current, applied.as_ref())
 }
 
 /// How far along a project's environment is.
@@ -297,7 +291,7 @@ fn message(
     })
 }
 
-pub(crate) fn project_name(dir: &Path) -> String {
+fn project_name(dir: &Path) -> String {
     dir.file_name().map_or_else(
         || dir.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -502,11 +496,11 @@ fn short(line: &str) -> String {
 
 /// The last environment built for a project.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Cached {
+struct Cached {
     /// What each file and directory it came from held, by its path in the project.
     watch: BTreeMap<String, Option<String>>,
     /// Directories to put first on `PATH`, in order.
-    pub(crate) path: Vec<String>,
+    path: Vec<String>,
     /// The packages' `share` directories, first on `XDG_DATA_DIRS`.
     shares: Vec<String>,
     /// The project's variables as written, before `$NAME` is expanded.
@@ -518,7 +512,7 @@ pub(crate) struct Cached {
 }
 
 impl Cached {
-    pub(crate) fn read(dir: &Path) -> Option<Self> {
+    fn read(dir: &Path) -> Option<Self> {
         let text = fs::read_to_string(dir.join(CACHE)).ok()?;
         let json: Json = serde_json::from_str(&text).ok()?;
         let strings = |key: &str| -> Option<Vec<String>> {
@@ -557,7 +551,7 @@ impl Cached {
 
     /// Sets the project's variables on `env`, then puts its directories first on `PATH` and
     /// `XDG_DATA_DIRS`.
-    pub(crate) fn apply(&self, dir: &Path, env: &mut Env) {
+    fn apply(&self, dir: &Path, env: &mut Env) {
         let project = dir.display().to_string();
         let start = env.clone();
         let lookup = |name: &str| match name {
@@ -698,51 +692,19 @@ pub fn forget_failure(dir: &Path) {
 /// Starts a background build of the project at `dir`, detached from this process, in the
 /// environment `base` without the project's.
 fn start_build(dir: &Path, base: &Env) -> io::Result<()> {
-    builder(dir, base)?.process_group(0).spawn().map(drop)
-}
-
-/// The command that builds the project at `dir` in `base`, writing what it prints to its log.
-fn builder(dir: &Path, base: &Env) -> io::Result<std::process::Command> {
     fs::create_dir_all(dir.join(STATE))?;
     let log = fs::File::create(dir.join(LOG))?;
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    command
+    std::process::Command::new(std::env::current_exe()?)
         .args(["shell", "--build-in-background"])
         .current_dir(dir)
         .env_clear()
         .envs(base)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log);
-    Ok(command)
-}
-
-/// Starts a background build of the project at `dir` if it changed since its last one and none
-/// is running or failed on the same files.
-pub(crate) fn refresh_in_background(dir: &Path, base: &Env) {
-    let fresh = Cached::read(dir).is_some_and(|cached| unchanged(dir, &cached.watch));
-    if !fresh && !building(dir) && failed_on_these(dir).is_none() {
-        let _ = start_build(dir, base);
-    }
-}
-
-/// Builds the project at `dir` and waits for it, or for the build already running: for what
-/// can't go on without the environment. Fails with why the build did.
-pub(crate) fn build_and_wait(dir: &Path, base: &Env) -> Result<(), String> {
-    builder(dir, base)
-        .and_then(|mut b| b.status())
-        .map_err(|e| format!("cannot build the environment: {e}"))?;
-    // Another build may have had the lock: wait for it.
-    let lock = fs::File::create(dir.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockShared)
-        .map_err(|e| format!("{LOCK}: {e}"))?;
-    match failed_on_these(dir) {
-        Some(why) => Err(format!(
-            "building {}'s environment failed: {why}",
-            project_name(dir)
-        )),
-        None => Ok(()),
-    }
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .map(drop)
 }
 
 /// The background build: evaluates the project at `dir` with `evaluate`, builds or fetches its
@@ -761,9 +723,6 @@ pub fn build_in_background(
     match build(dir, evaluate, known.clone()) {
         Ok(()) => {
             forget_failure(dir);
-            if let Err(e) = crate::shims::refresh() {
-                eprintln!("cannot update the shims: {e}");
-            }
             Ok(ExitCode::SUCCESS)
         }
         Err(error) => {
@@ -907,11 +866,6 @@ pub mod trust {
             .join("\n")
     }
 
-    /// The directories of the projects allowed.
-    pub(crate) fn projects() -> Vec<PathBuf> {
-        read().into_keys().map(PathBuf::from).collect()
-    }
-
     /// The sources the project at `dir` had when allowed, if it is.
     pub fn allowed(dir: &Path) -> Option<String> {
         read().remove(&key(dir))
@@ -934,7 +888,6 @@ pub mod trust {
         allowed.insert(key(dir), sources(model));
         write(&allowed)?;
         forget_failure(dir);
-        crate::shims::refresh().map_err(|e| format!("cannot update the shims: {e}"))?;
         let from: Vec<String> = model
             .sources
             .iter()
@@ -956,7 +909,6 @@ pub mod trust {
         let mut allowed = read();
         if allowed.remove(&key(dir)).is_some() {
             write(&allowed)?;
-            crate::shims::refresh().map_err(|e| format!("cannot update the shims: {e}"))?;
             println!("{} is no longer allowed", project_name(dir));
         } else {
             println!("{} wasn't allowed", project_name(dir));

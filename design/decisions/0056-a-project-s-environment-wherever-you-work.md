@@ -133,34 +133,16 @@ nothing is built. Running `wrath shell` yourself needs no trust: you asked for i
 
 `--revoke` takes it back.
 
-### Shims: the project's programs where no hook reaches
+### Outside a project, nothing of it
 
-A prompt hook only reaches interactive shells. An editor started from a launcher, a language
-server it starts, an agent's commands, a systemd user unit and a script some other tool runs
-never see a prompt. For those, each allowed project's programs and scripts get a shim in
-`~/.local/share/wrath/shims`, which the system puts last on everyone's `PATH`:
+As with devenv, a project's environment exists only inside the project. Leave it and the shell
+has exactly what the machine and the home give it; nothing of any project stays on the `PATH`, as
+a program, a placeholder or a variable. Several projects can pin different versions of the same
+toolchain, and none of them is the machine's.
 
-```sh
-#!/bin/sh
-exec wrath shell --shim -- cargo "$@"
-```
-
-Running one finds the project from the current directory and runs its `cargo` with its
-environment, from `.wrath/env.json` like the hook. Outside an allowed project, or in one without
-that program, it runs the next `cargo` on the `PATH` after the shims, or says no project here has
-it. A project changed since its last build has that build's program while a background build
-starts; one never built is built first, since whatever ran the shim waits for the program. The
-background build, `--allow` and `--revoke` rewrite the shims to match every allowed project's
-last environment.
-
-Last on the `PATH` means a program the machine already has runs as the machine's outside a hook:
-`curl` doesn't go through wrath everywhere because a project lists it. Toolchains, which belong
-in projects rather than on the machine, have nothing ahead of their shims. A shim gives the
-program the project's variables, and the shell around it has none of them: `echo $DATABASE_URL`
-shows nothing without the hook. A shim costs about 5 ms.
-
-Hooks and shims read the same cache and agree: where the hook has applied the environment, the
-project's programs come before the shims and the shims aren't reached.
+What doesn't start from a shell in the project gets the environment by asking for it: the editor
+started with `wrath shell -- hx`, greed through its provider, Claude Code through its hook (below).
+An editor started from a launcher has the machine's programs and none of a project's.
 
 ### Editors, agents and single commands
 
@@ -203,21 +185,25 @@ shell, with its inputs watched. That stays data and keeps working for every cons
 
 ## In the core, and outside it
 
-In the core: `--export` and its cache, the background build and its status, scripts, shims, the
-hook snippets for six shells, `WRATH_ENV_BEFORE`, trust, `--status` and `wrath shell --
-COMMAND`. About 900 to 1000 lines with their tests, most of it the background build, the cache
-and the shell templates. In grapes: a project-only `scripts` module like `environment`, the hook
-files in the wrath package, the shims on the system's `PATH`, and the bash and zsh hooks. Outside:
-the greed provider, the Claude Code hook, prompt segments.
+In the core: `--export` and its cache, the background build and its status, scripts, the hook
+snippets for six shells, `WRATH_ENV_BEFORE`, trust, `--status` and `wrath shell -- COMMAND`.
+About 800 lines with their tests, most of it the background build, the cache and the shell
+templates. In grapes: a project-only `scripts` module like `environment`, the hook files in the
+wrath package, and the bash and zsh hooks. Outside: the greed provider, the Claude Code hook,
+prompt segments.
 
-Hooks and shims need the store at `/wrath/store`, where the environment's links point. On a
+The hook needs the store at `/wrath/store`, where the environment's links point. On a
 machine that builds into a checkout's store, the background build fails saying so, and `wrath
 shell`, which runs programs in a namespace with the store in place, is the way there.
 
 ## Consequences
 
-- One environment everywhere: the terminal, the editor and the agent see the same programs.
+- One environment everywhere it's asked for: the terminal, the editor and the agent see the same
+  programs.
 - On a wrath machine it works with no setup beyond `wrath shell --allow` in each project.
+- Outside projects nothing changes, so a script asking `command -v rustc` gets the machine's
+  answer.
+- An editor started from a launcher doesn't get a project's tools.
 - `cd` into a project never waits on a build; the first visit says it's building and the tools
   appear when they're there.
 - A project can't run anything when its environment loads. Projects that need setup say so as
@@ -233,8 +219,13 @@ shell`, which runs programs in a namespace with the store in place, is the way t
 - Building in the prompt, as direnv does. A long build freezes the shell.
 - Shell functions in projects. Each shell would need its own definition of each one; scripts run
   in all of them.
-- Shims first on the `PATH`. Every `curl` or `tar` a project lists would go through wrath
-  everywhere, and a machine's own programs would lose to a project's outside it.
+- Shims: a directory on everyone's `PATH` with a small script for each program any allowed
+  project has, running the project's program where there is one and the machine's elsewhere.
+  They were built and taken out the same day. Outside a project, `rustc` looked installed when
+  it wasn't: `command -v rustc` in a build script, `which` and completion all found the shim, and
+  running it failed. First on the `PATH` they'd also put every `curl` a project lists through
+  wrath everywhere. A project's programs belong to the project, so its environment is only there
+  inside it, and what runs outside a shell asks for it.
 - A new command for this. It's all `wrath shell` (export, hook, status, allow, revoke, a command
   after `--`).
 - Trusting a directory forever once allowed. A project that starts taking code from somewhere

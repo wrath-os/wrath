@@ -49,7 +49,6 @@ mod search;
 mod secret;
 mod secure_boot;
 mod setup;
-mod shims;
 mod state;
 mod style;
 mod switching;
@@ -274,9 +273,6 @@ enum Command {
         revoke: bool,
         #[arg(long, hide = true, group = "mode")]
         build_in_background: bool,
-        /// What a shim runs: the program after `--` from the project here, or else from `PATH`
-        #[arg(long, hide = true, group = "mode")]
-        shim: bool,
         /// A command to run with the packages instead of a shell, after `--`
         #[arg(last = true)]
         command: Vec<String>,
@@ -572,11 +568,6 @@ fn run() -> ExitCode {
             hook: Some(shell), ..
         } => Some(environment::hook(*shell)),
         Command::Shell { status: true, .. } => Some(environment::status()),
-        Command::Shell {
-            shim: true,
-            command,
-            ..
-        } => Some(shims::run(command)),
         _ => None,
     };
     if let Some(result) = quick {

@@ -105,21 +105,11 @@ The new environment arrives at the next prompt after it's ready, never under a r
 If the build fails you keep the last one, and `wrath shell` shows the whole error.
 `wrath shell --status` prints one short line for your prompt, such as `⟳ myapp` while it builds.
 
-### Programs for everything else
+Outside a project you have exactly what your machine has: nothing of any project's is left on
+your `PATH`. An editor gets the project's tools when you start it from a shell in the project, or
+with `wrath shell -- hx`.
 
-An editor you start from a launcher, the language server it starts, a script some other tool
-runs: none of them has a prompt for a hook. They get the project's programs from shims, small
-scripts in `~/.local/share/wrath/shims`, which a wrath machine puts last on everyone's `PATH`.
-Each allowed project's programs and scripts get one. Running `cargo` through its shim in your
-project runs the project's `cargo` with the project's variables; anywhere else it runs the next
-`cargo` on your `PATH`.
-
-So Helix opened from the launcher on a file in your project starts the project's
-`rust-analyzer`. Being last on the `PATH`, a shim never replaces a program your machine has
-itself, and the shell around it doesn't get the project's variables: that's the hook's part.
-
-This, and the hook, need the store at `/wrath/store`, as on a wrath machine. Elsewhere, use
-`wrath shell`.
+The hook needs the store at `/wrath/store`, as on a wrath machine. Elsewhere, use `wrath shell`.
 
 ### Editors and agents
 
