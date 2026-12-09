@@ -1,0 +1,37 @@
+[workspace]
+
+[task.check]
+description = "Everything CI runs"
+deps = ["fmt-check", "lint", "test", "golden", "modules", "docs"]
+
+[task.fmt-check]
+run = "cargo fmt --all --check"
+hidden = true
+
+# Clippy reads only the workspace, so it reruns only when that changes.
+[task.lint]
+description = "Clippy with warnings as errors"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+inputs = ["crates/**", "Cargo.toml", "Cargo.lock", "$RUSTFLAGS"]
+tools = ["cargo", "rustc -vV", "clippy-driver -vV"]
+
+# The tests read grapes, beside this checkout, so they run every time.
+[task.test]
+description = "Unit tests"
+run = "cargo test --workspace"
+
+[task.golden]
+description = "Errors bad configurations give, against the golden files"
+run = "cargo run --quiet --package wrath-cli -- dev test fixtures/bad-configs"
+
+[task.modules]
+description = "Grapes' module tests"
+run = 'cargo run --quiet --package wrath-cli -- dev test "$WRATH_GRAPES/modules/tests"'
+
+[task.docs]
+description = "Reference pages match the code"
+run = "cargo run --quiet --package wrath-cli -- dev docs --check"
+
+[task.fmt]
+description = "Format the code"
+run = "cargo fmt --all"

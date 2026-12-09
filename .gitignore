@@ -10,3 +10,8 @@ devenv.local.yaml
 *.snap.new
 /build/work
 /build/results
+
+# wrath shell's link to the project's environment
+/.wrath
+# giant's logs of the tasks it ran
+/.giant
