@@ -146,10 +146,16 @@ wrath up [OPTIONS]
 Start a shell with packages, without installing them; in a project, with its packages and environment too
 
 ```text
-wrath shell [OPTIONS] [PACKAGES]...
+wrath shell [OPTIONS] [PACKAGES]... [COMMAND]...
 ```
 
 - `[PACKAGES]...`: The packages, such as `jq` and `ripgrep`
+- `--export <FORMAT>`: Print what to change for the project's environment here, for a shell hook, an editor or an agent; it never waits on a build
+- `--hook <SHELL>`: Print a hook for a shell's startup file that loads the project's environment at each prompt
+- `--status`: Print one short line for a prompt: the project, and whether its environment is building
+- `--allow`: Let hooks load this project's environment, with the sources it has now
+- `--revoke`: Stop hooks loading this project's environment
+- `[COMMAND]...`: A command to run with the packages instead of a shell, after `--`
 
 ## `wrath add`
 

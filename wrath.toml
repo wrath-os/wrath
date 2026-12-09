@@ -16,3 +16,7 @@ packages = [
 [environment]
 # A checkout of grapes beside this one, for the tests and building while working on both.
 WRATH_GRAPES = "$WRATH_PROJECT/../grapes"
+
+[scripts]
+# What CI runs.
+check = "giant check \"$@\""

@@ -45,10 +45,107 @@ wrath shell
 
 That starts your shell with the project's packages first on `PATH` and `XDG_DATA_DIRS`, and its
 environment set, and tells you what it hides from your own setup (a different `go`, say). `exit`
-and you're back. Nothing gets installed. `wrath shell ripgrep` adds a package on top, just for that shell.
+and you're back. Nothing gets installed. `wrath shell ripgrep` adds a package on top, just for
+that shell, and `wrath shell -- cargo test` runs one command with it all instead of a shell.
 
 `wrath run` works too: `wrath run jq -- --version` runs a package's program, in the project
 if that's where you are.
+
+## Scripts
+
+Commands of the project's own go under `[scripts]`, each run by `/bin/sh` with its arguments in
+`"$@"`:
+
+```toml
+[scripts]
+check = "giant check \"$@\""
+seed = "psql \"$DATABASE_URL\" -f db/seed.sql"
+```
+
+They're first on the project's `PATH`, so `check` works in any shell, in your editor and for an
+agent, and nowhere outside the project. A script runs like any program: a `cd` or `export` in it
+doesn't change the shell you ran it from.
+
+## The environment without asking for it
+
+Your own shell picks up the project's environment when you `cd` into it, and drops it when you
+leave. On a wrath machine, fish, Nushell, bash and zsh (with `programs.zsh`) already have the
+hook. Otherwise, add it to your shell's startup file once:
+
+| Shell   | Startup file                     | Add                                             |
+| ------- | -------------------------------- | ----------------------------------------------- |
+| bash    | `~/.bashrc`                      | `eval "$(wrath shell --hook bash)"`             |
+| zsh     | `~/.zshrc`                       | `eval "$(wrath shell --hook zsh)"`              |
+| fish    | `~/.config/fish/config.fish`     | `wrath shell --hook fish \| source`             |
+| nushell | a file in your autoload dir      | the output of `wrath shell --hook nu`           |
+| elvish  | `~/.config/elvish/rc.elv`        | the output of `wrath shell --hook elvish`       |
+| xonsh   | `~/.xonshrc`                     | the output of `wrath shell --hook xonsh`        |
+
+A project you cloned doesn't put its programs ahead of yours until you say so, once, in it:
+
+```console
+$ wrath shell --allow
+allowed myapp, with code from grapes (github:wrath-os/grapes)
+```
+
+wrath asks again if the project later takes code from somewhere new. `wrath shell --revoke`
+takes it back.
+
+Your prompt never waits for a build. The first time, or after you change `wrath.toml`, the
+packages are built or fetched in the background, and you keep the environment you had meanwhile:
+
+```console
+wrath: myapp changed; building its environment in the background
+$ cargo test
+...
+wrath: myapp's environment is ready: 4 packages, 2 scripts
+```
+
+The new environment arrives at the next prompt after it's ready, never under a running command.
+If the build fails you keep the last one, and `wrath shell` shows the whole error.
+`wrath shell --status` prints one short line for your prompt, such as `⟳ myapp` while it builds.
+
+### Programs for everything else
+
+An editor you start from a launcher, the language server it starts, a script some other tool
+runs: none of them has a prompt for a hook. They get the project's programs from shims, small
+scripts in `~/.local/share/wrath/shims`, which a wrath machine puts last on everyone's `PATH`.
+Each allowed project's programs and scripts get one. Running `cargo` through its shim in your
+project runs the project's `cargo` with the project's variables; anywhere else it runs the next
+`cargo` on your `PATH`.
+
+So Helix opened from the launcher on a file in your project starts the project's
+`rust-analyzer`. Being last on the `PATH`, a shim never replaces a program your machine has
+itself, and the shell around it doesn't get the project's variables: that's the hook's part.
+
+This, and the hook, need the store at `/wrath/store`, as on a wrath machine. Elsewhere, use
+`wrath shell`.
+
+### Editors and agents
+
+`wrath shell --export json` prints what to change for the project's environment, as data, without
+waiting: the variables to set, those to unset as `null`, and a message when there's news. An
+editor that loads environments per folder can read it.
+
+For Claude Code, a session-start hook in its settings makes every command it runs pick up the
+project it's in:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'eval \"$(wrath shell --export posix)\"' >> \"$CLAUDE_ENV_FILE\""
+          }
+        ]
+      }
+    ]
+  }
+}
+```
 
 ## Services
 

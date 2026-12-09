@@ -30,21 +30,27 @@ pub fn run(model: Model, package: &str, args: &[String]) -> Result<ExitCode, Str
     Err(exec(environment.command(&program).args(args)))
 }
 
-/// Starts the user's shell with `packages` first on the `PATH`, in place of this process. In the
-/// project at `project`, the shell has the project's packages and variables too, and says what
-/// they hide from the home.
+/// Starts the user's shell, or runs `command`, with `packages` first on the `PATH`, in place of
+/// this process. In the project at `project`, it has the project's packages, scripts and
+/// variables too, and the shell says what they hide from the home.
 pub fn shell(
     model: Model,
     packages: &[String],
     project: Option<&Path>,
+    command: &[String],
 ) -> Result<ExitCode, String> {
     let lookup = in_project(project);
-    let (mut wanted, variables): (Vec<String>, _) = match project {
-        Some(_) => (
-            model.packages.iter().cloned().collect(),
-            project::variables(&model, &lookup),
-        ),
-        None => (Vec::new(), Vec::new()),
+    let (mut wanted, variables, scripts): (Vec<String>, _, _) = match project {
+        Some(dir) => {
+            let scripts = crate::environment::write_scripts(dir, &model)?;
+            crate::environment::forget_failure(dir);
+            (
+                model.packages.iter().cloned().collect(),
+                project::variables(&model, &lookup),
+                scripts,
+            )
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
     };
     wanted.extend(
         packages
@@ -53,13 +59,13 @@ pub fn shell(
             .cloned()
             .collect::<Vec<_>>(),
     );
-    if wanted.is_empty() {
+    if wanted.is_empty() && scripts.is_empty() {
         return Err("name the packages the shell should have".into());
     }
     let kept = project.map(|dir| dir.join(".wrath/shell"));
     let environment = Environment::build(&model, &wanted, kept.as_deref())?;
     let inherited = inherited_path();
-    if let Some(link) = &kept {
+    if let Some(link) = kept.as_deref().filter(|_| command.is_empty()) {
         keep(&environment.path, link);
         let shadowed = project::shadows(
             &environment.bin(),
@@ -72,20 +78,35 @@ pub fn shell(
             eprintln!("  hides {} from your home", shadowed.join(", "));
         }
     }
-    let shell = std::env::var_os("SHELL").unwrap_or_else(|| "bash".into());
-    let path = path_with(&environment.bin(), &inherited)?;
-    let names = environment.packages.join(" ");
-    eprintln!(
-        "a shell with {}; exit to leave",
-        environment.packages.join(", ")
-    );
+    let mut first = Vec::new();
+    if let Some(dir) = project.filter(|_| !scripts.is_empty()) {
+        first.push(dir.join(crate::environment::SCRIPTS));
+    }
+    first.push(environment.bin());
+    let path = path_with(&first, &inherited)?;
+    let mut run = match command.split_first() {
+        Some((program, args)) => {
+            let mut run = environment.command(Path::new(program));
+            run.args(args);
+            run
+        }
+        None => {
+            let shell = std::env::var_os("SHELL").unwrap_or_else(|| "bash".into());
+            let mut has = environment.packages.clone();
+            has.extend(scripts.iter().map(|s| format!("{s} (script)")));
+            eprintln!("a shell with {}; exit to leave", has.join(", "));
+            let mut run = environment.command(Path::new(&shell));
+            run.env("WRATH_SHELL", environment.packages.join(" "));
+            run
+        }
+    };
+    if let Some(dir) = project {
+        run.env("WRATH_PROJECT", dir);
+    }
     Err(exec(
-        environment
-            .command(Path::new(&shell))
-            .envs(variables)
+        run.envs(variables)
             .env("PATH", path)
-            .env("XDG_DATA_DIRS", environment.data_dirs()?)
-            .env("WRATH_SHELL", names),
+            .env("XDG_DATA_DIRS", environment.data_dirs()?),
     ))
 }
 
@@ -105,7 +126,7 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
     let environment = Environment::build(&model, &wanted, Some(&link))?;
     keep(&environment.path, &link);
     let bin = environment.bin();
-    let path = path_with(&bin, &inherited_path())?;
+    let path = path_with(std::slice::from_ref(&bin), &inherited_path())?;
     Err(exec(
         environment
             .command(&bin.join(PROCESS_COMPOSE))
@@ -139,10 +160,9 @@ fn inherited_path() -> Vec<PathBuf> {
         .collect()
 }
 
-/// A `PATH` with `dir` first, then `inherited`.
-fn path_with(dir: &Path, inherited: &[PathBuf]) -> Result<OsString, String> {
-    std::env::join_paths(std::iter::once(dir).chain(inherited.iter().map(PathBuf::as_path)))
-        .map_err(|e| format!("cannot set PATH: {e}"))
+/// A `PATH` with `first` first, then `inherited`.
+fn path_with(first: &[PathBuf], inherited: &[PathBuf]) -> Result<OsString, String> {
+    std::env::join_paths(first.iter().chain(inherited)).map_err(|e| format!("cannot set PATH: {e}"))
 }
 
 /// An `XDG_DATA_DIRS` with `shares` first, then `inherited`, or where nothing is inherited the
@@ -300,7 +320,7 @@ fn built_for(
 const STORE: &str = wrath_build::store::STORE_DIR;
 
 /// The packages' programs, linked into one directory.
-struct Environment {
+pub(crate) struct Environment {
     path: PathBuf,
     /// The store the packages were built into, on this machine.
     store: PathBuf,
@@ -308,41 +328,37 @@ struct Environment {
     packages: Vec<String>,
     /// The `share` directories of the packages that have one, in the same order, where programs
     /// see them.
-    shares: Vec<PathBuf>,
+    pub(crate) shares: Vec<PathBuf>,
 }
 
 impl Environment {
     /// Builds `references` from wrath's recipes and links their programs into a directory under
-    /// the user's cache, one for each set of packages, which `keep` will link to.
-    fn build(model: &Model, references: &[String], keep: Option<&Path>) -> Result<Self, String> {
+    /// the user's cache, one for each set of builds, which `keep` will link to. A directory is
+    /// never changed once made, so a shell using it keeps working while another is built.
+    pub(crate) fn build(
+        model: &Model,
+        references: &[String],
+        keep: Option<&Path>,
+    ) -> Result<Self, String> {
+        if references.is_empty() {
+            return Ok(Self {
+                path: environment_dir(&[], &[])?,
+                store: PathBuf::from(STORE),
+                packages: Vec::new(),
+                shares: Vec::new(),
+            });
+        }
         let Built {
             packages,
             paths,
             store,
             from,
         } = built(model, references, keep)?;
-        let names: Vec<&str> = packages.iter().map(String::as_str).collect();
-        let path = environment_dir(references)?;
-        let bin = path.join("bin");
-        if path.exists() {
-            std::fs::remove_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let path = environment_dir(references, &paths)?;
+        if !path.exists() {
+            link_programs(&path, &store, &paths)?;
         }
-        std::fs::create_dir_all(&bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-        for (name, built) in names.iter().zip(&paths) {
-            for dir in ["bin", "sbin"] {
-                let Ok(entries) = std::fs::read_dir(store.join(built.hash()).join(dir)) else {
-                    continue;
-                };
-                for program in entries.flatten().map(|entry| entry.file_name()) {
-                    let link = bin.join(&program);
-                    if link.symlink_metadata().is_ok() {
-                        continue;
-                    }
-                    let target = Path::new(STORE).join(built.hash()).join(dir).join(&program);
-                    std::os::unix::fs::symlink(&target, &link)
-                        .map_err(|e| format!("{}: {e}", link.display()))?;
-                }
-            }
+        for name in &packages {
             eprintln!("{name} from {from}");
         }
         let shares = paths
@@ -358,7 +374,7 @@ impl Environment {
         })
     }
 
-    fn bin(&self) -> PathBuf {
+    pub(crate) fn bin(&self) -> PathBuf {
         self.path.join("bin")
     }
 
@@ -385,8 +401,7 @@ impl Environment {
     /// built into another directory, as in a checkout, it runs in a mount namespace with that
     /// directory at `/wrath/store`, the way builds see it.
     fn command(&self, program: &Path) -> Command {
-        let here = Path::new(STORE).canonicalize().ok();
-        if here.is_some() && here == self.store.canonicalize().ok() {
+        if self.in_place() {
             return Command::new(program);
         }
         let mut command = Command::new("bwrap");
@@ -395,6 +410,13 @@ impl Environment {
             .arg("--")
             .arg(program);
         command
+    }
+
+    /// Whether the packages are where their links point, at `/wrath/store`, so programs run
+    /// without a namespace.
+    pub(crate) fn in_place(&self) -> bool {
+        let here = Path::new(STORE).canonicalize().ok();
+        here.is_some() && here == self.store.canonicalize().ok()
     }
 }
 
@@ -449,15 +471,60 @@ pub fn describe(model: &Model) -> String {
     }
 }
 
-/// The directory for the environment of `names`, under the user's cache.
-fn environment_dir(names: &[String]) -> Result<PathBuf, String> {
+/// Links the programs of `paths`, built into `store`, into `path`'s `bin`, made aside and moved
+/// into place so nothing sees it half made.
+fn link_programs(
+    path: &Path,
+    store: &Path,
+    paths: &[wrath_build::store::StorePath],
+) -> Result<(), String> {
+    let partial = path.with_extension(format!("partial-{}", std::process::id()));
+    let error = |at: &Path, e: std::io::Error| format!("{}: {e}", at.display());
+    if partial.exists() {
+        std::fs::remove_dir_all(&partial).map_err(|e| error(&partial, e))?;
+    }
+    let bin = partial.join("bin");
+    std::fs::create_dir_all(&bin).map_err(|e| error(&bin, e))?;
+    for built in paths {
+        for dir in ["bin", "sbin"] {
+            let Ok(entries) = std::fs::read_dir(store.join(built.hash()).join(dir)) else {
+                continue;
+            };
+            for program in entries.flatten().map(|entry| entry.file_name()) {
+                let link = bin.join(&program);
+                if link.symlink_metadata().is_ok() {
+                    continue;
+                }
+                let target = Path::new(STORE).join(built.hash()).join(dir).join(&program);
+                std::os::unix::fs::symlink(&target, &link).map_err(|e| error(&link, e))?;
+            }
+        }
+    }
+    match std::fs::rename(&partial, path) {
+        // Another made the same one meanwhile.
+        Err(_) if path.exists() => {
+            std::fs::remove_dir_all(&partial).map_err(|e| error(&partial, e))
+        }
+        done => done.map_err(|e| error(path, e)),
+    }
+}
+
+/// The directory for the environment of `names` built as `paths`, under the user's cache.
+fn environment_dir(
+    names: &[String],
+    paths: &[wrath_build::store::StorePath],
+) -> Result<PathBuf, String> {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))
         .ok_or("neither XDG_CACHE_HOME nor HOME is set, so there's nowhere to keep it")?;
-    Ok(cache
-        .join(crate::roots::ENVIRONMENTS)
-        .join(crate::roots::set_name(names)))
+    let builds: Vec<&str> = paths.iter().map(|p| p.hash()).collect();
+    let builds = blake3::hash(builds.join(" ").as_bytes()).to_hex();
+    Ok(cache.join(crate::roots::ENVIRONMENTS).join(format!(
+        "{}-{}",
+        crate::roots::set_name(names),
+        &builds[..8]
+    )))
 }
 
 /// Links `link` to the environment at `path`, so a project shows what its shell has. Failing to

@@ -21,6 +21,7 @@ mod cache;
 mod checks;
 mod config_from;
 mod edit;
+mod environment;
 mod facts;
 mod fetch;
 mod generations;
@@ -48,6 +49,7 @@ mod search;
 mod secret;
 mod secure_boot;
 mod setup;
+mod shims;
 mod state;
 mod style;
 mod switching;
@@ -253,6 +255,31 @@ enum Command {
     Shell {
         /// The packages, such as `jq` and `ripgrep`
         packages: Vec<String>,
+        /// Print what to change for the project's environment here, for a shell hook, an editor
+        /// or an agent; it never waits on a build
+        #[arg(long, value_name = "FORMAT", group = "mode")]
+        export: Option<environment::Format>,
+        /// Print a hook for a shell's startup file that loads the project's environment at each
+        /// prompt
+        #[arg(long, value_name = "SHELL", group = "mode")]
+        hook: Option<environment::Shell>,
+        /// Print one short line for a prompt: the project, and whether its environment is building
+        #[arg(long, group = "mode")]
+        status: bool,
+        /// Let hooks load this project's environment, with the sources it has now
+        #[arg(long, group = "mode")]
+        allow: bool,
+        /// Stop hooks loading this project's environment
+        #[arg(long, group = "mode")]
+        revoke: bool,
+        #[arg(long, hide = true, group = "mode")]
+        build_in_background: bool,
+        /// What a shim runs: the program after `--` from the project here, or else from `PATH`
+        #[arg(long, hide = true, group = "mode")]
+        shim: bool,
+        /// A command to run with the packages instead of a shell, after `--`
+        #[arg(last = true)]
+        command: Vec<String>,
     },
     /// Add packages to the configuration and lock them
     Add {
@@ -535,6 +562,29 @@ fn main() -> ExitCode {
 
 fn run() -> ExitCode {
     let mut cli = Cli::parse();
+    // These run at every prompt, so they read what's kept and nothing else.
+    let quick = match &cli.command {
+        Command::Shell {
+            export: Some(format),
+            ..
+        } => Some(environment::export(*format)),
+        Command::Shell {
+            hook: Some(shell), ..
+        } => Some(environment::hook(*shell)),
+        Command::Shell { status: true, .. } => Some(environment::status()),
+        Command::Shell {
+            shim: true,
+            command,
+            ..
+        } => Some(shims::run(command)),
+        _ => None,
+    };
+    if let Some(result) = quick {
+        return result.unwrap_or_else(|message| {
+            style::error(&message);
+            ExitCode::FAILURE
+        });
+    }
     ROLE.set(cli.role.clone()).expect("the role is set once");
     let wanted = match (cli.home_config, cli.system_config) {
         (true, _) => Wanted::Home,
@@ -947,10 +997,29 @@ fn run() -> ExitCode {
                 run::up(model, &project)
             })
         }
-        Command::Shell { packages } => {
-            package_context_with(running_system, cli.config.as_deref(), &modules)
-                .and_then(|(model, project)| run::shell(model, &packages, project.as_deref()))
-        }
+        Command::Shell {
+            build_in_background: true,
+            ..
+        } => current_project()
+            .ok_or_else(|| "not in a project".to_owned())
+            .and_then(|dir| {
+                environment::build_in_background(&dir, |dir| {
+                    package_context(Some(dir), &modules).map(|(model, _)| model)
+                })
+            }),
+        Command::Shell { revoke: true, .. } => current_project()
+            .ok_or_else(|| "not in a project".to_owned())
+            .and_then(|dir| environment::trust::revoke(&dir)),
+        Command::Shell { allow: true, .. } => package_context(cli.config.as_deref(), &modules)
+            .and_then(|(model, project)| {
+                let dir = project.ok_or("only a project has an environment to allow")?;
+                environment::trust::allow(&dir, &model)
+            }),
+        Command::Shell {
+            packages, command, ..
+        } => package_context_with(running_system, cli.config.as_deref(), &modules).and_then(
+            |(model, project)| run::shell(model, &packages, project.as_deref(), &command),
+        ),
         Command::HomeSecrets => home::unlock_current(),
         Command::Setup {
             remove,

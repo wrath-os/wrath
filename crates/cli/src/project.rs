@@ -47,20 +47,27 @@ pub fn starting_file(dir: &Path) -> PathBuf {
 /// The variables a project's shell sets, with `$NAME` and `${NAME}` taken from `lookup`, which
 /// gives the variables the shell starts with.
 pub fn variables(model: &Model, lookup: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    strings(model, "environment.")
+        .into_iter()
+        .map(|(name, text)| (name, expand(&text, &lookup)))
+        .collect()
+}
+
+/// The project's string options under `prefix`, such as its `environment.` variables as written,
+/// by the name after it.
+pub fn strings(model: &Model, prefix: &str) -> Vec<(String, String)> {
     model
         .options
         .iter()
-        .filter_map(
-            |(path, value)| match (path.strip_prefix("environment."), value) {
-                (Some(name), Value::Str(text)) => Some((name.to_owned(), expand(text, &lookup))),
-                _ => None,
-            },
-        )
+        .filter_map(|(path, value)| match (path.strip_prefix(prefix), value) {
+            (Some(name), Value::Str(text)) => Some((name.to_owned(), text.clone())),
+            _ => None,
+        })
         .collect()
 }
 
 /// `text` with `$NAME` and `${NAME}` replaced by what `lookup` gives, or nothing.
-fn expand(text: &str, lookup: &impl Fn(&str) -> Option<String>) -> String {
+pub fn expand(text: &str, lookup: &impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find('$') {
