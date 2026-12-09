@@ -63,6 +63,11 @@ pub fn install(root: &Path, setup: &Setup) -> Result<Vec<String>, String> {
     }
     // The agent's store is root's alone, whoever put what was there before setup in it.
     let root_runs = rustix::process::geteuid().is_root().then_some((0, 0));
+    if setup.single_user.is_none()
+        && let Some((uid, _)) = root_runs
+    {
+        others_entries(&store, uid)?;
+    }
     if let Some((uid, gid)) = setup.single_user.or(root_runs) {
         std::os::unix::fs::chown(&store, Some(uid), Some(gid)).map_err(|e| at(&store, e))?;
     }
@@ -339,6 +344,31 @@ fn at(path: &Path, e: std::io::Error) -> String {
     format!("{}: {e}", path.display())
 }
 
+/// Refuses a store with entries `uid` doesn't own, as one set up with `--single-user` has:
+/// whoever owns them can change them, and the agent would build on them and hand them out.
+fn others_entries(store: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let entries = fs::read_dir(store).map_err(|e| at(store, e))?;
+    let others = entries
+        .flatten()
+        .filter(|entry| entry.metadata().is_ok_and(|meta| meta.uid() != uid))
+        .count();
+    if others == 0 {
+        return Ok(());
+    }
+    let (entries, are) = if others == 1 {
+        ("entry", "isn't")
+    } else {
+        ("entries", "aren't")
+    };
+    Err(format!(
+        "{others} {entries} in {} {are} root's, as a store set up with `--single-user` has, and \
+         the agent can't trust them\nhelp: move it aside, as `sudo mv /wrath/store \
+         /wrath/store.old`, and run setup again; what's needed is fetched or built again",
+        wrath_build::store::STORE_DIR
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,6 +444,22 @@ mod tests {
                 .unwrap_err()
                 .contains("nothing to remove")
         );
+    }
+
+    #[test]
+    fn the_agent_takes_no_store_with_entries_someone_else_owns() {
+        use std::os::unix::fs::MetadataExt;
+        let store = tempfile::tempdir().unwrap();
+        let mine = fs::metadata(store.path()).unwrap().uid();
+        assert!(others_entries(store.path(), mine).is_ok());
+        fs::create_dir(store.path().join("0000-hello")).unwrap();
+        assert!(others_entries(store.path(), mine).is_ok());
+        let error = others_entries(store.path(), mine + 1).unwrap_err();
+        assert!(
+            error.contains("1 entry in /wrath/store isn't root's"),
+            "{error}"
+        );
+        assert!(error.contains("sudo mv /wrath/store"), "{error}");
     }
 
     #[test]
