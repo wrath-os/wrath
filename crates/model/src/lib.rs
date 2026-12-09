@@ -548,11 +548,32 @@ fn is_hidden(text: &str) -> bool {
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+fn hidden_form(text: &str) -> String {
+    format!("{HIDDEN}{}", blake3::hash(text.as_bytes()).to_hex())
+}
+
 /// Hides what only root may read in `value`, a model as [`Model::to_value`] makes it: password
 /// hashes, under keys ending in `hashed_password`, and the text of each file whose mode doesn't
-/// let everyone read it.
+/// let everyone read it. The same text anywhere else, such as the option it was set by, is
+/// hidden too.
 fn hide(value: &mut Value) {
-    hide_noting(value, &mut BTreeSet::new());
+    let mut hidden = BTreeSet::new();
+    hide_noting(value, &mut hidden);
+    hidden.remove("");
+    hide_copies(value, &hidden);
+}
+
+fn hide_copies(value: &mut Value, hidden: &BTreeSet<String>) {
+    match value {
+        Value::Str(text) if hidden.contains(text.as_str()) => {
+            *text = hidden_form(text);
+        }
+        Value::Table(fields) => fields
+            .values_mut()
+            .for_each(|field| hide_copies(field, hidden)),
+        Value::List(items) => items.iter_mut().for_each(|item| hide_copies(item, hidden)),
+        Value::Bool(_) | Value::Int(_) | Value::Float(_) | Value::Str(_) | Value::Runtime(_) => {}
+    }
 }
 
 /// [`hide`], adding to `hidden` each text it hides.
@@ -565,7 +586,7 @@ fn hide_noting(value: &mut Value, hidden: &mut BTreeSet<String>) {
                 match field {
                     Value::Str(text) if secret && !is_hidden(text) => {
                         hidden.insert(text.clone());
-                        *text = format!("{HIDDEN}{}", blake3::hash(text.as_bytes()).to_hex());
+                        *text = hidden_form(text);
                     }
                     _ => hide_noting(field, hidden),
                 }

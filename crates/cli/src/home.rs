@@ -105,8 +105,15 @@ impl Here {
     }
 }
 
+/// The whole model, which the home's tree is built from.
 fn to_value(model: &Model) -> Result<Value, String> {
     serde_json::from_str(&model.canonical()).map_err(|e| e.to_string())
+}
+
+/// The model with what only its owner may read hidden, as the generation keeps it where anyone
+/// can read it, and as plans compare it with the one before.
+fn shown_value(model: &Model) -> Result<Value, String> {
+    serde_json::from_str(&model.shown()).map_err(|e| e.to_string())
 }
 
 /// Prints what applying `after` would change in the home, and says whether anything would.
@@ -161,7 +168,7 @@ fn clashes(system: &BTreeSet<PathBuf>, home: &Value) -> Vec<String> {
 
 /// What applying the home whose model is `model` would change.
 pub fn plan(config: &Path, model: &Model) -> Result<ExitCode, String> {
-    show(&Here::find(config)?, &to_value(model)?)?;
+    show(&Here::find(config)?, &shown_value(model)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -170,14 +177,21 @@ pub fn apply(config: &Path, model: &Model, yes: bool) -> Result<ExitCode, String
     // The lock pins what the generation is built from, as a system's does.
     let model = &crate::generations::locked(config, model.clone())?;
     let here = Here::find(config)?;
-    let after = to_value(model)?;
+    let after = shown_value(model)?;
     if !show(&here, &after)? {
         return Ok(ExitCode::SUCCESS);
     }
     if !crate::generations::confirmed(yes, "switch to it?")? {
         return Ok(ExitCode::FAILURE);
     }
-    let link = build(config, model, &after, &here.user, &here.state)?;
+    let link = build(
+        config,
+        model,
+        &to_value(model)?,
+        &after,
+        &here.user,
+        &here.state,
+    )?;
     let number = switch(&here.state, &link, &here.user, here.before.as_ref(), &after)?;
     println!("home generation {number} is current");
     Ok(ExitCode::SUCCESS)
@@ -435,11 +449,13 @@ fn packages(home: &Value) -> Vec<String> {
 }
 
 /// Gets the home's packages, works out its tree and has it stored, as the next generation. The
-/// generation's link is made first, so the agent keeps the tree from the start.
+/// generation's link is made first, so the agent keeps the tree from the start. It keeps
+/// `shown` as its model.
 fn build(
     config: &Path,
     model: &Model,
     after: &Value,
+    shown: &Value,
     user: &str,
     state: &Path,
 ) -> Result<PathBuf, String> {
@@ -465,7 +481,7 @@ fn build(
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let (mut entries, mut objects) =
         wrath_build::graph::home_tree(&work, scratch.path(), user, home, &packages)?;
-    let text = serde_json::to_string_pretty(after).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(shown).map_err(|e| e.to_string())?;
     let object = wrath_build::graph::object_name(text.as_bytes());
     entries[MODEL] = json!({"kind": "file", "mode": 0o644, "object": object});
     objects.insert(object, json!(text));

@@ -127,6 +127,21 @@ fn a_home_applies_rolls_back_and_keeps_its_history() {
 }
 
 #[test]
+fn a_private_files_text_is_in_the_home_and_not_in_the_model_anyone_can_read() {
+    let home = Home::new("[files.\"~/.netrc\"]\ntext = \"password s3cret\\n\"\nmode = 0o600\n");
+    home.ok(&["--home", "apply", "-y"]);
+    let netrc = std::fs::read_to_string(home.path().join(".netrc")).unwrap();
+    assert_eq!(netrc, "password s3cret\n");
+    let model = home
+        .path()
+        .join(".local/state/wrath/home/current/model.json");
+    let model = std::fs::read_to_string(model).unwrap();
+    assert!(!model.contains("s3cret"), "{model}");
+    let (out, _) = home.ok(&["--home", "apply", "-y"]);
+    assert!(out.contains("nothing to change"), "{out}");
+}
+
+#[test]
 fn a_home_given_with_c_is_a_home_too() {
     let home = Home::new(GREETING);
     let config = home.path().join(".config/wrath");

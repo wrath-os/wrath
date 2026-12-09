@@ -547,6 +547,14 @@ fn what_only_root_may_read_is_hidden_where_anyone_can_read_the_model() {
     };
     model.files.insert("/etc/shadow".into(), file(0o600, hash));
     model.files.insert("/etc/motd".into(), file(0o644, "hello"));
+    // The option a private file's text came from keeps it too.
+    model
+        .files
+        .insert("/etc/netrc".into(), file(0o600, "password s3cret"));
+    model.options.insert(
+        "files.\"/etc/netrc\".text".into(),
+        Value::Str("password s3cret".into()),
+    );
     let password = Value::Str(hash.to_owned());
     model.options.insert(
         "users.demo.initial_hashed_password".into(),
@@ -561,6 +569,7 @@ fn what_only_root_may_read_is_hidden_where_anyone_can_read_the_model() {
 
     let shown = model.shown();
     assert!(!shown.contains("hashedpw"), "{shown}");
+    assert!(!shown.contains("s3cret"), "{shown}");
     assert!(shown.contains("hello"), "{shown}");
     assert!(model.canonical().contains("hashedpw"));
     // Read back from its generation, it plans as the same model, and hiding it again changes
