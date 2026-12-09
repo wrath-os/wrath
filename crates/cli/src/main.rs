@@ -1593,8 +1593,13 @@ fn repro_in_vm(root: &Path, packages: &[String]) -> Result<ExitCode, String> {
     } else {
         packages.iter().map(|id| diffs.join(id)).collect()
     };
-    for dir in stale.iter().filter(|dir| dir.exists()) {
-        fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for path in &stale {
+        let removed = match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path),
+            Ok(_) => fs::remove_file(path),
+            Err(_) => Ok(()),
+        };
+        removed.map_err(|e| format!("{}: {e}", path.display()))?;
     }
     copy_tree(&out.join("diffs"), &diffs)?;
     if out.join("logs").is_dir() {
@@ -1607,23 +1612,30 @@ fn repro_in_vm(root: &Path, packages: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Copies what's in `from`, a directory that may not be there, into `to`.
+/// Copies the directories and files in `from`, a directory that may not be there, into `to`.
+/// Anything else is left out, such as the device a VM's overlay leaves where it removed a
+/// directory.
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     if !from.is_dir() {
         return Ok(());
     }
     fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    let status = std::process::Command::new("cp")
-        .args(["-rT", "--remove-destination"])
-        .arg(from)
-        .arg(to)
-        .status()
-        .map_err(|e| format!("could not run cp: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("copying {} failed", from.display()))
+    let entries = fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        if kind.is_dir() {
+            copy_tree(&source, &target)?;
+        } else if kind.is_file() {
+            // A copy kept before is read-only, and copying over it would fail.
+            let _ = fs::remove_file(&target);
+            fs::copy(&source, &target).map_err(|e| format!("{}: {e}", source.display()))?;
+        }
     }
+    Ok(())
 }
 
 /// Points out recipes that write a target's name where a placeholder says it, which fails lint;
@@ -2425,6 +2437,31 @@ fn ending_a_line(text: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copying_diffs_keeps_directories_and_files_and_leaves_out_the_rest() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir_all(from.path().join("jq/first")).unwrap();
+        fs::write(from.path().join("jq/first/bin"), "one").unwrap();
+        // Stands in for the device an overlay leaves where it removed a directory.
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            from.path().join("gone"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR,
+            0,
+        )
+        .unwrap();
+        fs::create_dir_all(to.path().join("jq/first")).unwrap();
+        fs::write(to.path().join("jq/first/bin"), "before").unwrap();
+
+        copy_tree(from.path(), to.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(to.path().join("jq/first/bin")).unwrap(),
+            "one"
+        );
+        assert!(fs::symlink_metadata(to.path().join("gone")).is_err());
+    }
 
     #[test]
     fn the_sources_update_names_are_apart_from_the_directories_given_with_source() {
