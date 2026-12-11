@@ -22,4 +22,13 @@ address_lookup = false
 port = 7777
 
 [agent]
-allow = [{ from = "tag:admin", verbs = ["push", "facts", "status", "logs"] }]
+allow = [
+  { from = "tag:admin", verbs = ["push", "facts", "status", "logs", "dmesg", "units", "bundle"] },
+]
+
+# A unit that fails, which the laptop finds through the agent.
+[units."broken.service"]
+Unit.Description = "fails, to be diagnosed"
+Service.Type = "oneshot"
+Service.ExecStart = "/run/system/bin/false"
+Install.WantedBy = ["multi-user.target"]

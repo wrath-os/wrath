@@ -23,6 +23,7 @@ use crate::activate::Unfinished;
 
 mod block;
 pub mod operation;
+mod reads;
 
 pub const PROTOCOL: &str = "wrath/agent/1";
 
@@ -30,7 +31,16 @@ pub const PROTOCOL: &str = "wrath/agent/1";
 const ALLOW_FILE: &str = "etc/wrath/agent.json";
 
 /// The verbs that only read.
-const READING: &[&str] = &["facts", "status", "logs", "operation"];
+const READING: &[&str] = &[
+    "facts",
+    "status",
+    "plan",
+    "logs",
+    "dmesg",
+    "units",
+    "bundle",
+    "operation",
+];
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
     "have", "send", "apply", "keep", "rollback", "reboot", "provide", "store",
@@ -375,6 +385,16 @@ impl Agent {
                 }
                 None => Err("`operation` names an operation's `id`".into()),
             },
+            "plan" => self.catching_up().map(|plan| {
+                out.data(plan);
+                0
+            }),
+            "dmesg" => Ok(out.run(&mut self.dmesg(request))),
+            "units" => self.units(request, out),
+            "bundle" => {
+                out.data(self.bundle());
+                Ok(0)
+            }
             // Followed logs never end by themselves, so they end when the caller goes.
             "logs" => self
                 .logs(request)
@@ -772,11 +792,7 @@ impl Agent {
         let mut command = self.systemd("journalctl");
         command.args(["--no-pager", "--output=short-iso"]);
         if let Some(unit) = request["unit"].as_str() {
-            let allowed = |c: char| c.is_ascii_alphanumeric() || "@._-:\\".contains(c);
-            if unit.is_empty() || unit.starts_with('-') || !unit.chars().all(allowed) {
-                return Err(format!("`{unit}` isn't a unit's name"));
-            }
-            command.arg(format!("--unit={unit}"));
+            command.arg(format!("--unit={}", unit_name(unit)?));
         }
         if let Some(boot) = request["boot"].as_i64() {
             command.arg(format!("--boot={boot}"));
@@ -788,6 +804,15 @@ impl Agent {
         }
         Ok(command)
     }
+}
+
+/// `unit` when it's a unit's name, which nothing on a command line can take for anything else.
+fn unit_name(unit: &str) -> Result<&str, String> {
+    let allowed = |c: char| c.is_ascii_alphanumeric() || "@._-:\\".contains(c);
+    if unit.is_empty() || unit.starts_with('-') || !unit.chars().all(allowed) {
+        return Err(format!("`{unit}` isn't a unit's name"));
+    }
+    Ok(unit)
 }
 
 /// Why the agent won't take `reference`, when it won't: it takes a package as a set names it,
@@ -1331,7 +1356,15 @@ pub(crate) mod tests {
              {root}/wrath/operations/$id.json\n"
         );
         let journal = format!("#!/bin/sh\nfor arg; do unit=$arg; done\ncat {root}/journal-$unit\n");
-        for (name, script) in [("systemd-run", run), ("journalctl", journal)] {
+        let systemctl = "#!/bin/sh\ncase $1 in\n\
+            list-units) echo '[{\"unit\":\"broken.service\",\"active\":\"failed\"}]';;\n\
+            status) echo \"status of $*\"; exit 3;;\nesac\n"
+            .to_owned();
+        for (name, script) in [
+            ("systemd-run", run),
+            ("journalctl", journal),
+            ("systemctl", systemctl),
+        ] {
             fs::write(bin.join(name), script).unwrap();
             fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1740,6 +1773,72 @@ pub(crate) mod tests {
         }
         let (_, ended) = call(&mut client, json!({ "verb": "keep", "id": "a b" }));
         assert!(ended.error.unwrap().contains("letters, digits and dashes"));
+    }
+
+    #[test]
+    fn units_say_which_failed_and_how_one_unit_is_and_a_bundle_has_it_all() {
+        let root = machine();
+        let mut client = connect(root.path(), Opened::Root, None);
+        let failed = json!([{ "unit": "broken.service", "active": "failed" }]);
+        let (said, ended) = call(&mut client, json!({ "verb": "units" }));
+        assert_eq!((said, ended.exit), (vec![Said::Data(failed.clone())], 0));
+
+        let (said, ended) = call(
+            &mut client,
+            json!({ "verb": "units", "unit": "broken.service" }),
+        );
+        assert_eq!(
+            said,
+            [Said::Out(
+                "status of status --no-pager --full --lines=50 -- broken.service".into()
+            )]
+        );
+        assert_eq!(ended.exit, 0, "a failed unit is an answer");
+        let (_, ended) = call(&mut client, json!({ "verb": "units", "unit": "--all" }));
+        assert_eq!(ended.error.as_deref(), Some("`--all` isn't a unit's name"));
+
+        let (said, ended) = call(&mut client, json!({ "verb": "bundle" }));
+        assert_eq!(ended.exit, 0);
+        let [Said::Data(bundle)] = said.as_slice() else {
+            panic!("a bundle is one piece of data: {said:?}");
+        };
+        assert_eq!(bundle["format"], crate::generations::JSON_FORMAT);
+        assert_eq!(bundle["failed"], failed);
+        assert_eq!(bundle["facts"]["model"], "{\"the\":\"model\"}");
+        assert!(bundle["status"]["error"].is_string(), "{bundle}");
+        assert_eq!(bundle["boots"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn the_kernel_log_is_of_the_boot_asked_for() {
+        let root = machine();
+        let agent = Agent {
+            root: root.path().to_owned(),
+            caller: Caller::default(),
+            rules: Vec::new(),
+            building: Building::Yes,
+        };
+        let args = |request: Value| -> Vec<String> {
+            agent
+                .dmesg(&request)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            args(json!({})),
+            [
+                "--no-pager",
+                "--output=short-iso",
+                "--dmesg",
+                "--boot=0",
+                "--lines=500"
+            ]
+        );
+        assert_eq!(
+            args(json!({ "boot": -1, "lines": 20 }))[3..],
+            ["--boot=-1", "--lines=20"]
+        );
     }
 
     #[test]

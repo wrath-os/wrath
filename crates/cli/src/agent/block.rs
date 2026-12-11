@@ -3,10 +3,8 @@
 //! Then requests come as HTTP, and each page is what that machine may see through the agent's
 //! own `[agent] allow`. It only reads.
 
-use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -113,51 +111,23 @@ impl Agent {
     /// What `wrath ARGS --json` prints, when the caller may use `status`, which covers all the
     /// page shows.
     fn read_json(&self, args: &[&str]) -> Result<Value, String> {
+        self.may_read()?;
+        self.log("status", "");
+        self.wrath_json(args)
+    }
+
+    /// Whether the caller may use `status`, which covers all the page shows.
+    fn may_read(&self) -> Result<(), String> {
         if !self.allows("status") {
             self.log("status", "refused");
             return Err(self.refusal("status"));
         }
-        self.log("status", "");
-        let command = args.join(" ");
-        let output = self
-            .wrath()
-            .args(args)
-            .arg("--json")
-            .output()
-            .map_err(|e| format!("running wrath {command}: {e}"))?;
-        serde_json::from_slice(&output.stdout).map_err(|e| {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            match stderr.trim().lines().last() {
-                Some(said) => format!("wrath {command}: {said}"),
-                None => format!("wrath {command} said: {e}"),
-            }
-        })
+        Ok(())
     }
 
-    /// What catching up with the configuration would change, as a piece of the page. Working it
-    /// out fetches and evaluates the configuration, so an answer is kept for a while, as long as
-    /// the machine still runs what it was planned against.
+    /// What catching up with the configuration would change, as a piece of the page.
     fn plan(&self) -> String {
-        let cached = self.path(PLAN_CACHE);
-        let fresh = fs::metadata(&cached)
-            .and_then(|meta| meta.modified())
-            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < PLAN_FOR));
-        let kept = fresh
-            .then(|| fs::read(&cached).ok())
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let plan = match (kept, self.read_json(&["status"])) {
-            (_, Err(refused)) => Err(refused),
-            (Some(kept), Ok(status)) if kept["against"] == status["running"] => Ok(kept),
-            _ => self.read_json(&["plan"]).inspect(|plan| {
-                // Only a cache: failing to keep it makes the next view slower.
-                if let Some(dir) = cached.parent() {
-                    let _ = fs::create_dir_all(dir);
-                }
-                let _ = fs::write(&cached, plan.to_string());
-            }),
-        };
-        match plan {
+        match self.may_read().and_then(|()| self.catching_up()) {
             Ok(plan) => plan_html(&plan),
             Err(error) => format!("<p>{}</p>", escape(&error)),
         }
@@ -242,10 +212,6 @@ impl Agent {
         )
     }
 }
-
-/// Where the last plan is kept, and for how long it's used.
-const PLAN_CACHE: &str = "/run/wrath/console-plan.json";
-const PLAN_FOR: Duration = Duration::from_secs(10 * 60);
 
 /// The most changes the page lists.
 const PLAN_CHANGES: usize = 40;
@@ -443,6 +409,7 @@ shell.postMessage({ starmole: 1, type: 'ready' }, '*');
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::reads::PLAN_CACHE;
 
     fn ask(root: &Path, identity: &str, requests: &str) -> String {
         let input = format!("{identity}\n{requests}");

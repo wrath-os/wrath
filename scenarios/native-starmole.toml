@@ -29,5 +29,11 @@ steps = [
   # The agent logs who called, by the identity starmole passed.
   { on = "server", run = "journalctl -b -t wrath --no-pager | grep -o 'laptop asked for apply'", stdout_contains = "laptop asked for apply" },
   { run = "wrath --source grapes=/run/system/grapes -C /run/wrath-share/configs/native-starmole-server-changed plan --host server 2>&1", stdout_contains = "no changes" },
+  # The server's failed unit, found with agent verbs alone: the units, that unit, the kernel log
+  # and a bundle of it all.
+  { run = '''printf '{"verb":"units"}\n' | timeout 30 starmole open --stdio server/wrath | tr '{' '\n' | grep '"unit":"broken.service"' ''', stdout_contains = '"active":"failed"' },
+  { run = '''printf '{"verb":"units","unit":"broken.service"}\n' | timeout 30 starmole open --stdio server/wrath''', stdout_contains = "Active: failed" },
+  { run = '''printf '{"verb":"dmesg","lines":5}\n' | timeout 30 starmole open --stdio server/wrath | tail -n 1''', stdout_contains = '{"exit":0}' },
+  { run = '''printf '{"verb":"bundle"}\n' | timeout 120 starmole open --stdio server/wrath | grep -o '"failed":\[{"active":"failed"[^]]*broken.service' ''', stdout_contains = "broken.service" },
 ]
 timeout_secs = 900

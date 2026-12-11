@@ -99,8 +99,9 @@ a change to one shows in review.
 - `dmesg`: the kernel log for a boot, from the journal.
 - `units`: the unit list, as `systemctl list-units --output=json` gives it, or one unit's status
   and its last lines.
-- `bundle`: a tar of status, the plan, facts, generations, failed units, and the journal and
-  kernel log of the last few boots. It holds what `model.json` holds, which hides private text,
+- `bundle`: one JSON document of status, the plan, facts, generations, failed units, and the
+  journal and kernel log of the last three boots, at most 2000 lines each, which goes over the
+  agent's protocol as any answer does. It holds what `model.json` holds, which hides private text,
   and nothing from `/run/secrets` or a home.
 
 File reads and a shell stay with starmole's own `shell` and its policy, which settles 0047's
@@ -199,3 +200,8 @@ Each step has a test that fails before it and a scenario where it needs a machin
   `plan --json` did, and `--host` refuses facts in a format newer than its own, or more than one
   older. `crates/cli/tests/json-shapes.txt` holds the shape of `plan --json` and the fields of
   `status --json`, blessed with `WRATH_BLESS=1`.
+- Step 4: `plan`, `dmesg`, `units` and `bundle`, each a grant of its own. `plan` keeps its
+  answer as the console page does, which now shares it. `units` without a unit is
+  `systemctl list-units --output=json`; with one, its status, ending with 0 when it failed, since
+  that's the answer. `native-starmole` gives the server a unit that fails, and the laptop finds
+  it with `units`, the unit's status, `dmesg` and `bundle` over `starmole open --stdio`.
