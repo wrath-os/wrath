@@ -272,10 +272,10 @@ fn tree_files(root: &Path) -> Vec<String> {
 }
 
 /// Links in `to` for every file in `dir` of `package`, at any depth for [`MERGED_TREES`], and every
-/// directory where `dir` is one of [`WHOLE_ENTRIES`], leaving entries already there alone. A
-/// merged tree also takes what the package's library output has there: data its libraries
-/// refer to, such as fontconfig's presets or libX11's compose tables, is moved there when the
-/// package is split, and programs look for it where the system shares it.
+/// directory where `dir` is one of [`WHOLE_ENTRIES`], leaving entries already there alone. The
+/// package's library output counts too, after its main one: what its libraries refer to, such as
+/// fontconfig's presets or a service's D-Bus policy, is moved there when the package is split,
+/// and programs look for it where the system shares it.
 fn linked(
     lab: &Lab,
     package: &PackageRef,
@@ -284,15 +284,12 @@ fn linked(
     entries: &mut Entries,
 ) -> Result<(), String> {
     let merged = MERGED_TREES.contains(&dir);
-    let mut roots = vec![&package.path];
-    if merged {
-        roots.extend(
-            package
-                .outputs
-                .iter()
-                .filter(|output| **output != package.path),
-        );
-    }
+    let roots = std::iter::once(&package.path).chain(
+        package
+            .outputs
+            .iter()
+            .filter(|output| **output != package.path),
+    );
     for root in roots {
         let source = lab.on_host(root).join(dir);
         let names = if merged {
@@ -303,9 +300,14 @@ fn linked(
             };
             let mut names: Vec<_> = listing
                 .filter_map(Result::ok)
+                // A link counts as the file it is, whether or not its target is on this host: a
+                // package's link into its own library output names the store's path.
                 .filter(|entry| {
-                    let path = entry.path();
-                    path.is_file() || (WHOLE_ENTRIES.contains(&dir) && path.is_dir())
+                    if entry.path().is_dir() {
+                        WHOLE_ENTRIES.contains(&dir)
+                    } else {
+                        entry.file_type().is_ok()
+                    }
                 })
                 .map(|entry| entry.file_name().to_string_lossy().into_owned())
                 .collect();
@@ -1261,12 +1263,27 @@ fn lower<'a>(
             services.push(name);
         }
     }
-    // The buses' service directories, system and session, of every service package.
+    // The buses' service directories, system and session, of every service package, and of its
+    // library output when splitting it moved them there.
     let service_dirs = |dir: &str| -> String {
-        services
-            .iter()
-            .map(|id| format!("<servicedir>@{id}@/share/dbus-1/{dir}</servicedir>"))
-            .collect()
+        let mut text = String::new();
+        for id in &services {
+            text.push_str(&format!(
+                "<servicedir>@{id}@/share/dbus-1/{dir}</servicedir>"
+            ));
+            let Some(package) = packages.get(*id) else {
+                continue;
+            };
+            for output in package.outputs.iter().filter(|o| **o != package.path) {
+                if lab.on_host(output).join("share/dbus-1").join(dir).is_dir() {
+                    let path = output.inside();
+                    text.push_str(&format!(
+                        "<servicedir>{path}/share/dbus-1/{dir}</servicedir>"
+                    ));
+                }
+            }
+        }
+        text
     };
     let (system_services, session_services) =
         (service_dirs("system-services"), service_dirs("services"));
@@ -4173,14 +4190,23 @@ mod tests {
         let nss = lab.on_host(&packages["systemd"].path).join("lib/nss");
         fs::create_dir_all(&nss).unwrap();
         fs::write(nss.join("libnss_systemd.so.2"), "").unwrap();
+        // A module in the package's library output, linked by its path in the store, which the
+        // host building the system doesn't have.
+        std::os::unix::fs::symlink(
+            "/wrath/store/0000000000000000000000000000000000000000-lib/lib/libnss_mdns.so.2",
+            nss.join("libnss_mdns.so.2"),
+        )
+        .unwrap();
         let mut db = Db::open(&db_path(&lab)).unwrap();
         let outcome = realised(&lab, &mut db, &packages, &model(80, false));
         let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
         let systemd = packages["systemd"].path.inside();
-        assert_eq!(
-            fs::read_link(root.join("lib/nss/libnss_systemd.so.2")).unwrap(),
-            Path::new(&format!("{systemd}/lib/nss/libnss_systemd.so.2"))
-        );
+        for module in ["libnss_systemd.so.2", "libnss_mdns.so.2"] {
+            assert_eq!(
+                fs::read_link(root.join("lib/nss").join(module)).unwrap(),
+                Path::new(&format!("{systemd}/lib/nss/{module}"))
+            );
+        }
     }
 
     #[test]
@@ -4202,7 +4228,9 @@ mod tests {
     #[test]
     fn glib_finds_the_modules_packages_ship_in_the_systems_lib_gio_modules() {
         let (_dir, lab, packages) = setup();
-        let modules = lab.on_host(&packages["systemd"].path).join("lib/gio/modules");
+        let modules = lab
+            .on_host(&packages["systemd"].path)
+            .join("lib/gio/modules");
         fs::create_dir_all(&modules).unwrap();
         fs::write(modules.join("libdconfsettings.so"), "").unwrap();
         let mut db = Db::open(&db_path(&lab)).unwrap();
@@ -4621,6 +4649,37 @@ mod tests {
         assert_eq!(
             link,
             Path::new(&format!("{}/share/web/presets/hinting.conf", lib.inside()))
+        );
+    }
+
+    #[test]
+    fn a_service_packages_bus_files_and_units_join_the_system_from_its_library_output() {
+        let (_dir, lab, mut packages) = setup();
+        let lib = StorePath::derive("test", &[b"web-lib"]);
+        for (dir, file) in [
+            ("share/dbus-1/system-services", "org.web.service"),
+            ("share/dbus-1/system.d", "org.web.conf"),
+            ("lib/systemd/system", "web-daemon.service"),
+        ] {
+            fs::create_dir_all(lab.on_host(&lib).join(dir)).unwrap();
+            fs::write(lab.on_host(&lib).join(dir).join(file), "").unwrap();
+        }
+        packages.get_mut("web").unwrap().outputs.push(lib.clone());
+        let mut model = model(80, false);
+        model["service_packages"] = json!(["web"]);
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let outcome = realised(&lab, &mut db, &packages, &model);
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        let lib = lib.inside();
+        assert_eq!(
+            fs::read_link(root.join("etc/dbus-1/system.d/org.web.conf")).unwrap(),
+            Path::new(&format!("{lib}/share/dbus-1/system.d/org.web.conf"))
+        );
+        assert!(fs::symlink_metadata(root.join("etc/systemd/system/web-daemon.service")).is_ok());
+        let conf = fs::read_to_string(root.join("etc/dbus-1/system.d/services.conf")).unwrap();
+        assert!(
+            conf.contains(&format!("<servicedir>{lib}/share/dbus-1/system-services<")),
+            "{conf}"
         );
     }
 
