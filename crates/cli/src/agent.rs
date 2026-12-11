@@ -1412,21 +1412,17 @@ pub(crate) mod tests {
             ("journalctl", journal),
             ("systemctl", systemctl),
         ] {
-            fs::write(bin.join(name), script).unwrap();
-            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+            crate::fake_program(&bin.join(name), &script);
         }
     }
 
     fn fake_wrath(system: &Path, exit: i32) {
         let bin = system.join("bin");
         fs::create_dir_all(&bin).unwrap();
-        let wrath = bin.join("wrath");
-        fs::write(
-            &wrath,
-            format!("#!/bin/sh\necho \"$0 $*\"\necho said on stderr >&2\nexit {exit}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&wrath, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::fake_program(
+            &bin.join("wrath"),
+            &format!("#!/bin/sh\necho \"$0 $*\"\necho said on stderr >&2\nexit {exit}\n"),
+        );
     }
 
     type Connected = Client<BufReader<UnixStream>, UnixStream>;
@@ -1445,23 +1441,11 @@ pub(crate) mod tests {
         Client::new(BufReader::new(ours), writer)
     }
 
-    /// Sends `request` and gathers what comes back. A fake program another test's thread forked
-    /// while it was being written can't run until that child execs, so that is tried again.
+    /// Sends `request` and gathers what comes back.
     fn call(client: &mut Connected, request: Value) -> (Vec<Said>, Ended) {
-        loop {
-            let mut said = Vec::new();
-            let ended = client.call(&request, |line| said.push(line)).unwrap();
-            let busy = said
-                .iter()
-                .any(|line| matches!(line, Said::Err(text) if text.contains("Text file busy")))
-                || ended
-                    .error
-                    .as_ref()
-                    .is_some_and(|error| error.contains("Text file busy"));
-            if !busy {
-                return (said, ended);
-            }
-        }
+        let mut said = Vec::new();
+        let ended = client.call(&request, |line| said.push(line)).unwrap();
+        (said, ended)
     }
 
     fn laptop(tags: &[&str], groups: &[&str]) -> Option<Value> {
@@ -2054,15 +2038,14 @@ pub(crate) mod tests {
         .unwrap();
         let wrath = fs::canonicalize(root.path().join("run/system/bin/wrath")).unwrap();
         let asked = root.path().join("asked");
-        fs::write(
+        crate::fake_program(
             &wrath,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$*\" > {}\necho '  fetch  jq' >&2\n\
                  echo '{{\"jq\": \"/wrath/store/{JQ}\"}}'\n",
                 asked.display()
             ),
-        )
-        .unwrap();
+        );
         allow(
             root.path(),
             json!([{ "from": "local-group:users", "verbs": ["hello", "provide"] }]),

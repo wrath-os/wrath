@@ -361,9 +361,7 @@ impl Signer {
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, text: &str| {
             let path = dir.path().join(name);
-            fs::write(&path, text).unwrap();
-            fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+            crate::fake_program(&path, text);
             path
         };
         let sbsign = script(

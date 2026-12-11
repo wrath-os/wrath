@@ -903,12 +903,18 @@ mod tests {
                 .is_err()
         );
         drop(held);
-        assert!(
-            fs::File::open(dir.path().join(LOCK))
+        // A child another test's thread forked while the lock was held has it too, until it execs.
+        let free = (0..200).any(|_| {
+            let free = fs::File::open(dir.path().join(LOCK))
                 .unwrap()
                 .try_lock()
-                .is_ok()
-        );
+                .is_ok();
+            if !free {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            free
+        });
+        assert!(free, "the lock is still held");
     }
 
     #[test]

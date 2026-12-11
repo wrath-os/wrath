@@ -855,7 +855,6 @@ pub fn apply(
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
 
     /// A machine at a temporary root, running a system whose wrath says its arguments and exits
@@ -871,8 +870,10 @@ mod tests {
         )
         .unwrap();
         let wrath = system.join("bin/wrath");
-        fs::write(&wrath, format!("#!/bin/sh\necho \"did $1\"\nexit {exit}\n")).unwrap();
-        fs::set_permissions(&wrath, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::fake_program(
+            &wrath,
+            &format!("#!/bin/sh\necho \"did $1\"\nexit {exit}\n"),
+        );
         fs::create_dir_all(root.path().join("run")).unwrap();
         crate::agent::tests::fake_systemd(root.path(), &system);
         std::os::unix::fs::symlink(&system, root.path().join("run/system")).unwrap();
@@ -912,16 +913,7 @@ mod tests {
         assert_eq!(remote.running_built_from().unwrap(), None);
         assert!(remote.unfinished().unwrap().is_none());
         remote.hold_root().unwrap();
-        // A fake program another test's thread forked while it was being written can't run until
-        // that child execs, and the operation doesn't start; it's tried again.
-        let kept = std::iter::repeat_with(|| remote.wrath_as_root("keep"))
-            .take(5)
-            .find(|kept| {
-                !kept
-                    .as_ref()
-                    .is_err_and(|e| e.contains("didn't start") || e.contains("Text file busy"))
-            });
-        assert_eq!(kept, Some(Ok(())));
+        assert_eq!(remote.wrath_as_root("keep"), Ok(()));
     }
 
     #[test]

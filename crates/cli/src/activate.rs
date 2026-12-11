@@ -2178,12 +2178,10 @@ mod tests {
         let root = work.path();
         // Stands in for systemd-creds: writes what it was asked to seal, and from what.
         let sealer = root.join("systemd-creds");
-        fs::write(
+        crate::fake_program(
             &sealer,
             "#!/bin/sh\necho \"$1 $2 $3 $(cat \"$4\")\" > \"$5\"\n",
-        )
-        .unwrap();
-        fs::set_permissions(&sealer, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         fs::create_dir_all(root.join("etc/ssh")).unwrap();
         fs::write(root.join("etc/ssh/initrd_ed25519_key"), "key").unwrap();
         let dir = root.join("boot/loader/credentials");

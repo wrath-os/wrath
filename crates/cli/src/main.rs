@@ -2576,6 +2576,26 @@ fn ending_a_line(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Writes the script `text` as a program at `path`. Written by this process, its file would be open
+/// for writing in any child another test's thread forks meanwhile, and running it would fail with
+/// "Text file busy" until that child execs; `install` writes it in a process of its own.
+#[cfg(test)]
+pub(crate) fn fake_program(path: &Path, text: &str) {
+    let draft = path.with_file_name(format!(
+        ".{}.draft",
+        path.file_name().unwrap().to_string_lossy()
+    ));
+    fs::write(&draft, text).unwrap();
+    let status = std::process::Command::new("install")
+        .args(["-m", "755"])
+        .arg(&draft)
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "install {}", path.display());
+    fs::remove_file(&draft).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
