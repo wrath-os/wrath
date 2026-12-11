@@ -160,6 +160,8 @@ pub struct Output {
     /// Files a package the system has must ship, by their path among what packages share, such
     /// as `share/applications/firefox.desktop`, each with what needs it.
     pub needs: BTreeMap<String, BTreeSet<String>>,
+    /// What the module found the configuration may not mean, which doesn't stop it.
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// A package built with other options or patches than its source's.

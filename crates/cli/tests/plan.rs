@@ -738,3 +738,15 @@ fn grapes_names_per_boot_paths_only_where_activation_makes_them() {
         "base-system's PATH has no {wrappers}"
     );
 }
+
+#[test]
+fn a_module_warning_shows_where_the_option_is_set_and_the_command_goes_on() {
+    let output = wrath(&["check", "-C", "scenarios/fixtures/native-starmole-server"]);
+    stdout(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: `tag:admin` gets `push`")
+            && stderr.contains("`agent.allow` is set here"),
+        "{stderr}"
+    );
+}

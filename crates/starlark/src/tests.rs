@@ -1007,6 +1007,32 @@ module(name = "picky", options = {}, render = render)
 }
 
 #[test]
+fn a_warning_points_at_the_option_and_the_render_carries_on() {
+    let evaluation = run(r#"
+def render(ctx: Context):
+    ctx.warn("system.hostname", "a name anyone could guess")
+    ctx.file("/etc/after", "written")
+
+module(name = "wary", options = {}, render = render)
+"#)
+    .unwrap();
+
+    assert!(
+        output_of(&evaluation, "wary")
+            .files
+            .contains_key("/etc/after")
+    );
+    insta::assert_snapshot!(evaluation.warnings(), @r#"
+    warning: a name anyone could guess
+     --> system.toml:2:12
+      |
+    2 | hostname = "box"
+      |            ^^^^^ `system.hostname` is set here
+      = reported by test.star
+    "#);
+}
+
+#[test]
 fn a_module_says_which_configurations_it_belongs_to() {
     let module = |configurations: &str| {
         format!(

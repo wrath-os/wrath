@@ -181,5 +181,7 @@ Each step has a test that fails before it and a scenario where it needs a machin
 - Step 1: `push` gives `have`, `send`, `apply`, `keep` and `rollback`, and a refusal names it.
   grapes' `agent` module refuses a rule that names one of those verbs, or anything that isn't a
   grant, pointing at `agent.allow`. `send` hashes each path a sent build record names and takes
-  nothing when one doesn't hold what its name says. The warning for `push` given to a tag waits
-  for modules to have a way to warn.
+  nothing when one doesn't hold what its name says. Modules warn with `ctx.warn`, which points
+  at the option as `ctx.error` does and lets evaluation go on, and the `agent` module warns when
+  a rule gives `push` or `*` to a tag. `wrath dev test --source` reaches the builds a scenario
+  runs, so a scenario can test a wrath checkout against another store.

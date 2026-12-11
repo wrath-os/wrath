@@ -1,6 +1,6 @@
 # What modules and styles can call in this version of wrath's host API. A test holds the code to it:
 # when the code changes it, raise HOST_API, and grapes' `api` with it.
-api = 5
+api = 6
 ctx.base(key: str, value: typing.Any) -> None
 ctx.build(name: str, *, package = None: None | str, options = ...: typing.Any, patches = ...: typing.Any) -> None
 ctx.default(path: str, value: typing.Any) -> None
@@ -19,6 +19,7 @@ ctx.secret(name: str, *, file: str, owner = "root": str, group = None: None | st
 ctx.service_package(name: str) -> None
 ctx.set(path: str, value: typing.Any) -> None
 ctx.unit(name: str, sections: typing.Any, *, restart_on = ...: typing.Any, user = ...: str) -> None
+ctx.warn(path: typing.Any, message: str) -> None
 ctx.wrapper(name: str, *, source: str, owner = ...: str, group = ...: str, mode = ...: int) -> None
 module: Context: type Context
 module: False: bool

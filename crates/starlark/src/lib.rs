@@ -27,7 +27,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 5;
+pub const HOST_API: u32 = 6;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -668,6 +668,30 @@ fn rendering<'a, 'e>(
     Ok((rendering, at))
 }
 
+/// `diagnostic` pointing at where the configuration sets the option at `path`, or the first
+/// option under it, else at `at` in the module. `path` is dotted, or a list of keys for keys
+/// with dots in them.
+fn pointed(
+    rendering: &Rendering,
+    at: Option<Span>,
+    path: StarValue,
+    diagnostic: Diagnostic,
+) -> anyhow::Result<Diagnostic> {
+    let option = match path.unpack_str() {
+        Some(dotted) => OptionPath::parse(dotted).map_err(|e| rendering.invalid(at, e))?,
+        None => strings(path)?
+            .iter()
+            .fold(OptionPath::root(), |path, key| path.child(key.as_str())),
+    };
+    let located = rendering.config.borrow().locate(&option);
+    Ok(match located {
+        Some(span) => diagnostic
+            .label(span, format!("`{option}` is set here"))
+            .note(format!("reported by {}", rendering.locate.path)),
+        None => diagnostic.label_opt(at, "here"),
+    })
+}
+
 /// The `ctx` argument of a module's render function.
 #[derive(Debug, ProvidesStaticType, NoSerialize, StarlarkPagablePanic, Allocative)]
 struct Ctx;
@@ -1032,21 +1056,22 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         let (rendering, at) = rendering(eval)?;
-        let option = match path.unpack_str() {
-            Some(dotted) => OptionPath::parse(dotted).map_err(|e| rendering.invalid(at, e))?,
-            None => strings(path)?
-                .iter()
-                .fold(OptionPath::root(), |path, key| path.child(key.as_str())),
-        };
-        let located = rendering.config.borrow().locate(&option);
-        Err(match located {
-            Some(span) => rendering.stop(Stop::Error(
-                Diagnostic::error(message)
-                    .label(span, format!("`{option}` is set here"))
-                    .note(format!("reported by {}", rendering.locate.path)),
-            )),
-            None => rendering.invalid(at, message),
-        })
+        let diagnostic = pointed(rendering, at, path, Diagnostic::error(message))?;
+        Err(rendering.stop(Stop::Error(diagnostic)))
+    }
+
+    /// Warns with `message` and carries on, pointing at the option at `path` as `error` does,
+    /// for what the configuration may not mean, such as handing out more than it needs to.
+    fn warn<'v>(
+        #[starlark(this)] _this: StarValue<'v>,
+        #[starlark(require = pos)] path: StarValue<'v>,
+        #[starlark(require = pos)] message: &str,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let (rendering, at) = rendering(eval)?;
+        let diagnostic = pointed(rendering, at, path, Diagnostic::warning(message))?;
+        rendering.output.borrow_mut().warnings.push(diagnostic);
+        Ok(NoneType)
     }
 
     /// Declares a secret, kept encrypted in `file` and decrypted on the machine to

@@ -195,6 +195,16 @@ impl Evaluation {
         &self.declared
     }
 
+    /// What the modules warned of, shown as errors are, or empty when they didn't.
+    pub fn warnings(&self) -> String {
+        let warnings: Vec<_> = self
+            .modules
+            .iter()
+            .flat_map(|module| module.output.warnings.iter().cloned())
+            .collect();
+        crate::diag::render(&warnings, &self.sources)
+    }
+
     /// What each module rendered, in the order the modules were given.
     pub fn modules(&self) -> &[Rendered] {
         &self.modules

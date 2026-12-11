@@ -2077,14 +2077,20 @@ fn source_dirs(given: &[String]) -> Result<SourceDirs, String> {
     Ok(dirs)
 }
 
-/// Evaluates a configuration for the role to act as, or prints why it can't and returns
-/// `None`.
+/// Evaluates a configuration for the role to act as, printing what its modules warn of, or prints
+/// why it can't and returns `None`.
 fn evaluate(config: &Path, modules: &Path) -> Option<Evaluation> {
     evaluate_as(config, modules, role(config))
 }
 
 fn evaluate_as(config: &Path, modules: &Path, role: Option<&str>) -> Option<Evaluation> {
     system::evaluate_dir(config, modules, system::ModuleOrder::Sorted, role)
+        .inspect(|evaluation| {
+            let warnings = evaluation.warnings();
+            if !warnings.is_empty() {
+                style::print_report(&ending_a_line(&warnings));
+            }
+        })
         .inspect_err(|errors| {
             style::print_report(&ending_a_line(errors));
             if errors.contains("unknown option `")

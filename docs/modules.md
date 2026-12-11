@@ -92,6 +92,7 @@ values is an error, a `set` gets both files' items, and so on. `doc` shows up in
 | `ctx.set(option, value)` | sets another module's option |
 | `ctx.default(option, value)` | the same, but anything in the configuration wins |
 | `ctx.error(option, message)` | stops with an error pointing at where the option is set |
+| `ctx.warn(option, message)` | the same as a warning, and the render goes on |
 | `ctx.wrapper(name, source = ...)` | a setuid copy in `/run/wrath/wrappers/bin` |
 | `ctx.secret(name, ...)` | a secret decrypted on the machine |
 
@@ -129,6 +130,10 @@ error: an empty message of the day: turn `motd` off instead
   |        ^^^^ `motd.text` is set here
   = reported by modules/motd.star
 ```
+
+`ctx.warn` points the same way without stopping, for something that works but may not be what
+they meant, such as handing out more access than they need to. `plan`, `check`, `build` and
+`apply` show it.
 
 ## Testing
 

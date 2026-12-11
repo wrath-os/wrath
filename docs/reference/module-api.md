@@ -146,6 +146,10 @@ Sets an option.
 
 Renders a systemd unit from a dictionary of sections. `restart_on` lists files the unit reads, so it restarts when one of them changes. With `user`, the unit runs in that user's systemd user manager.
 
+### `ctx.warn(path, message)`
+
+Warns with `message` and carries on, pointing at the option at `path` as `error` does, for what the configuration may not mean, such as handing out more than it needs to.
+
 ### `ctx.wrapper(name, *, source, owner = ..., group = ..., mode = ...)`
 
 Puts a copy of `source` in `/run/wrath/wrappers/bin/<name>` with its own owner and mode, such as setuid root, for programs that run with more privilege than their caller.

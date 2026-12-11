@@ -11,6 +11,8 @@ pub struct Diagnostic {
     pub labels: Vec<Label>,
     /// Lines shown after the source, such as `help: did you mean ...`.
     pub notes: Vec<String>,
+    /// Something the configuration may not mean, which doesn't stop it.
+    pub warning: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +27,14 @@ impl Diagnostic {
             message: message.into(),
             labels: Vec::new(),
             notes: Vec::new(),
+            warning: false,
+        }
+    }
+
+    pub fn warning(message: impl Into<String>) -> Self {
+        Self {
+            warning: true,
+            ..Self::error(message)
         }
     }
 
@@ -79,7 +89,12 @@ pub fn render(diagnostics: &[Diagnostic], sources: &Sources) -> String {
 
 fn render_one(diagnostic: &Diagnostic, sources: &Sources, out: &mut String) {
     // Writing to a String cannot fail.
-    let _ = writeln!(out, "error: {}", diagnostic.message);
+    let level = if diagnostic.warning {
+        "warning"
+    } else {
+        "error"
+    };
+    let _ = writeln!(out, "{level}: {}", diagnostic.message);
     let width = diagnostic
         .labels
         .iter()
