@@ -1,0 +1,6 @@
+error: `send` comes with `push`, which allows every verb that runs a system the caller chooses
+ --> fixtures/bad-configs/agent-verb-not-a-grant/system.toml:5:9
+  |
+5 | allow = [{ from = "tag:admin", verbs = ["status", "send"] }]
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `agent.allow` is set here
+  = reported by modules/agent.star

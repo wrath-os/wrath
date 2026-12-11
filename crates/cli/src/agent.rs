@@ -27,11 +27,23 @@ pub const PROTOCOL: &str = "wrath/agent/1";
 const ALLOW_FILE: &str = "etc/wrath/agent.json";
 
 /// The verbs that only read.
-const READING: &[&str] = &["facts", "status", "have", "logs"];
+const READING: &[&str] = &["facts", "status", "logs"];
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
-    "send", "apply", "keep", "rollback", "reboot", "provide", "store",
+    "have", "send", "apply", "keep", "rollback", "reboot", "provide", "store",
 ];
+/// The verbs that run whatever system the caller chooses. The grant `push` gives them together,
+/// since whoever may do one of them is the machine's admin.
+const PUSHING: &[&str] = &["have", "send", "apply", "keep", "rollback"];
+
+/// What a rule names to allow `verb`.
+fn grant(verb: &str) -> &str {
+    if PUSHING.contains(&verb) {
+        "push"
+    } else {
+        verb
+    }
+}
 
 /// The build records that come with sent store paths, kept beside the store.
 const RECORDS: &[&str] = &[
@@ -393,7 +405,7 @@ impl Agent {
                     && rule
                         .verbs
                         .iter()
-                        .any(|allowed| allowed == "*" || allowed == verb)
+                        .any(|allowed| allowed == "*" || allowed == grant(verb))
             })
     }
 
@@ -401,8 +413,9 @@ impl Agent {
         let from = self.caller.rule_name();
         format!(
             "{} may not `{verb}` here; the machine's configuration allows it with \
-             `[agent] allow = [{{ from = \"{from}\", verbs = [\"{verb}\"] }}]`",
-            self.caller.describe()
+             `[agent] allow = [{{ from = \"{from}\", verbs = [\"{}\"] }}]`",
+            self.caller.describe(),
+            grant(verb)
         )
     }
 
@@ -514,6 +527,7 @@ impl Agent {
         unpacking
             .unpack(staged.path())
             .map_err(|e| format!("unpacking what was sent: {e}"))?;
+        check_addresses(staged.path())?;
         let store = self.path(STORE_DIR);
         move_new(&staged.path().join("store"), &store, is_entry)?;
         for kind in RECORDS {
@@ -693,6 +707,37 @@ fn refused(reference: &str, building: Building) -> Option<String> {
         "`{reference}`: the agent fetches sets from `github:` and `https://`, or a source the \
          machine's configuration declares"
     ))
+}
+
+/// Refuses what was sent, unpacked at `staged`, when a store path in it doesn't hold what its
+/// name says: a build record names its outputs, which are named by their contents.
+fn check_addresses(staged: &Path) -> Result<(), String> {
+    let Ok(records) = fs::read_dir(staged.join("fixed")) else {
+        return Ok(());
+    };
+    let lab = wrath_build::store::Lab::new(staged);
+    for record in records {
+        let record = record.map_err(|e| format!("what was sent: {e}"))?.path();
+        let text = fs::read_to_string(&record).map_err(|e| format!("what was sent: {e}"))?;
+        for (_, name) in text
+            .split_whitespace()
+            .filter_map(|output| output.split_once('='))
+        {
+            if !is_entry(name) {
+                return Err(format!(
+                    "what was sent records `{name}`, which isn't a store path"
+                ));
+            }
+            let path = StorePath::from_hash(name);
+            if lab.on_host(&path).exists() && wrath_build::content::address(&lab, &path)? != path {
+                return Err(format!(
+                    "what was sent as {name} doesn't hold what its name says, so none of it \
+                     was taken"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Moves what's in `from` that `into` lacks into it, by rename, taking only names `wanted`.
@@ -1221,7 +1266,7 @@ mod tests {
             ended.error.as_deref(),
             Some(
                 "laptop (mr9k) may not `keep` here; the machine's configuration allows it with \
-                 `[agent] allow = [{ from = \"name:laptop\", verbs = [\"keep\"] }]`"
+                 `[agent] allow = [{ from = \"name:laptop\", verbs = [\"push\"] }]`"
             )
         );
         let (said, _) = call(&mut ops, json!({ "verb": "hello" }));
@@ -1237,6 +1282,38 @@ mod tests {
 
         let mut nobody = connect(root.path(), Opened::Starmole, laptop(&["dev"], &["dev"]));
         assert_eq!(call(&mut nobody, json!({ "verb": "status" })).1.exit, 1);
+    }
+
+    #[test]
+    fn push_gives_every_verb_that_runs_a_system_the_caller_chooses_and_nothing_else_does() {
+        let root = machine();
+        allow(
+            root.path(),
+            json!([
+                { "from": "tag:admin", "verbs": ["push"] },
+                { "from": "group:ops", "verbs": ["send", "apply", "keep", "rollback", "have"] },
+            ]),
+        );
+        let mut admin = connect(root.path(), Opened::Starmole, laptop(&["admin"], &[]));
+        let (said, _) = call(&mut admin, json!({ "verb": "hello" }));
+        assert_eq!(
+            said,
+            [Said::Data(json!({
+                "protocol": PROTOCOL,
+                "verbs": ["have", "send", "apply", "keep", "rollback"],
+            }))]
+        );
+        assert_eq!(call(&mut admin, json!({ "verb": "reboot" })).1.exit, 1);
+
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
+        for verb in PUSHING {
+            let (_, ended) = call(&mut ops, json!({ "verb": verb }));
+            assert_eq!(ended.exit, 1, "{verb}");
+            assert!(
+                ended.error.unwrap().contains("verbs = [\"push\"]"),
+                "{verb}"
+            );
+        }
     }
 
     #[test]
@@ -1362,6 +1439,52 @@ mod tests {
             wrath.display()
         ))));
         assert_eq!(ended.exit, 0);
+    }
+
+    /// An archive of a package moved to the path its contents name, and the record of its build
+    /// that names it, with `tamper` done to the package after it was moved.
+    fn addressed_archive(tamper: impl FnOnce(&Path)) -> (Vec<u8>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let built = StorePath::from_hash(&format!("{}-hello-1.0", "1".repeat(40)));
+        let lab = wrath_build::store::Lab::new(dir.path());
+        let bin = lab.on_host(&built).join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join("hello"), format!("#!{}/bin/sh\n", built.inside())).unwrap();
+        let address = wrath_build::content::address(&lab, &built).unwrap();
+        assert_ne!(address, built);
+        tamper(&lab.on_host(&address));
+        fs::create_dir_all(dir.path().join("fixed")).unwrap();
+        let record = format!("{}-built", "2".repeat(40));
+        let names = format!("out={}", address.hash());
+        fs::write(dir.path().join("fixed").join(record), names).unwrap();
+        let mut archive = tar::Builder::new(Vec::new());
+        for kind in ["store", "fixed"] {
+            archive.append_dir_all(kind, dir.path().join(kind)).unwrap();
+        }
+        (archive.into_inner().unwrap(), address.hash().to_owned())
+    }
+
+    #[test]
+    fn a_sent_path_its_build_record_names_is_taken_only_when_it_holds_what_its_name_says() {
+        let root = machine();
+        let mut client = connect(root.path(), Opened::Root, None);
+        let (archive, name) = addressed_archive(|_| {});
+        assert_eq!(client.send(&mut archive.as_slice()).unwrap().exit, 0);
+        assert!(root.path().join("wrath/store").join(&name).is_dir());
+
+        let root = machine();
+        let mut client = connect(root.path(), Opened::Root, None);
+        let (archive, name) =
+            addressed_archive(|path| fs::write(path.join("bin/hello"), "#!/bin/evil\n").unwrap());
+        let ended = client.send(&mut archive.as_slice()).unwrap();
+        assert_eq!(
+            ended.error,
+            Some(format!(
+                "what was sent as {name} doesn't hold what its name says, so none of it was taken"
+            ))
+        );
+        assert!(!root.path().join("wrath/store").join(&name).exists());
+        assert!(!root.path().join("wrath/work/fixed").exists());
     }
 
     #[test]

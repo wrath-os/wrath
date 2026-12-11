@@ -175,3 +175,11 @@ Each step has a test that fails before it and a scenario where it needs a machin
 - Whether soft reboot is a grant of its own.
 - How long operation records are kept, and whether `clean` prunes them.
 - The signed request's format, shared with releases once those exist.
+
+## Built so far
+
+- Step 1: `push` gives `have`, `send`, `apply`, `keep` and `rollback`, and a refusal names it.
+  grapes' `agent` module refuses a rule that names one of those verbs, or anything that isn't a
+  grant, pointing at `agent.allow`. `send` hashes each path a sent build record names and takes
+  nothing when one doesn't hold what its name says. The warning for `push` given to a tag waits
+  for modules to have a way to warn.
