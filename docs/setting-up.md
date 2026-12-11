@@ -229,6 +229,25 @@ ExtensionInstallForcelist = ["cjpalhdlnbpafiamejdnhcphjbkeiagm"]
 HomepageLocation = "https://example.org"
 ```
 
+### Look and keys
+
+On a desktop, each user picks dark or light, icons and a cursor. GTK programs, browsers and the
+cursor niri shows all follow it. A change applies at the next login.
+
+```toml
+[users.john.appearance]
+dark = true
+cursor_size = 32
+```
+
+keyd remaps keys for every keyboard, below every program and on the console too. Caps Lock as
+Escape when tapped and Control when held:
+
+```toml
+[services.keyd.keyboards.default.settings.main]
+capslock = "overload(control, esc)"
+```
+
 ## The firewall
 
 A firewall is on by default. It drops what comes in unless it's a reply, a ping, the bits IPv6
