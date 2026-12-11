@@ -24,3 +24,10 @@ allow = [{ from = "tag:admin", verbs = ["push", "facts", "status", "logs"] }]
 
 [files."/etc/hello"]
 text = "from the laptop\n"
+
+# Switching restarts starmole and the agent's socket, which the laptop reaches the agent through.
+[units."starmole.service.d/changed.conf".Service]
+Environment = "CHANGED=1"
+
+[units."wrath-agent.socket.d/changed.conf".Socket]
+Backlog = 64

@@ -8,6 +8,9 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wrath_build::store::{Lab, STORE_DIR, StorePath, is_entry};
@@ -16,6 +19,12 @@ use wrath_model::Model;
 use crate::activate::{UNFINISHED, Unfinished};
 use crate::agent::{Client, Ended, Said};
 use crate::generations::{self, Switch};
+
+/// How long an agent following an operation may say nothing before its stream counts as lost.
+const SILENCE: Duration = Duration::from_secs(20);
+
+/// How long a switch's caller tries to reach the agent again after losing it.
+const REACHED_AGAIN: Duration = Duration::from_secs(120);
 
 /// Where a system keeps its model, on the machine it runs on.
 const RUNNING_MODEL: &str = "/run/system/etc/wrath/model.json";
@@ -35,13 +44,52 @@ pub struct Remote {
     held: RefCell<Option<RootShell>>,
     /// The machine's wrath agent, when starmole reaches it; then SSH isn't used at all.
     agent: Option<RefCell<Reached>>,
+    /// The starmole command that reached the agent, to reach it again after a switch restarted
+    /// it.
+    starmole: Option<Vec<String>>,
 }
 
 /// A stream to the machine's wrath agent.
 struct Reached {
     client: Client<Box<dyn BufRead>, Box<dyn Write>>,
     /// What opened the stream, `starmole open --stdio`, which ends when the stream does.
-    _opened: Option<Child>,
+    opened: Option<Child>,
+    /// Whether the agent runs switches as operations, which say they're alive while they run.
+    operations: bool,
+}
+
+impl Reached {
+    /// Closes the stream when the agent has said nothing for [`SILENCE`], as when the switch
+    /// restarted starmole on the machine and the stream never heard, so the call ends and the
+    /// operation is followed again. Watches until what it returns is dropped.
+    fn watch(&self) -> Option<Watch> {
+        let pid = self.opened.as_ref().filter(|_| self.operations)?.id();
+        let heard = self.client.heard();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(1));
+                let silent = heard.lock().map(|heard| heard.elapsed() > SILENCE);
+                if silent.unwrap_or(false) && !stopped.load(Ordering::Relaxed) {
+                    if let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) {
+                        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+                    }
+                    return;
+                }
+            }
+        });
+        Some(Watch(stop))
+    }
+}
+
+/// A watch on a stream, which ends when dropped.
+struct Watch(Arc<AtomicBool>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Remote {
@@ -54,11 +102,13 @@ impl Remote {
             quiet: false,
             held: RefCell::new(None),
             agent: None,
+            starmole: None,
         };
         let starmole = command_from("WRATH_STARMOLE", "starmole");
         if offers_agent(&starmole, name) {
             eprintln!("reaching {name} through starmole");
             remote.agent = Some(RefCell::new(open_agent(&starmole, name)?));
+            remote.starmole = Some(starmole);
         }
         Ok(remote)
     }
@@ -75,6 +125,58 @@ impl Remote {
         })?;
         self.ended(request["verb"].as_str().unwrap_or_default(), ended)?;
         Ok(data)
+    }
+
+    /// Runs `request`, a switch, as an operation on the machine and follows it to its end. When
+    /// the stream to the agent breaks, as it does when the switch restarts starmole or the agent,
+    /// it reaches the agent again and follows the operation on from what it already printed.
+    fn operate(&self, agent: &RefCell<Reached>, mut request: Value) -> Result<(), String> {
+        let verb = request["verb"].as_str().unwrap_or_default().to_owned();
+        let id = crate::agent::operation::new_id();
+        request["id"] = json!(id);
+        let seen = std::cell::Cell::new(0);
+        let mut print = |said: Said| match said {
+            Said::Out(line) => {
+                seen.set(seen.get() + 1);
+                if !self.quiet {
+                    println!("{line}");
+                }
+            }
+            Said::Err(line) if !self.quiet => eprintln!("{line}"),
+            Said::Err(_) | Said::Data(_) => {}
+        };
+        let mut call = |request: &Value| {
+            let _watch = agent.borrow().watch();
+            agent.borrow_mut().client.call(request, &mut print)
+        };
+        let mut lost = match call(&request) {
+            Ok(ended) => return self.ended(&verb, ended),
+            Err(lost) => lost,
+        };
+        let Some(starmole) = &self.starmole else {
+            return Err(lost);
+        };
+        eprintln!(
+            "lost {}'s agent while it switched; following the switch once it's back",
+            self.name
+        );
+        let deadline = Instant::now() + REACHED_AGAIN;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_secs(2));
+            let Ok(reached) = open_agent(starmole, &self.name) else {
+                continue;
+            };
+            *agent.borrow_mut() = reached;
+            let follow = json!({ "verb": "operation", "id": id, "skip": seen.get() });
+            match call(&follow) {
+                Ok(ended) => return self.ended(&verb, ended),
+                Err(again) => lost = again,
+            }
+        }
+        Err(format!(
+            "lost {}'s agent while it switched, and couldn't reach it again: {lost}",
+            self.name
+        ))
     }
 
     fn ended(&self, verb: &str, ended: Ended) -> Result<(), String> {
@@ -297,7 +399,7 @@ impl Remote {
     /// with the system's own wrath. Asks for a password when sudo wants one.
     fn switch(&self, sent: Option<&str>, system: &StorePath, how: Switch) -> Result<(), String> {
         if let Some(agent) = &self.agent {
-            return self.call(agent, &apply_request(system, how)).map(drop);
+            return self.operate(agent, apply_request(system, how));
         }
         if self.run_as_root(&switch_steps(sent, system, how))? {
             Ok(())
@@ -323,7 +425,12 @@ impl Remote {
     /// `rollback`.
     pub fn wrath_as_root(&self, args: &str) -> Result<(), String> {
         if let Some(agent) = &self.agent {
-            return self.call(agent, &json!({ "verb": args })).map(drop);
+            let request = json!({ "verb": args });
+            return if matches!(args, "keep" | "rollback") {
+                self.operate(agent, request)
+            } else {
+                self.call(agent, &request).map(drop)
+            };
         }
         if self.run_as_root(&format!("/run/system/bin/wrath {args}"))? {
             Ok(())
@@ -541,14 +648,20 @@ fn open_agent(starmole: &[String], name: &str) -> Result<Reached, String> {
     let output = opened.stdin.take().expect("piped");
     let mut reached = Reached {
         client: Client::new(Box::new(input), Box::new(output)),
-        _opened: Some(opened),
+        opened: Some(opened),
+        operations: false,
     };
     let mut protocol = None;
+    let mut operations = false;
     let ended = reached.client.call(&json!({ "verb": "hello" }), |said| {
         if let Said::Data(data) = said {
             protocol = data["protocol"].as_str().map(str::to_owned);
+            operations = data["verbs"]
+                .as_array()
+                .is_some_and(|verbs| verbs.iter().any(|verb| verb == "operation"));
         }
     });
+    reached.operations = operations;
     match (ended, protocol) {
         (Ok(ended), Some(protocol)) if ended.exit == 0 && protocol == crate::agent::PROTOCOL => {
             Ok(reached)
@@ -740,6 +853,7 @@ mod tests {
         fs::write(&wrath, format!("#!/bin/sh\necho \"did $1\"\nexit {exit}\n")).unwrap();
         fs::set_permissions(&wrath, fs::Permissions::from_mode(0o755)).unwrap();
         fs::create_dir_all(root.path().join("run")).unwrap();
+        crate::agent::tests::fake_systemd(root.path(), &system);
         std::os::unix::fs::symlink(&system, root.path().join("run/system")).unwrap();
         let machine_file = root.path().join(&crate::machine::MACHINE_FILE[1..]);
         fs::create_dir_all(machine_file.parent().unwrap()).unwrap();
@@ -763,7 +877,8 @@ mod tests {
         );
         remote.agent = Some(RefCell::new(Reached {
             client,
-            _opened: None,
+            opened: None,
+            operations: true,
         }));
         (root, remote)
     }
@@ -776,7 +891,16 @@ mod tests {
         assert_eq!(remote.running_built_from().unwrap(), None);
         assert!(remote.unfinished().unwrap().is_none());
         remote.hold_root().unwrap();
-        remote.wrath_as_root("keep").unwrap();
+        // A fake program another test's thread forked while it was being written can't run until
+        // that child execs, and the operation doesn't start; it's tried again.
+        let kept = std::iter::repeat_with(|| remote.wrath_as_root("keep"))
+            .take(5)
+            .find(|kept| {
+                !kept
+                    .as_ref()
+                    .is_err_and(|e| e.contains("didn't start") || e.contains("Text file busy"))
+            });
+        assert_eq!(kept, Some(Ok(())));
     }
 
     #[test]

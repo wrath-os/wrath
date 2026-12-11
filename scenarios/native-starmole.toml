@@ -15,12 +15,17 @@ steps = [
   { on = "server", run = "test -L /etc/starmole/config.toml && test -f /etc/starmole/cert && echo managed", stdout_contains = "managed" },
   { run = "timeout 30 starmole status 2>&1; echo status $?", stdout_contains = "status 0" },
   { run = "timeout 30 starmole id 2>&1; echo id $?", stdout_contains = "id 0" },
-  { run = "mkdir -p /tmp/net && cp /run/wrath-share/configs/native-starmole-laptop/test-keys/network.key /tmp/net/ && timeout 30 starmole net sign --config-dir /tmp/net --name laptop --tags admin $(starmole id | awk '/^node/ {print $2}') > /tmp/cert && echo signed", stdout_contains = "signed" },
+  { run = "mkdir -p /tmp/net && install -m 600 /run/wrath-share/configs/native-starmole-laptop/test-keys/network.key /tmp/net/ && timeout 30 starmole net sign --config-dir /tmp/net --name laptop --tags admin $(starmole id | awk '/^node/ {print $2}') > /tmp/cert && echo signed", stdout_contains = "signed" },
   { run = "timeout 60 starmole cert install - < /tmp/cert 2>&1; echo installed $?", stdout_contains = "installed 0" },
   { until = "timeout 20 starmole services server --json | grep -q wrath" },
   { cache_build = "scenarios/fixtures/native-starmole-server-changed" },
   { run = "wrath --source grapes=/run/system/grapes -C /run/wrath-share/configs/native-starmole-server-changed apply --host server -y > /tmp/apply.log 2>&1 && grep -q 'reaching server through starmole' /tmp/apply.log && echo applied; grep -v fetch /tmp/apply.log | tail -c 400", stdout_contains = "applied" },
   { on = "server", run = "cat /etc/hello", stdout_contains = "from the laptop" },
+  # The switch ran as an operation of its own, which restarting starmole and the agent's socket
+  # didn't stop, and the laptop reached the agent again to follow it to its end.
+  { run = "grep -o \"lost server's agent while it switched\" /tmp/apply.log", stdout_contains = "lost server's agent" },
+  { on = "server", run = "grep -l '\"verb\":\"apply\"' /wrath/operations/*.json | xargs grep -ho '\"state\":\"[a-z]*\"'", stdout_contains = "\"state\":\"succeeded\"" },
+  { on = "server", run = "systemctl show -p Environment starmole", stdout_contains = "CHANGED=1" },
   # The agent logs who called, by the identity starmole passed.
   { on = "server", run = "journalctl -b -t wrath --no-pager | grep -o 'laptop asked for apply'", stdout_contains = "laptop asked for apply" },
   { run = "wrath --source grapes=/run/system/grapes -C /run/wrath-share/configs/native-starmole-server-changed plan --host server 2>&1", stdout_contains = "no changes" },

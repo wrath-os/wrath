@@ -185,3 +185,12 @@ Each step has a test that fails before it and a scenario where it needs a machin
   at the option as `ctx.error` does and lets evaluation go on, and the `agent` module warns when
   a rule gives `push` or `*` to a tag. `wrath dev test --source` reaches the builds a scenario
   runs, so a scenario can test a wrath checkout against another store.
+- Step 2: `apply`, `keep` and `rollback` run as `wrath-op-ID` transient units with
+  `ExecStopPost=wrath agent --ended ID`, which ends the record in `/wrath/operations` from
+  `$SERVICE_RESULT` and `$EXIT_STATUS`. Both name the wrath by its store path, since the switch
+  moves `/run/system`. The agent follows the unit's journal to the caller, saying
+  `{"alive": true}` every few seconds, and sends the record last. `operation` (under `push`)
+  follows one again, skipping the lines the caller already has. `--host` sends an id with each
+  switch; when the stream goes quiet or breaks, it reaches the agent again and asks for the
+  operation. A starmole stream whose far end restarted doesn't always close, so silence counts
+  as a break. `native-starmole` restarts starmole and the agent's socket in its switch.

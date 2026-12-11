@@ -4,6 +4,7 @@
 //! The protocol, `wrath/agent/1`, is JSON lines. The caller sends a request, `{"verb": ...}` with
 //! the verb's fields, and reads back lines of output, `{"out": ...}` and `{"err": ...}`, and data,
 //! `{"data": ...}`, until `{"exit": N}`, with an `error` when the agent itself refused or failed.
+//! While it follows an operation it says `{"alive": true}` now and then, which callers skip.
 //! Requests follow one another until the caller closes the stream. `send` is followed by the
 //! archive in chunks, each a line with its length and then that many bytes, and a `0` line last.
 
@@ -12,7 +13,8 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wrath_build::store::{STORE_DIR, StorePath, is_entry};
@@ -20,6 +22,7 @@ use wrath_build::store::{STORE_DIR, StorePath, is_entry};
 use crate::activate::Unfinished;
 
 mod block;
+pub mod operation;
 
 pub const PROTOCOL: &str = "wrath/agent/1";
 
@@ -27,14 +30,14 @@ pub const PROTOCOL: &str = "wrath/agent/1";
 const ALLOW_FILE: &str = "etc/wrath/agent.json";
 
 /// The verbs that only read.
-const READING: &[&str] = &["facts", "status", "logs"];
+const READING: &[&str] = &["facts", "status", "logs", "operation"];
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
     "have", "send", "apply", "keep", "rollback", "reboot", "provide", "store",
 ];
-/// The verbs that run whatever system the caller chooses. The grant `push` gives them together,
-/// since whoever may do one of them is the machine's admin.
-const PUSHING: &[&str] = &["have", "send", "apply", "keep", "rollback"];
+/// The verbs that run whatever system the caller chooses, and follow what they started. The
+/// grant `push` gives them together, since whoever may do one of them is the machine's admin.
+const PUSHING: &[&str] = &["have", "send", "apply", "keep", "rollback", "operation"];
 
 /// What a rule names to allow `verb`.
 fn grant(verb: &str) -> &str {
@@ -44,6 +47,9 @@ fn grant(verb: &str) -> &str {
         verb
     }
 }
+
+/// How often following an operation looks at its record.
+const OPERATION_POLL: Duration = Duration::from_millis(100);
 
 /// The build records that come with sent store paths, kept beside the store.
 const RECORDS: &[&str] = &[
@@ -357,16 +363,14 @@ impl Agent {
                 let rest = io::copy(&mut chunks, &mut io::sink()).map_err(|e| e.to_string());
                 received.and(rest).map(|_| 0)
             }
-            "apply" => self.apply(request).map(|mut command| out.run(&mut command)),
-            "keep" => Ok(out.run(self.wrath().arg("keep"))),
-            "rollback" => {
-                let mut command = self.wrath();
-                command.arg("rollback");
-                if let Some(number) = request["generation"].as_u64() {
-                    command.arg(number.to_string());
+            "apply" | "keep" | "rollback" => self.operate(verb, request, out),
+            "operation" => match request["id"].as_str().filter(|id| operation::is_id(id)) {
+                Some(id) => {
+                    let skip = request["skip"].as_u64().unwrap_or(0);
+                    self.follow(id, usize::try_from(skip).unwrap_or(usize::MAX), out)
                 }
-                Ok(out.run(&mut command))
-            }
+                None => Err("`operation` names an operation's `id`".into()),
+            },
             // Followed logs never end by themselves, so they end when the caller goes.
             "logs" => self
                 .logs(request)
@@ -576,6 +580,118 @@ impl Agent {
             command.args(["--config-from", from]);
         }
         Ok(command)
+    }
+
+    /// Starts `verb`, a switch, as an operation and follows it to its end. When the request's
+    /// `id` names one already started, it follows that one and starts nothing, so a caller that
+    /// lost its connection can send the same request again.
+    fn operate(&self, verb: &str, request: &Value, out: &Out) -> Result<i32, String> {
+        let id = match request["id"].as_str() {
+            Some(id) if operation::is_id(id) => id.to_owned(),
+            Some(_) => {
+                return Err("an operation's `id` is letters, digits and dashes, at most 64".into());
+            }
+            None => operation::new_id(),
+        };
+        if operation::read(&self.root, &id).is_none() {
+            self.start(verb, &id, request, out)?;
+        }
+        self.follow(&id, 0, out)
+    }
+
+    /// Records operation `id` and starts it as a transient unit, which ends the record itself.
+    fn start(&self, verb: &str, id: &str, request: &Value, out: &Out) -> Result<(), String> {
+        let command = if verb == "apply" {
+            self.apply(request)?
+        } else {
+            // `keep` or `rollback`, to a generation when the request names one.
+            let mut command = self.wrath();
+            command.arg(verb);
+            if let Some(number) = request["generation"]
+                .as_u64()
+                .filter(|_| verb == "rollback")
+            {
+                command.arg(number.to_string());
+            }
+            command
+        };
+        // A switch moves `/run/system`, so the unit names the wrath it runs, the one that ends
+        // its record too, by its place in the store.
+        let wrath = fs::canonicalize(command.get_program())
+            .map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
+        let caller = self.caller.describe();
+        operation::write(&self.root, &operation::started(id, verb, &caller, request))?;
+        let mut run = self.systemd("systemd-run");
+        run.args(["--quiet", "--collect", "--service-type=exec"])
+            .arg(format!("--unit={}", operation::unit(id)))
+            .arg(format!("--setenv={}={caller}", crate::switching::CALLER))
+            .arg(format!(
+                "--property=ExecStopPost={} agent --ended {id}",
+                wrath.display()
+            ))
+            .arg("--")
+            .arg(&wrath)
+            .args(command.get_args());
+        let (exit, _) = out.run_capturing(&mut run);
+        if exit != 0 {
+            // What never started isn't an operation: the same id may start it again.
+            operation::forget(&self.root, id);
+            return Err(format!("operation {id} didn't start"));
+        }
+        Ok(())
+    }
+
+    /// Passes on what operation `id` prints, past its first `skip` lines, until it ends or the
+    /// caller goes, and then its record. Its exit status is the operation's.
+    fn follow(&self, id: &str, skip: usize, out: &Out) -> Result<i32, String> {
+        if operation::read(&self.root, id).is_none() {
+            return Err(format!("there's no operation {id}"));
+        }
+        let mut journal = self.systemd("journalctl");
+        journal
+            .args(["--follow", "--output=cat", "--lines=all", "--unit"])
+            .arg(operation::unit(id))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = journal
+            .spawn()
+            .map_err(|e| format!("cannot run journalctl: {e}"))?;
+        let lines = out.lines.clone();
+        let printed = child.stdout.take().expect("piped");
+        let passing = std::thread::spawn(move || {
+            for line in BufReader::new(printed)
+                .lines()
+                .map_while(Result::ok)
+                .skip(skip)
+            {
+                let _ = lines.send(json!({ "out": line }));
+            }
+        });
+        let mut polls = 0_u32;
+        let record = loop {
+            // A line now and then says the stream is alive while the operation is quiet.
+            polls += 1;
+            if polls.is_multiple_of(30) {
+                out.send(json!({ "alive": true }));
+            }
+            match operation::read(&self.root, id) {
+                Some(record) if operation::running(&record) && !out.is_gone() => {}
+                Some(record) => break record,
+                None => break json!({ "id": id, "state": "unknown" }),
+            }
+            std::thread::sleep(OPERATION_POLL);
+        };
+        // What the unit printed last can reach the journal after it ended.
+        std::thread::sleep(OPERATION_POLL * 4);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = passing.join();
+        let exit = record["exit"]
+            .as_i64()
+            .and_then(|exit| i32::try_from(exit).ok());
+        out.data(record);
+        Ok(exit.unwrap_or(1))
     }
 
     /// Fetches or builds the packages a request names with the running system's wrath, for the
@@ -843,6 +959,11 @@ impl Out {
         let _ = self.lines.send(line);
     }
 
+    /// Whether writing to the caller failed, so it's gone.
+    fn is_gone(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
+    }
+
     fn data(&self, data: Value) {
         self.send(json!({ "data": data }));
     }
@@ -966,11 +1087,17 @@ pub struct Ended {
 pub struct Client<R, W> {
     input: R,
     output: W,
+    /// When a line last came from the agent.
+    heard: Arc<Mutex<Instant>>,
 }
 
 impl<R: BufRead, W: Write> Client<R, W> {
     pub fn new(input: R, output: W) -> Self {
-        Self { input, output }
+        Self {
+            input,
+            output,
+            heard: Arc::new(Mutex::new(Instant::now())),
+        }
     }
 
     /// Sends `request` and hands each line said back to `each`, until the request ends.
@@ -998,6 +1125,11 @@ impl<R: BufRead, W: Write> Client<R, W> {
         self.replies(|_| {})
     }
 
+    /// When a line last came from the agent, which a watcher reads while a call waits.
+    pub fn heard(&self) -> Arc<Mutex<Instant>> {
+        Arc::clone(&self.heard)
+    }
+
     fn request(&mut self, request: &Value) -> Result<(), String> {
         writeln!(self.output, "{request}").map_err(gone)
     }
@@ -1008,6 +1140,9 @@ impl<R: BufRead, W: Write> Client<R, W> {
             line.clear();
             if self.input.read_line(&mut line).map_err(gone)? == 0 {
                 return Err("the agent closed the connection".into());
+            }
+            if let Ok(mut heard) = self.heard.lock() {
+                *heard = Instant::now();
             }
             let reply: Value = serde_json::from_str(&line)
                 .map_err(|e| format!("the agent said something unexpected: {e}"))?;
@@ -1149,7 +1284,7 @@ fn in_store(value: &Value) -> Option<StorePath> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
@@ -1169,7 +1304,32 @@ mod tests {
         std::os::unix::fs::symlink(&system, root.path().join("run/system")).unwrap();
         fs::create_dir_all(system.join("etc/wrath")).unwrap();
         fs::write(system.join("etc/wrath/model.json"), "{\"the\":\"model\"}").unwrap();
+        fake_systemd(root.path(), &system);
         root
+    }
+
+    /// `systemd-run` that writes down how it was run in `systemd-run.log`, runs what follows
+    /// `--` at once with what it prints kept as the journal would, and ends the operation's
+    /// record as its `ExecStopPost` would; and `journalctl` that prints what was kept.
+    pub(crate) fn fake_systemd(root: &Path, system: &Path) {
+        let bin = system.join("systemd/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let root = root.display();
+        let run = format!(
+            "#!/bin/sh\necho \"$*\" >> {root}/systemd-run.log\n\
+             for arg; do case $arg in --unit=*) unit=${{arg#--unit=}};; esac; done\n\
+             while [ \"$1\" != -- ]; do shift; done; shift\n\
+             \"$@\" > {root}/journal-$unit 2>&1; status=$?\n\
+             id=${{unit#wrath-op-}}; id=${{id%.service}}\n\
+             if [ $status = 0 ]; then state=succeeded; else state=failed; fi\n\
+             sed -i \"s/\\\"state\\\":\\\"running\\\"/\\\"state\\\":\\\"$state\\\",\\\"exit\\\":$status/\" \
+             {root}/wrath/operations/$id.json\n"
+        );
+        let journal = format!("#!/bin/sh\nfor arg; do unit=$arg; done\ncat {root}/journal-$unit\n");
+        for (name, script) in [("systemd-run", run), ("journalctl", journal)] {
+            fs::write(bin.join(name), script).unwrap();
+            fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     fn fake_wrath(system: &Path, exit: i32) {
@@ -1208,7 +1368,11 @@ mod tests {
             let ended = client.call(&request, |line| said.push(line)).unwrap();
             let busy = said
                 .iter()
-                .any(|line| matches!(line, Said::Err(text) if text.contains("Text file busy")));
+                .any(|line| matches!(line, Said::Err(text) if text.contains("Text file busy")))
+                || ended
+                    .error
+                    .as_ref()
+                    .is_some_and(|error| error.contains("Text file busy"));
             if !busy {
                 return (said, ended);
             }
@@ -1300,7 +1464,7 @@ mod tests {
             said,
             [Said::Data(json!({
                 "protocol": PROTOCOL,
-                "verbs": ["have", "send", "apply", "keep", "rollback"],
+                "verbs": ["operation", "have", "send", "apply", "keep", "rollback"],
             }))]
         );
         assert_eq!(call(&mut admin, json!({ "verb": "reboot" })).1.exit, 1);
@@ -1436,7 +1600,7 @@ mod tests {
         );
         assert!(said.contains(&Said::Out(format!(
             "{} try --yes --for 60s /wrath/store/{SYSTEM}",
-            wrath.display()
+            fs::canonicalize(&wrath).unwrap().display()
         ))));
         assert_eq!(ended.exit, 0);
     }
@@ -1499,6 +1663,74 @@ mod tests {
             let (_, ended) = call(&mut client, json!({ "verb": "apply", "system": system }));
             assert_eq!(ended.error.as_deref(), Some(error));
         }
+    }
+
+    #[test]
+    fn a_switch_runs_as_its_own_unit_with_a_record_and_the_same_id_runs_it_once() {
+        let root = machine();
+        let mut client = connect(root.path(), Opened::Root, None);
+        let request = json!({ "verb": "keep", "id": "retry-1" });
+        let (said, ended) = call(&mut client, request.clone());
+        assert_eq!(ended.exit, 3);
+        let ran = fs::read_to_string(root.path().join("systemd-run.log")).unwrap();
+        let wrath = fs::canonicalize(root.path().join("run/system/bin/wrath")).unwrap();
+        assert_eq!(
+            ran,
+            format!(
+                "--quiet --collect --service-type=exec --unit=wrath-op-retry-1.service \
+                 --setenv=WRATH_CALLER=root --property=ExecStopPost={wrath} agent --ended retry-1 \
+                 -- {wrath} keep\n",
+                wrath = wrath.display()
+            )
+        );
+        assert!(said.contains(&Said::Out(format!("{} keep", wrath.display()))));
+        let Some(Said::Data(record)) = said.last() else {
+            panic!("the record comes last: {said:?}");
+        };
+        assert_eq!(
+            (
+                &record["id"],
+                &record["verb"],
+                &record["state"],
+                &record["exit"]
+            ),
+            (
+                &json!("retry-1"),
+                &json!("keep"),
+                &json!("failed"),
+                &json!(3)
+            )
+        );
+
+        let (again, ended) = call(&mut client, request);
+        assert_eq!(ended.exit, 3);
+        assert_eq!(again, said);
+        let ran_again = fs::read_to_string(root.path().join("systemd-run.log")).unwrap();
+        assert_eq!(ran_again, ran, "the same id starts nothing");
+    }
+
+    #[test]
+    fn a_caller_that_lost_its_connection_reads_the_operation_past_what_it_saw() {
+        let root = machine();
+        let mut client = connect(root.path(), Opened::Root, None);
+        let (said, _) = call(&mut client, json!({ "verb": "keep", "id": "op1" }));
+        let (rest, ended) = call(
+            &mut client,
+            json!({ "verb": "operation", "id": "op1", "skip": 1 }),
+        );
+        assert_eq!(ended.exit, 3);
+        assert_eq!(rest.len(), said.len() - 1);
+        assert_eq!(rest.last(), said.last());
+
+        for (id, error) in [
+            (json!("nothing"), "there's no operation nothing"),
+            (json!("../x"), "`operation` names an operation's `id`"),
+        ] {
+            let (_, ended) = call(&mut client, json!({ "verb": "operation", "id": id }));
+            assert_eq!(ended.error.as_deref(), Some(error));
+        }
+        let (_, ended) = call(&mut client, json!({ "verb": "keep", "id": "a b" }));
+        assert!(ended.error.unwrap().contains("letters, digits and dashes"));
     }
 
     #[test]

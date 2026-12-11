@@ -394,6 +394,9 @@ enum Command {
         /// What opened the stream, and so who calls
         #[arg(long, value_enum, default_value = "root")]
         front: agent::Front,
+        /// Record how operation ID ended, as its unit's `ExecStopPost`
+        #[arg(long, hide = true, value_name = "ID")]
+        ended: Option<String>,
     },
     /// Set up a Linux machine without a wrath system for homes of their own: the store, wrath at
     /// /wrath/bin/wrath, the agent, and PATH. Run it with sudo; again to upgrade
@@ -1233,7 +1236,16 @@ fn run() -> ExitCode {
                 config().and_then(|config| print_apply_record(&config, &modules))
             }
         },
-        Command::Agent { front } => agent::run(front),
+        Command::Agent {
+            ended: Some(id), ..
+        } => agent::operation::end(
+            Path::new("/"),
+            &id,
+            std::env::var("SERVICE_RESULT").ok().as_deref(),
+            std::env::var("EXIT_STATUS").ok().as_deref(),
+        )
+        .map(|()| ExitCode::SUCCESS),
+        Command::Agent { front, .. } => agent::run(front),
         Command::Activate { system, mode, root } => {
             activate::activate(&system, mode, &root).map(|()| ExitCode::SUCCESS)
         }
