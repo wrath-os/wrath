@@ -248,6 +248,31 @@ Escape when tapped and Control when held:
 capslock = "overload(control, esc)"
 ```
 
+### Printers, smart cards and firmware
+
+```toml
+# Names such as printer.local, and printers and machines found on the network.
+[services.avahi]
+enable = true
+
+# Printing to printers that take PDF or IPP Everywhere, over the network or USB.
+[services.printing]
+enable = true
+
+# Smart cards and security keys, such as a YubiKey for GnuPG.
+[services.pcscd]
+enable = true
+
+# Firmware updates from the LVFS: `fwupdmgr refresh`, then `fwupdmgr update`.
+[services.fwupd]
+enable = true
+```
+
+Printing turns on avahi by itself. Add a printer with
+`sudo lpadmin -p office -E -v ipp://printer.local/ipp/print -m everywhere`, or from the web page
+at `http://localhost:631`. A printer that only takes raster formats, as some cheaper ones do,
+doesn't print yet.
+
 ## The firewall
 
 A firewall is on by default. It drops what comes in unless it's a reply, a ping, the bits IPv6
