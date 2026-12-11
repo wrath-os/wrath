@@ -1,0 +1,177 @@
+# 0057: The agent as a machine's API
+
+Status: proposed, 2026-12-11.
+
+## Context
+
+The agent (0047) answers `wrath/agent/1` over starmole, a local socket for people on the machine
+(0052) and SSH. It serves `facts`, `status`, `have`, `logs`, `send`, `apply`, `keep`, `rollback`,
+`reboot`, `provide` and `store`, and a read-only page for the starmole console. `[agent] allow`
+grants verbs by node, name, tag, user or group.
+
+design/fleet.md wants it to become a machine's whole API: what an API-only OS offers (apply,
+upgrade, reboot, logs, the kernel log, services, support bundles, typed state, lifecycle
+operations), with authority from what the repository says and signed releases, systemd doing the
+work, and nothing like a controller runtime on the machine. Looking at the agent with that in
+mind:
+
+1. `send` unpacks store paths under the names the archive gives, with no check that their content
+   matches, and moves build records (`fixed/`, `refs/`, `listings/`, `actions/`, `e2e/objects/`,
+   `builds/`) into `/wrath/work` with any name. The builder trusts a local `fixed/` record and
+   uses the address it names. So a caller granted only `send` can plant a record and a path that
+   a later build or upgrade runs as root. `send` and `apply` together are a root shell, which is
+   fine for an admin but leaves nothing between "read" and "root".
+2. A switch the agent starts is a child of the agent's unit. A switch that restarts starmole, the
+   network or the agent kills itself partway (0047, Open).
+3. The verbs are a fixed list in `agent.rs`. Module commands (0043) aren't built, so a module
+   can't offer an operation through the agent.
+4. `status --json` and `plan --json` carry no version, so nothing says when a reader written for
+   one wrath can't read another's.
+5. Reads are thin for diagnosing a machine: no plan, kernel log, unit list or support bundle.
+6. A server can't turn the remote agent off while keeping the local socket.
+
+No machine grants `send` today, so 1 is a hole in waiting.
+
+## Decision
+
+### Grants say how much power, verbs say what to do
+
+The rules name grants. Most are one verb; the ones that change what runs are grouped by how much
+they can do:
+
+| Grant | Verbs | Can |
+|---|---|---|
+| `facts`, `status`, `plan`, `logs`, `dmesg`, `units`, `bundle` | the same | Read |
+| `follow` | `follow` | Make the machine catch up with what it follows, as its upgrade timer would |
+| `reboot` | `reboot` | Reboot or soft reboot into what's already chosen |
+| `push` | `have`, `send`, `apply`, `keep`, `rollback` | Run any system: an admin |
+| `command:NAME` | `command` | Run one module command; `command:*` for all |
+| `provide`, `store` | the same | Local people only, as 0052 says |
+
+`follow` can only delay or hurry what the machine would do anyway: it decides what it moves to,
+from its own `[updates]`. Once signed releases exist, a signed rollback or wipe comes in under
+`follow` too, checked against the keys the machine lists, since a key a person holds is what
+authorizes it, not the caller. `keep` and `rollback` sit under `push` until then, because going
+back can bring back a vulnerable system.
+
+A rule that names `send` or `apply` is an error at evaluation, pointing at `push`. A rule that
+gives `push` or `*` to a tag gets a warning in the plan: whoever issues tags could hand out root.
+Name nodes, or a group signed in by a verifier you trust.
+
+### What `send` takes
+
+`send` belongs to `push`, so its caller may already run anything. It still checks what it can:
+each path whose name is a hash of its content (0048) is hashed after unpacking and refused when it
+doesn't match, so a broken or tampered transfer never lands under a name the store trusts. Build
+records come only with `send`. A machine that follows releases never needs them: it fetches from
+caches it trusts, and records come from their signed traces.
+
+### Switches outlive the call
+
+The agent starts every switch, `follow` and module operation as a transient unit,
+`systemd-run --unit=wrath-op-ID --collect`, outside the agent's own unit and outside anything a
+switch restarts. It writes an operation record before starting:
+
+```json
+{"version": 1, "id": "01JF...", "verb": "apply", "how": "now", "caller": "node:51f8...",
+ "system": "...-system", "started": "2026-12-11T10:00:00Z", "state": "running"}
+```
+
+in `/wrath/operations/ID.json`, which the unit updates with its state and exit status as it
+ends. The agent streams the unit's journal to the caller while the caller listens. A caller that
+loses the connection asks `operation` with the id and gets the record and the output so far. A
+request may carry its own `id`; the same id again answers with the existing record and starts
+nothing, so a retry after a dropped connection is harmless. One switch runs at a time, as today.
+
+This closes 0047's first open question, and the same records are fleet.md's operations.
+
+### Versioned contracts
+
+`status --json`, `plan --json`, `facts` and the operation record carry `"version": 1`. Adding a
+field keeps the version; removing one or changing what it means bumps it. `hello` says which
+versions the agent speaks, and wrath reads the current one and the one before. Golden files in
+the tests hold each shape, so a change to it shows in review.
+
+### Reads for diagnosing
+
+- `plan`: `plan --json` against what the machine follows, as the console page shows it.
+- `dmesg`: the kernel log for a boot, from the journal.
+- `units`: the unit list, as `systemctl list-units --output=json` gives it, or one unit's status
+  and its last lines.
+- `bundle`: a tar of status, the plan, facts, generations, failed units, and the journal and
+  kernel log of the last few boots. It holds what `model.json` holds, which hides private text,
+  and nothing from `/run/secrets` or a home.
+
+File reads and a shell stay with starmole's own `shell` and its policy, which settles 0047's
+second open question.
+
+Later, typed status the agent can watch: JSON files under `/run/wrath/status/KIND/` that
+reconcilers write, `get KIND` and `watch KIND` (inotify), each kind sensitive by default and
+granted on its own.
+
+### `follow`
+
+`follow` runs what the machine's upgrade timer runs, now, as an operation. Until signed releases
+exist, that means fetching its `updates.from` and applying as `[updates]` says, so a coordinator
+or a person can make a machine catch up without being able to choose what it runs. With signed
+releases, it looks for a newer one in its sources and applies it within the release's pacing
+unless asked to skip the slot, which only a person's signed request may.
+
+### Module commands
+
+0043's `ctx.command` gets built: the system lists its commands in
+`/run/system/etc/wrath/commands.json`, `wrath NAME` runs them on the machine, and the agent's
+`command` verb runs them for a caller with `command:NAME`, arguments passed as a list and never
+through a shell. A command the module marks `operation = True` runs as an operation, with an id
+and a record. A module can't give a command a built-in verb's name.
+
+### `[agent] expose`
+
+`expose = "remote"` (the default where starmole runs), `"local"` (only the socket on the machine,
+for `provide` and `store`) or `"off"`, which loses `provide` (0052) too.
+
+## In the core, and outside it
+
+Core, about 1500 lines: grants and the `send` check (200), operations and transient switches
+(400), versions and golden tests (150), `plan`, `dmesg`, `units` and `bundle` (250), `follow`
+(80), module commands in evaluation, the CLI and the agent (400), `expose` (40). What it lets go
+of: the agent running switches itself, and the per-verb rules for `send` and `apply`.
+
+grapes: the `agent` module's rules and `expose`, and modules marking their commands as
+operations.
+
+## Order
+
+Each step has a test that fails before it and a scenario where it needs a machine.
+
+1. Grants with `push`, and the `send` check. Done when a caller with only `follow` or reads is
+   refused `send`, and a tampered path named by its content is refused (unit tests in
+   `agent.rs`, the `native-starmole` scenario).
+2. Operations: transient switches, records, ids. Done when an apply that restarts starmole and
+   the agent's socket finishes, and the caller reads its record after reconnecting
+   (`native-starmole`); the same id twice runs once.
+3. Versioned `status --json`, `plan --json`, `facts`, with golden files.
+4. `plan`, `dmesg`, `units`, `bundle`. Done when a VM with a failing unit is diagnosed to it with
+   agent verbs only.
+5. `follow`.
+6. Module commands, on the machine and through the agent; the first one is `unlock enroll`.
+7. `expose`.
+8. Then, with design/fleet.md's later steps: `get` and `watch`, signed requests for rollback and
+   wipe, and an unprivileged front that parses requests with a root helper doing a fixed set of
+   actions.
+
+## Rejected
+
+- A gRPC API with roles in client certificates: authority comes from the repository and from
+  signatures, and JSON lines over starmole already work with every client wrath has.
+- A store of typed resources with controllers on the machine. systemd runs things; reconcilers
+  are ordinary services a module ships, writing status files.
+- Applying a configuration sent through the agent. Intent lives in git; the agent moves a machine
+  between systems someone built or signed.
+- Writing files through the agent.
+
+## Open
+
+- Whether soft reboot is a grant of its own.
+- How long operation records are kept, and whether `clean` prunes them.
+- The signed request's format, shared with releases once those exist.
