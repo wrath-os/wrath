@@ -30,5 +30,7 @@ steps = [
   { run = "cat /etc/hello; wrath status | grep -o 'running generation 3'", stdout_contains = "booted\nrunning generation 3" },
   # What an upgrade that worked runs after it: generations before the current one go.
   { run = "wrath clean --yes --keep 0 2>&1 | grep -o 'removes generations 1, 2'; wrath history | grep -c ' model '; test -x /run/system/bin/wrath && echo still runs", stdout_contains = "removes generations 1, 2\n1\nstill runs" },
+  # Through the agent, `follow` runs what the upgrade timer runs, as an operation of its own.
+  { run = '''printf '{"verb":"follow","id":"caught-up"}\n' | wrath agent >/dev/null; grep -o '"verb":"follow"' /wrath/operations/caught-up.json; journalctl --no-pager -u wrath-op-caught-up | grep -o 'apply --automatic' | head -n 1''', stdout_contains = "\"verb\":\"follow\"\napply --automatic" },
 ]
 timeout_secs = 900

@@ -205,3 +205,7 @@ Each step has a test that fails before it and a scenario where it needs a machin
   `systemctl list-units --output=json`; with one, its status, ending with 0 when it failed, since
   that's the answer. `native-starmole` gives the server a unit that fails, and the laptop finds
   it with `units`, the unit's status, `dmesg` and `bundle` over `starmole open --stdio`.
+- Step 5: `follow` runs `wrath apply --automatic`, what `wrath-upgrade.service` runs, as an
+  operation, so the machine moves to what its own `[updates]` say and the caller chooses nothing.
+  Whoever may `follow` may also follow an `operation` again. `native-follow` runs it through
+  `wrath agent`.

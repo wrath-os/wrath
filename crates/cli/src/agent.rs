@@ -43,7 +43,7 @@ const READING: &[&str] = &[
 ];
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
-    "have", "send", "apply", "keep", "rollback", "reboot", "provide", "store",
+    "have", "send", "apply", "keep", "rollback", "follow", "reboot", "provide", "store",
 ];
 /// The verbs that run whatever system the caller chooses, and follow what they started. The
 /// grant `push` gives them together, since whoever may do one of them is the machine's admin.
@@ -377,7 +377,7 @@ impl Agent {
                 let rest = io::copy(&mut chunks, &mut io::sink()).map_err(|e| e.to_string());
                 received.and(rest).map(|_| 0)
             }
-            "apply" | "keep" | "rollback" => self.operate(verb, request, out),
+            "apply" | "keep" | "rollback" | "follow" => self.operate(verb, request, out),
             "operation" => match request["id"].as_str().filter(|id| operation::is_id(id)) {
                 Some(id) => {
                     let skip = request["skip"].as_u64().unwrap_or(0);
@@ -430,10 +430,12 @@ impl Agent {
         self.caller.root
             || self.rules.iter().any(|rule| {
                 self.caller.is(&rule.from)
-                    && rule
-                        .verbs
-                        .iter()
-                        .any(|allowed| allowed == "*" || allowed == grant(verb))
+                    && rule.verbs.iter().any(|allowed| {
+                        allowed == "*"
+                            || allowed == grant(verb)
+                            // Whoever may start an operation may follow it again.
+                            || (verb == "operation" && allowed == "follow")
+                    })
             })
     }
 
@@ -628,6 +630,12 @@ impl Agent {
     fn start(&self, verb: &str, id: &str, request: &Value, out: &Out) -> Result<(), String> {
         let command = if verb == "apply" {
             self.apply(request)?
+        } else if verb == "follow" {
+            // What the upgrade timer runs: catching up with what the machine follows, as its own
+            // configuration says, whoever asks.
+            let mut command = self.wrath();
+            command.args(["apply", "--automatic"]);
+            command
         } else {
             // `keep` or `rollback`, to a generation when the request names one.
             let mut command = self.wrath();
@@ -1749,6 +1757,30 @@ pub(crate) mod tests {
         assert_eq!(again, said);
         let ran_again = fs::read_to_string(root.path().join("systemd-run.log")).unwrap();
         assert_eq!(ran_again, ran, "the same id starts nothing");
+    }
+
+    #[test]
+    fn follow_catches_up_as_the_upgrade_timer_would_and_gives_nothing_more() {
+        let root = machine();
+        allow(
+            root.path(),
+            json!([{ "from": "tag:ci", "verbs": ["follow", "status"] }]),
+        );
+        let mut ci = connect(root.path(), Opened::Starmole, laptop(&["ci"], &[]));
+        let (said, ended) = call(&mut ci, json!({ "verb": "follow" }));
+        assert_eq!(ended.exit, 3);
+        let wrath = fs::canonicalize(root.path().join("run/system/bin/wrath")).unwrap();
+        assert!(said.contains(&Said::Out(format!("{} apply --automatic", wrath.display()))));
+        let Some(Said::Data(record)) = said.last() else {
+            panic!("the record comes last: {said:?}");
+        };
+        assert_eq!(record["verb"], "follow");
+        for verb in ["send", "apply", "keep", "rollback", "reboot"] {
+            let (_, ended) = call(&mut ci, json!({ "verb": verb }));
+            assert_eq!(ended.exit, 1, "{verb}");
+        }
+        let again = json!({ "verb": "operation", "id": record["id"] });
+        assert_eq!(call(&mut ci, again).0.last(), said.last());
     }
 
     #[test]
