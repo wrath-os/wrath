@@ -11,10 +11,17 @@ packages = ["ripgrep", "helix", "jq"]
 [environment]
 EDITOR = "hx"
 
-[programs.git]
-enable = true
+# Who you are to git and Jujutsu, unless their own settings say otherwise.
+[identity]
 name = "Ada Lovelace"
 email = "ada@example.org"
+
+# In repositories under ~/work, another email; the name stays.
+[identity.repositories."~/work"]
+email = "ada@analytical.example"
+
+[programs.git]
+enable = true
 
 [files."~/.config/helix/config.toml"]
 format = "toml"
