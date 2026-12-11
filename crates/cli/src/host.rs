@@ -190,9 +190,12 @@ impl Remote {
     /// What the machine's agent says the caller plans against.
     fn facts(&self, agent: &RefCell<Reached>) -> Result<Value, String> {
         let data = self.call(agent, &json!({ "verb": "facts" }))?;
-        data.into_iter()
+        let facts = data
+            .into_iter()
             .next()
-            .ok_or_else(|| format!("{}: the agent sent no facts", self.name))
+            .ok_or_else(|| format!("{}: the agent sent no facts", self.name))?;
+        readable(&facts).map_err(|e| format!("{}: {e}", self.name))?;
+        Ok(facts)
     }
 
     /// A fact the agent sent as text, when there is one.
@@ -700,6 +703,24 @@ fn pack(
         .map_err(|e| format!("cannot run tar: {e}"))
 }
 
+/// Whether this wrath reads `value`, which says its `format`: this wrath's, or the one before.
+/// An agent from before formats sends none, which reads as the first.
+fn readable(value: &Value) -> Result<(), String> {
+    let ours = u64::from(generations::JSON_FORMAT);
+    let theirs = value["format"].as_u64().unwrap_or(1);
+    if theirs > ours {
+        Err(format!(
+            "its wrath speaks format {theirs}, newer than this one's {ours}; update wrath here"
+        ))
+    } else if theirs + 1 < ours {
+        Err(format!(
+            "its wrath speaks format {theirs}, older than this one reads; update wrath there"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// The agent's request to switch to `system`, already in its store, as `how` says.
 fn apply_request(system: &StorePath, how: Switch) -> Value {
     let mut request = match how {
@@ -914,6 +935,15 @@ mod tests {
             remote.wrath_as_root("shell"),
             Err("w-01@here: there's no verb `shell`".into())
         );
+    }
+
+    #[test]
+    fn facts_are_read_in_this_wraths_format_or_the_one_before() {
+        let ours = u64::from(generations::JSON_FORMAT);
+        assert!(readable(&json!({ "format": ours })).is_ok());
+        assert!(readable(&json!({})).is_ok());
+        let newer = readable(&json!({ "format": ours + 1 })).unwrap_err();
+        assert!(newer.contains("update wrath here"), "{newer}");
     }
 
     #[test]

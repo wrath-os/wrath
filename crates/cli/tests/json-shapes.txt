@@ -1,0 +1,27 @@
+# The shape of what `plan --json` prints, and the fields of `status --json`. A test holds wrath to it:
+# a field that goes or changes meaning raises JSON_FORMAT, which `format` says.
+format = 1
+plan.against: string
+plan.changes[]
+plan.changes[].details[]
+plan.changes[].details[]: string
+plan.changes[].kind: string
+plan.changes[].name: string
+plan.changes[].section: string
+plan.changes[].tier: string
+plan.format: number
+plan.model: string
+plan.tier: string
+status.boot_failed
+status.boots_next
+status.format
+status.from
+status.generation
+status.locked
+status.matches
+status.model
+status.replaced_home_files
+status.running
+status.trying
+status.trying_boot
+status.upgrade

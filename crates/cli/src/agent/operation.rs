@@ -12,9 +12,6 @@ use serde_json::{Value, json};
 /// Where the records are, one `ID.json` each.
 pub const DIR: &str = "/wrath/operations";
 
-/// The version of the record's shape.
-const VERSION: u64 = 1;
-
 /// Whether `id` can name an operation: letters, digits and dashes, at most 64.
 pub fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -42,7 +39,7 @@ fn path(root: &Path, id: &str) -> PathBuf {
 /// The record of a running operation, before its unit starts.
 pub fn started(id: &str, verb: &str, caller: &str, details: &Value) -> Value {
     let mut record = json!({
-        "version": VERSION,
+        "format": crate::generations::JSON_FORMAT,
         "id": id,
         "verb": verb,
         "caller": caller,
@@ -136,7 +133,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let details = json!({ "how": "now", "system": "abc-system", "seconds": 60 });
         let record = started("op1", "apply", "node:51f8", &details);
-        assert_eq!(record["version"], 1);
+        assert_eq!(record["format"], 1);
         assert_eq!(record["system"], "abc-system");
         assert!(record["seconds"].is_null());
         write(root.path(), &record).unwrap();

@@ -344,7 +344,11 @@ impl Agent {
         self.log(verb, "");
         let answered = match verb {
             "hello" => {
-                out.data(json!({ "protocol": PROTOCOL, "verbs": self.allowed_verbs() }));
+                out.data(json!({
+                    "protocol": PROTOCOL,
+                    "format": crate::generations::JSON_FORMAT,
+                    "verbs": self.allowed_verbs(),
+                }));
                 Ok(0)
             }
             "facts" => {
@@ -479,6 +483,7 @@ impl Agent {
             .and_then(|from| self.store_entry(from))
             .and_then(|entry| self.read(&format!("{STORE_DIR}/{entry}/etc/wrath/model.json")));
         json!({
+            "format": crate::generations::JSON_FORMAT,
             "protocol": PROTOCOL,
             "machine": self.read(crate::machine::MACHINE_FILE),
             "running": running.map(|path| path.display().to_string()),
@@ -1437,7 +1442,7 @@ pub(crate) mod tests {
         assert_eq!(
             said,
             [Said::Data(
-                json!({ "protocol": PROTOCOL, "verbs": ["facts", "status"] })
+                json!({ "protocol": PROTOCOL, "format": 1, "verbs": ["facts", "status"] })
             )]
         );
 
@@ -1464,6 +1469,7 @@ pub(crate) mod tests {
             said,
             [Said::Data(json!({
                 "protocol": PROTOCOL,
+                "format": 1,
                 "verbs": ["operation", "have", "send", "apply", "keep", "rollback"],
             }))]
         );
@@ -1487,7 +1493,9 @@ pub(crate) mod tests {
         let (said, _) = call(&mut client, json!({ "verb": "hello" }));
         assert_eq!(
             said,
-            [Said::Data(json!({ "protocol": PROTOCOL, "verbs": [] }))]
+            [Said::Data(
+                json!({ "protocol": PROTOCOL, "format": 1, "verbs": [] })
+            )]
         );
         assert_eq!(call(&mut client, json!({ "verb": "facts" })).1.exit, 1);
     }
@@ -1535,6 +1543,7 @@ pub(crate) mod tests {
         assert!(facts["running"].as_str().unwrap().ends_with("-running"));
         assert_eq!(facts["machine"], Value::Null);
         assert_eq!(facts["unfinished"], Value::Null);
+        assert_eq!(facts["format"], crate::generations::JSON_FORMAT);
     }
 
     /// An archive as `--host` sends it: a system in `store`, and a record of its build.

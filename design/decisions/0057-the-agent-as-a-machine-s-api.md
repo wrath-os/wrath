@@ -25,8 +25,9 @@ mind:
    network or the agent kills itself partway (0047, Open).
 3. The verbs are a fixed list in `agent.rs`. Module commands (0043) aren't built, so a module
    can't offer an operation through the agent.
-4. `status --json` and `plan --json` carry no version, so nothing says when a reader written for
-   one wrath can't read another's.
+4. `status --json` and `plan --json` say their `format`, but `facts` and the agent's answers
+   don't, and no test holds the shapes, so nothing says when a reader written for one wrath
+   can't read another's.
 5. Reads are thin for diagnosing a machine: no plan, kernel log, unit list or support bundle.
 6. A server can't turn the remote agent off while keeping the local socket.
 
@@ -73,7 +74,7 @@ The agent starts every switch, `follow` and module operation as a transient unit
 switch restarts. It writes an operation record before starting:
 
 ```json
-{"version": 1, "id": "01JF...", "verb": "apply", "how": "now", "caller": "node:51f8...",
+{"format": 1, "id": "01JF...", "verb": "apply", "how": "now", "caller": "node:51f8...",
  "system": "...-system", "started": "2026-12-11T10:00:00Z", "state": "running"}
 ```
 
@@ -87,10 +88,10 @@ This closes 0047's first open question, and the same records are fleet.md's oper
 
 ### Versioned contracts
 
-`status --json`, `plan --json`, `facts` and the operation record carry `"version": 1`. Adding a
-field keeps the version; removing one or changing what it means bumps it. `hello` says which
-versions the agent speaks, and wrath reads the current one and the one before. Golden files in
-the tests hold each shape, so a change to it shows in review.
+`status --json` and `plan --json` already carry `"format": 1`; `facts`, `hello` and the operation
+record carry it too. Adding a field keeps the format; removing one or changing what it means
+raises it. wrath reads the current format and the one before. A golden file holds the shapes, so
+a change to one shows in review.
 
 ### Reads for diagnosing
 
@@ -133,7 +134,7 @@ for `provide` and `store`) or `"off"`, which loses `provide` (0052) too.
 ## In the core, and outside it
 
 Core, about 1500 lines: grants and the `send` check (200), operations and transient switches
-(400), versions and golden tests (150), `plan`, `dmesg`, `units` and `bundle` (250), `follow`
+(400), formats and golden tests (150), `plan`, `dmesg`, `units` and `bundle` (250), `follow`
 (80), module commands in evaluation, the CLI and the agent (400), `expose` (40). What it lets go
 of: the agent running switches itself, and the per-verb rules for `send` and `apply`.
 
@@ -194,3 +195,7 @@ Each step has a test that fails before it and a scenario where it needs a machin
   switch; when the stream goes quiet or breaks, it reaches the agent again and asks for the
   operation. A starmole stream whose far end restarted doesn't always close, so silence counts
   as a break. `native-starmole` restarts starmole and the agent's socket in its switch.
+- Step 3: `facts`, `hello` and the operation record carry `format`, as `status --json` and
+  `plan --json` did, and `--host` refuses facts in a format newer than its own, or more than one
+  older. `crates/cli/tests/json-shapes.txt` holds the shape of `plan --json` and the fields of
+  `status --json`, blessed with `WRATH_BLESS=1`.
