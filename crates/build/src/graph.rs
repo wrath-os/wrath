@@ -1514,6 +1514,7 @@ fn lower<'a>(
             SYSTEM_UNITS,
         )?);
     }
+    actions.extend(command_actions(model, packages, &mut missing)?);
     for (user, home) in model["homes"].as_object().into_iter().flatten() {
         actions.extend(home_actions(
             lab,
@@ -1673,6 +1674,69 @@ struct Lowered<'a> {
     unfound: Vec<String>,
     /// What modules say a package must ship that none the system has does, each with why.
     unmet: Vec<String>,
+}
+
+/// Where the system keeps the commands modules add, and what `wrath` reads to find them.
+pub const COMMANDS_DIR: &str = "etc/wrath/commands";
+pub const COMMANDS: &str = "etc/wrath/commands.json";
+
+/// The commands modules add: each one's program and input, and [`COMMANDS`], which lists them with
+/// the `PATH` each runs with, of only the packages it uses.
+fn command_actions<'a>(
+    model: &Value,
+    packages: &'a Packages,
+    missing: &mut impl FnMut(&str),
+) -> Result<Vec<Action<'a>>, String> {
+    let mut actions = Vec::new();
+    let mut listed = Map::new();
+    let mut ids = BTreeSet::new();
+    for (name, command) in model["commands"].as_object().into_iter().flatten() {
+        let origin = format!("commands.{name}");
+        let file = format!("{COMMANDS_DIR}/{}", name.replace(' ', "-"));
+        let input = format!("{file}.json");
+        let program = str_field(&command["text"], "command's program")?;
+        actions.push(text(
+            &origin,
+            &file,
+            0o755,
+            program.to_owned(),
+            &[],
+            packages,
+        )?);
+        actions.push(text(
+            &origin,
+            &input,
+            0o644,
+            format!("{}\n", command["input"]),
+            &[],
+            packages,
+        )?);
+        let mut path = Vec::new();
+        for id in command["uses"].as_array().into_iter().flatten() {
+            let id = str_field(id, "package")?;
+            match packages.get_key_value(id) {
+                Some((id, _)) => {
+                    path.push(format!("@{id}@/bin"));
+                    ids.insert(id.as_str());
+                }
+                None => missing(id),
+            }
+        }
+        listed.insert(
+            name.clone(),
+            json!({
+                "module": command["module"], "doc": command["doc"], "root": command["root"],
+                "operation": command["operation"], "run": file, "input": input,
+                "path": path.join(":"),
+            }),
+        );
+    }
+    if !listed.is_empty() {
+        let ids: Vec<&str> = ids.into_iter().collect();
+        let list = format!("{}\n", Value::Object(listed));
+        actions.push(text("commands", COMMANDS, 0o644, list, &ids, packages)?);
+    }
+    Ok(actions)
 }
 
 /// The recipes for the model's packages, and the names no recipe builds, each once.
@@ -3136,6 +3200,13 @@ fn system_packages(model: &Value) -> Vec<String> {
         .collect();
     ids.extend(strings(&model["packages"]));
     ids.extend(strings(&model["service_packages"]));
+    for command in model["commands"]
+        .as_object()
+        .into_iter()
+        .flat_map(|commands| commands.values())
+    {
+        ids.extend(strings(&command["uses"]));
+    }
     for home in model["homes"]
         .as_object()
         .into_iter()
@@ -3737,6 +3808,46 @@ mod tests {
         fs::write(applications.join("web.desktop"), "[Desktop Entry]\n").unwrap();
         let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
         assert!(lowered.unmet.is_empty(), "{:?}", lowered.unmet);
+    }
+
+    #[test]
+    fn a_command_gets_its_program_its_input_and_a_path_of_only_what_it_uses() {
+        let (_dir, lab, packages) = setup();
+        let mut model = model(80, false);
+        model["commands"] = json!({"disks enroll": {
+            "module": "disks", "doc": "Enroll again.", "text": "#!/bin/sh\n",
+            "uses": ["systemd", "nothing"], "input": {"host": "box"}, "root": true,
+            "operation": false,
+        }});
+        let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
+        assert!(
+            lowered.skipped.contains(&"nothing".to_owned()),
+            "{:?}",
+            lowered.skipped
+        );
+        let record = |path: &str| {
+            let action = lowered
+                .actions
+                .iter()
+                .find(|action| action.record["path"] == path);
+            &action
+                .unwrap_or_else(|| panic!("nothing makes {path}"))
+                .record
+        };
+        assert_eq!(record("etc/wrath/commands/disks-enroll")["mode"], 0o755);
+        let input = record("etc/wrath/commands/disks-enroll.json");
+        assert_eq!(input["template"], "{\"host\":\"box\"}\n");
+        let listed = record(COMMANDS);
+        assert!(listed["deps"].get("systemd").is_some(), "{listed}");
+        let list: Value = serde_json::from_str(listed["template"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            list["disks enroll"],
+            json!({
+                "module": "disks", "doc": "Enroll again.", "root": true, "operation": false,
+                "run": "etc/wrath/commands/disks-enroll",
+                "input": "etc/wrath/commands/disks-enroll.json", "path": "@systemd@/bin",
+            })
+        );
     }
 
     #[test]

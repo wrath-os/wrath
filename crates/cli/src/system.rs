@@ -131,6 +131,10 @@ fn evaluate_with(
         modules: &modules,
     })
     .map_err(|e| e.to_string())?;
+    let mistakes = crate::commands::mistakes(&evaluation, &crate::builtin_commands());
+    if !mistakes.is_empty() {
+        return Err(wrath_eval::render(&mistakes, evaluation.sources()));
+    }
     crate::cache::use_configured(evaluation.declared_caches(), config.dir());
     Ok(evaluation)
 }

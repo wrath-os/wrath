@@ -385,6 +385,13 @@ pub fn plan(before: &Model, after: &Model) -> Plan {
         };
         (details, Some(Tier::Live))
     }));
+    files.extend(diff(&commands(before), &commands(after), |old, new| {
+        let details = match (old, new) {
+            (None, Some(command)) => vec![format!("from the `{}` module", command.module)],
+            _ => Vec::new(),
+        };
+        (details, Some(Tier::Live))
+    }));
     files.extend(diff_with_names(
         &home_files(before),
         &home_files(after),
@@ -780,6 +787,15 @@ fn units(model: &Model) -> BTreeMap<String, &Unit> {
         .iter()
         .map(|(name, unit)| (name.clone(), unit))
         .chain(users)
+        .collect()
+}
+
+/// The commands modules add, by how they run, such as `wrath unlock enroll`.
+fn commands(model: &Model) -> BTreeMap<String, &crate::Command> {
+    model
+        .commands
+        .iter()
+        .map(|(name, command)| (format!("wrath {name}"), command))
         .collect()
 }
 

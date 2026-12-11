@@ -43,7 +43,7 @@ const READING: &[&str] = &[
 ];
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
-    "have", "send", "apply", "keep", "rollback", "follow", "reboot", "provide", "store",
+    "have", "send", "apply", "keep", "rollback", "follow", "reboot", "provide", "store", "command",
 ];
 /// The verbs that run whatever system the caller chooses, and follow what they started. The
 /// grant `push` gives them together, since whoever may do one of them is the machine's admin.
@@ -342,16 +342,21 @@ impl Agent {
         out: &mut Out,
     ) -> (i32, Option<String>) {
         let verb = request["verb"].as_str().unwrap_or_default();
+        // Each of the commands modules add is allowed by its own name.
+        let asked = match verb {
+            "command" => format!("command:{}", request["name"].as_str().unwrap_or_default()),
+            _ => verb.to_owned(),
+        };
         if verb != "hello" {
             if !READING.contains(&verb) && !CHANGING.contains(&verb) {
                 return (2, Some(format!("there's no verb `{verb}`")));
             }
-            if !self.allows(verb) {
-                self.log(verb, "refused");
-                return (1, Some(self.refusal(verb)));
+            if !self.allows(&asked) {
+                self.log(&asked, "refused");
+                return (1, Some(self.refusal(&asked)));
             }
         }
-        self.log(verb, "");
+        self.log(&asked, "");
         let answered = match verb {
             "hello" => {
                 out.data(json!({
@@ -409,6 +414,11 @@ impl Agent {
             }
             "provide" => self.provide(request, out),
             "store" => self.store(request, out),
+            "command" => match self.module_command(request) {
+                Ok((_, true)) => self.operate(verb, request, out),
+                Ok((mut command, false)) => Ok(out.run(&mut command)),
+                Err(e) => Err(e),
+            },
             _ => unreachable!("checked above"),
         };
         match answered {
@@ -435,6 +445,8 @@ impl Agent {
                             || allowed == grant(verb)
                             // Whoever may start an operation may follow it again.
                             || (verb == "operation" && allowed == "follow")
+                            // Whoever may run one command a module adds is told there are some.
+                            || (verb == "command" && allowed.starts_with("command:"))
                     })
             })
     }
@@ -630,6 +642,8 @@ impl Agent {
     fn start(&self, verb: &str, id: &str, request: &Value, out: &Out) -> Result<(), String> {
         let command = if verb == "apply" {
             self.apply(request)?
+        } else if verb == "command" {
+            self.module_command(request)?.0
         } else if verb == "follow" {
             // What the upgrade timer runs: catching up with what the machine follows, as its own
             // configuration says, whoever asks.
@@ -672,6 +686,31 @@ impl Agent {
             return Err(format!("operation {id} didn't start"));
         }
         Ok(())
+    }
+
+    /// The command line that runs the command a module adds that `request` names, with its `args`,
+    /// which never go through a shell, and whether the module says it runs as an operation.
+    fn module_command(&self, request: &Value) -> Result<(Command, bool), String> {
+        let name = request["name"]
+            .as_str()
+            .ok_or("`command` takes a command's `name`")?;
+        let system = self.path("/run/system");
+        let system = fs::canonicalize(&system).map_err(|e| format!("{}: {e}", system.display()))?;
+        let listed = crate::commands::listed(&system)?;
+        let listed = listed
+            .get(name)
+            .ok_or_else(|| format!("there's no command `{name}` here"))?;
+        let args: Vec<&str> = match &request["args"] {
+            Value::Null => Vec::new(),
+            Value::Array(args) => args
+                .iter()
+                .map(|arg| arg.as_str().ok_or("a command's `args` are strings"))
+                .collect::<Result<_, _>>()?,
+            _ => return Err("a command's `args` are a list of strings".into()),
+        };
+        let mut command = self.wrath();
+        command.args(name.split(' ')).args(args);
+        Ok((command, listed.operation))
     }
 
     /// Passes on what operation `id` prints, past its first `skip` lines, until it ends or the
@@ -1757,6 +1796,62 @@ pub(crate) mod tests {
         assert_eq!(again, said);
         let ran_again = fs::read_to_string(root.path().join("systemd-run.log")).unwrap();
         assert_eq!(ran_again, ran, "the same id starts nothing");
+    }
+
+    #[test]
+    fn a_command_a_module_adds_runs_for_whoever_may_run_it_by_name() {
+        let root = machine();
+        let system = fs::canonicalize(root.path().join("run/system")).unwrap();
+        let listed = |operation: bool| json!({ "module": "disks", "operation": operation });
+        let commands = json!({ "disks enroll": listed(false), "disks wipe": listed(true) });
+        fs::write(
+            system.join(wrath_build::graph::COMMANDS),
+            commands.to_string(),
+        )
+        .unwrap();
+        allow(
+            root.path(),
+            json!([{ "from": "tag:ci", "verbs": ["command:disks enroll", "status"] }]),
+        );
+        let mut ci = connect(root.path(), Opened::Starmole, laptop(&["ci"], &[]));
+        let wrath = root.path().join("run/system/bin/wrath");
+        let ask =
+            |name: &str, args: Value| json!({ "verb": "command", "name": name, "args": args });
+
+        let (said, ended) = call(
+            &mut ci,
+            ask("disks enroll", json!(["--now", "a b; reboot"])),
+        );
+        assert_eq!(ended.exit, 3, "the command's own exit");
+        let ran = format!("{} disks enroll --now a b; reboot", wrath.display());
+        assert!(said.contains(&Said::Out(ran)), "{said:?}");
+        let (_, ended) = call(&mut ci, ask("disks enroll", json!("--now")));
+        assert_eq!(
+            ended.error.as_deref(),
+            Some("a command's `args` are a list of strings")
+        );
+
+        let (_, ended) = call(&mut ci, ask("disks wipe", Value::Null));
+        assert_eq!(ended.exit, 1);
+        let refused = ended.error.unwrap();
+        assert!(
+            refused.contains("verbs = [\"command:disks wipe\"]"),
+            "{refused}"
+        );
+        let (said, _) = call(&mut ci, json!({ "verb": "hello" }));
+        assert!(format!("{said:?}").contains("\"command\""), "{said:?}");
+
+        let mut admin = connect(root.path(), Opened::Root, None);
+        let (said, ended) = call(&mut admin, ask("disks wipe", Value::Null));
+        let Some(Said::Data(record)) = said.last() else {
+            panic!("an operation ends with its record: {said:?}");
+        };
+        assert_eq!((record["verb"].as_str(), ended.exit), (Some("command"), 3));
+        let (_, ended) = call(&mut admin, ask("disks gone", Value::Null));
+        assert_eq!(
+            ended.error.as_deref(),
+            Some("there's no command `disks gone` here")
+        );
     }
 
     #[test]

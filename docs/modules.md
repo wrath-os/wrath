@@ -95,6 +95,7 @@ values is an error, a `set` gets both files' items, and so on. `doc` shows up in
 | `ctx.warn(option, message)` | the same as a warning, and the render goes on |
 | `ctx.wrapper(name, source = ...)` | a setuid copy in `/run/wrath/wrappers/bin` |
 | `ctx.secret(name, ...)` | a secret decrypted on the machine |
+| `ctx.command(name, run = ...)` | a command for `wrath`, see below |
 
 `formats.json`, `formats.toml` and `formats.systemd` turn a dict into a file's text, and
 `lines([...])` joins lines with a newline after each.
@@ -110,6 +111,36 @@ Fields taken from what `ctx.read` returns are checked the same way. In the motd 
 `cfg["txet"]` is an error when the module loads, even with motd off, because `motd` has no such
 field. That works for a read with a literal path, indexed with literal keys or `.get("key")`,
 directly or through a name assigned once.
+
+### Commands
+
+A module can add a command to `wrath`, for something a person does now and then that belongs
+next to the module's options. The restic module adds `wrath backup now`:
+
+```python
+ctx.command(
+    "backup now",
+    run = "restic/now.sh",
+    uses = ["jq", "systemd"],
+    input = {"backups": sorted(backups.keys())},
+    root = True,
+    operation = True,
+    doc = "Run the backups now, or only those named, and wait for them to end.",
+)
+```
+
+`run` is a script beside the module, starting with `#!`. It runs with a `PATH` of only the
+packages in `uses`, so what it calls is what it lists, on every machine. `input` is what the
+module read, as JSON in the file `$WRATH_INPUT` names, so the script never parses the
+configuration. Everything after the command's name on the command line goes to the script.
+
+`root` says it needs root: without it, `wrath` says to use sudo and runs nothing. `doc` is the line
+`wrath --help` shows. A command can't start with one of wrath's own commands, and two modules
+can't add the same one.
+
+The machine's agent runs a command for a caller whose rule allows `command:backup now`, with the
+arguments as a list that never goes through a shell. `operation = True` runs it the way agent
+switches run: in a unit of its own, which a dropped connection doesn't stop.
 
 Shared code goes in `modules/lib/` and is loaded like so:
 

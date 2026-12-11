@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wrath_eval::{RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
 
-use crate::{Build, Cache, File, Home, Model, Secret, Source, VERSION};
+use crate::{Build, Cache, Command, File, Home, Model, Secret, Source, VERSION};
 
 impl Model {
     /// The model in `json`, written by [`Model::canonical`] by this version of the format.
@@ -53,6 +53,10 @@ impl Model {
             enabled_user: read_enabled(field("enabled_user")?)?,
             wrappers: read_wrappers(field("wrappers")?)?,
             builds: read_builds(field("builds")?)?,
+            commands: match fields.get("commands") {
+                None => BTreeMap::new(),
+                Some(value) => read_commands(value)?,
+            },
             needs: match fields.get("needs") {
                 None => BTreeMap::new(),
                 Some(value) => read_enabled(value)?,
@@ -348,6 +352,24 @@ fn read_builds(value: &Value) -> Result<BTreeMap<String, Build>, String> {
             package: string_at(fields, "package", name)?,
             options: table(get(fields, "options", name)?, name)?.clone(),
             patches: strings(get(fields, "patches", name)?)?,
+        })
+    })
+}
+
+fn read_commands(value: &Value) -> Result<BTreeMap<String, Command>, String> {
+    read_tables(value, "commands", |fields, name| {
+        let flag = |key: &str| match get(fields, key, name)? {
+            Value::Bool(set) => Ok(*set),
+            _ => Err(format!("command `{name}`: `{key}` isn't true or false")),
+        };
+        Ok(Command {
+            module: string_at(fields, "module", name)?,
+            doc: string_at(fields, "doc", name)?,
+            text: string_at(fields, "text", name)?,
+            uses: strings(get(fields, "uses", name)?)?,
+            input: get(fields, "input", name)?.clone(),
+            root: flag("root")?,
+            operation: flag("operation")?,
         })
     })
 }

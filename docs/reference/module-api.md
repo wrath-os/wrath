@@ -82,6 +82,10 @@ Sets one top-level setting of the base system the backend provides, such as `aud
 
 Makes `name` a package built from `package`, by default the one called `name`, with other values for its build's `options` and the `patches` applied, paths in the configuration.
 
+### `ctx.command(name, *, run, doc, uses, input = None, root = False, operation = False)`
+
+Adds a command to `wrath`, such as `ctx.command("unlock enroll", ...)`, which runs `run`, a script beside the module, such as `unlock/enroll.sh`, with a `PATH` of only the packages it `uses`. `input`, values the module read, is in the JSON file `WRATH_INPUT` names. `root` says it needs root; `operation` that through the agent it outlives the call, as a switch does. `doc` is the line `wrath --help` shows.
+
 ### `ctx.default(path, value)`
 
 Sets an option at the default level, so configuration overrides it.

@@ -27,12 +27,12 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 6;
+pub const HOST_API: u32 = 7;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use allocative::Allocative;
@@ -53,7 +53,7 @@ use starlark::values::{
 };
 use starlark_derive::starlark_value;
 use wrath_eval::{
-    Build, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Level, ListMerge,
+    Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Level, ListMerge,
     MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses, Output, ReadError,
     RenderError, RuntimePart, Secret, Setting, Sources, Span, Template, Type, Unit, UnitAction,
     Value, Wrapper, formats, home_path,
@@ -119,6 +119,7 @@ pub fn load(
         globals,
         libraries,
         locate,
+        root: root.to_owned(),
     }))
 }
 
@@ -618,6 +619,8 @@ struct StarlarkModule {
     globals: Globals,
     libraries: Libraries,
     locate: Locate,
+    /// The modules directory, which the programs of its commands are in.
+    root: PathBuf,
 }
 
 /// Why a render stopped early from inside a method.
@@ -634,6 +637,7 @@ struct Rendering<'a> {
     output: RefCell<Output>,
     stop: RefCell<Option<Stop>>,
     locate: &'a Locate,
+    root: &'a Path,
 }
 
 impl Rendering<'_> {
@@ -1255,6 +1259,72 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         Ok(NoneType)
     }
 
+    /// Adds a command to `wrath`, such as `ctx.command("unlock enroll", ...)`, which runs `run`, a
+    /// script beside the module, such as `unlock/enroll.sh`, with a `PATH` of only the packages
+    /// it `uses`. `input`, values the module read, is in the JSON file `WRATH_INPUT` names. `root`
+    /// says it needs root; `operation` that through the agent it outlives the call, as a switch
+    /// does. `doc` is the line `wrath --help` shows.
+    #[allow(clippy::too_many_arguments)]
+    fn command<'v>(
+        #[starlark(this)] _this: StarValue<'v>,
+        #[starlark(require = pos)] name: &str,
+        #[starlark(require = named)] run: &str,
+        #[starlark(require = named)] doc: &str,
+        #[starlark(require = named)] uses: starlark::values::list::UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] input: NoneOr<StarValue<'v>>,
+        #[starlark(require = named, default = false)] root: bool,
+        #[starlark(require = named, default = false)] operation: bool,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let (rendering, at) = rendering(eval)?;
+        let invalid =
+            |message: String| rendering.invalid(at, format!("command `{name}`: {message}"));
+        if !command_name(name) {
+            return Err(invalid(
+                "a name is one to three words of lowercase letters, digits and `-`".into(),
+            ));
+        }
+        let relative = Path::new(run);
+        if !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(invalid(format!(
+                "`{run}` is a path inside the modules directory, such as `unlock/enroll.sh`"
+            )));
+        }
+        let text = std::fs::read_to_string(rendering.root.join(relative))
+            .map_err(|e| invalid(format!("cannot read `{run}` beside the module: {e}")))?;
+        if !text.starts_with("#!") {
+            return Err(invalid(format!(
+                "`{run}` starts with `#!`, naming what runs it"
+            )));
+        }
+        let input = match input.into_option() {
+            None => Value::Table(Default::default()),
+            Some(value) => convert::from_starlark(value).map_err(invalid)?,
+        };
+        if has_runtime(&input) {
+            return Err(invalid(
+                "its input has secrets in it; a command reads secrets on the machine".into(),
+            ));
+        }
+        let command = Command {
+            doc: doc.to_owned(),
+            text,
+            uses: uses.items.into_iter().collect(),
+            input,
+            root,
+            operation,
+            at,
+        };
+        let mut output = rendering.output.borrow_mut();
+        if output.commands.insert(name.to_owned(), command).is_some() {
+            return Err(invalid("the module adds it twice".into()));
+        }
+        Ok(NoneType)
+    }
+
     /// Adds a package to the system, or with `user`, to that user's packages. `stable#git` is
     /// `git` from the source `stable`.
     fn package<'v>(
@@ -1271,6 +1341,28 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         };
         packages.insert(name.to_owned());
         Ok(NoneType)
+    }
+}
+
+/// Whether `name` is one to three words of lowercase letters, digits and `-`, each starting with
+/// a letter.
+fn command_name(name: &str) -> bool {
+    let words: Vec<&str> = name.split(' ').collect();
+    words.len() <= 3
+        && words.iter().all(|word| {
+            word.starts_with(|c: char| c.is_ascii_lowercase())
+                && word
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        })
+}
+
+fn has_runtime(value: &Value) -> bool {
+    match value {
+        Value::Runtime(_) => true,
+        Value::List(items) => items.iter().any(has_runtime),
+        Value::Table(fields) => fields.values().any(has_runtime),
+        _ => false,
     }
 }
 
@@ -1331,6 +1423,7 @@ impl Module for StarlarkModule {
             output: RefCell::new(Output::default()),
             stop: RefCell::new(None),
             locate: &self.locate,
+            root: &self.root,
         };
         let ast = parse(&self.locate.path, &self.source);
         let result = StarModule::with_temp_heap(|module| {

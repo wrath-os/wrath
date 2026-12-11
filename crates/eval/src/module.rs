@@ -160,8 +160,30 @@ pub struct Output {
     /// Files a package the system has must ship, by their path among what packages share, such
     /// as `share/applications/firefox.desktop`, each with what needs it.
     pub needs: BTreeMap<String, BTreeSet<String>>,
+    /// Commands the module adds to `wrath`, by name, such as `unlock enroll`.
+    pub commands: BTreeMap<String, Command>,
     /// What the module found the configuration may not mean, which doesn't stop it.
     pub warnings: Vec<Diagnostic>,
+}
+
+/// A command a module adds to `wrath`: a program from the module's source, run with a `PATH` of
+/// only the packages it uses and its input, values the module read, in a JSON file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Command {
+    /// The one line `wrath --help` shows.
+    pub doc: String,
+    /// The program's text, a script starting with `#!`.
+    pub text: String,
+    /// The packages whose programs it calls.
+    pub uses: BTreeSet<String>,
+    /// What it gets in the file `WRATH_INPUT` names.
+    pub input: Value,
+    /// It needs root, so `wrath` runs nothing without it.
+    pub root: bool,
+    /// Through the agent it runs as an operation, outliving the call, with an id and a record.
+    pub operation: bool,
+    /// Where the module adds it.
+    pub at: Option<Span>,
 }
 
 /// A package built with other options or patches than its source's.

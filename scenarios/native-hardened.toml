@@ -12,5 +12,11 @@ steps = [
   { run = "systemctl reload nginx-edge && curl -s http://127.0.0.1:8081/ && systemctl stop nginx-edge; systemctl show -p ActiveState,Result --value nginx-edge", stdout_contains = "<h1>blog</h1>\ninactive\nsuccess" },
   { run = "systemctl start restic-backup-local && echo backed-up", stdout_contains = "backed-up" },
   { run = "RESTIC_PASSWORD_FILE=/etc/restic/password restic --no-cache -r /srv/backup snapshots --json | grep -c /srv/blog", stdout_contains = "1" },
+  # The restic module adds `wrath backup now`, which runs the backups and waits for them, and
+  # through the agent outlives the call, as an operation.
+  { run = "wrath --help | grep -o 'backup now .*'", stdout_contains = "(restic)" },
+  { run = "wrath backup now local 2>&1; echo exit=$?", stdout_contains = "backing up local\nexit=0" },
+  { run = "wrath backup now gone 2>&1; echo exit=$?", stdout_contains = "there's no backup `gone`; there are: local\nerror: `wrath backup now`, from the `restic` module, ended with 2\nexit=2" },
+  { run = '''printf '{"verb":"command","name":"backup now"}\n' | wrath agent | grep -o "\"state\":\"[a-z]*\"" ''',stdout_contains = '"state":"succeeded"' },
 ]
 timeout_secs = 600

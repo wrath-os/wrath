@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use generations::Switch;
 use wrath_build::image::INSTALL;
 use wrath_build::seed_pack;
@@ -19,6 +19,7 @@ mod boot_failed;
 mod boot_trial;
 mod cache;
 mod checks;
+mod commands;
 mod config_from;
 mod edit;
 mod environment;
@@ -373,6 +374,9 @@ enum Command {
         #[command(subcommand)]
         command: secret::SecretCommand,
     },
+    /// A command a module adds, as `wrath --help` lists the running system's
+    #[command(external_subcommand)]
+    External(Vec<String>),
     /// How the machine's encrypted disks unlock, such as enrolling its TPM again
     Unlock {
         #[command(subcommand)]
@@ -560,7 +564,14 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    let mut cli = Cli::parse();
+    let mut command = Cli::command();
+    if let Some(listed) = commands::help() {
+        command = command.after_help(listed);
+    }
+    let mut cli = match Cli::from_arg_matches(&command.get_matches()) {
+        Ok(cli) => cli,
+        Err(e) => e.exit(),
+    };
     // These run at every prompt, so they read what's kept and nothing else.
     let quick = match &cli.command {
         Command::Shell {
@@ -1170,6 +1181,7 @@ fn run() -> ExitCode {
             config().and_then(|config| secret::run(command, &config, &modules))
         }
         Command::Unlock { command } => unlock::run(command),
+        Command::External(args) => commands::run(&args),
         Command::Cache { command } => {
             // A builder for a configuration pushes what it builds too, such as wrath at its pin.
             let current = matches!(
@@ -1936,6 +1948,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Update { .. }
         | Command::Secret { .. }
         | Command::Unlock { .. }
+        | Command::External(_)
         | Command::Cache { .. }
         | Command::Dev { .. }
         | Command::Agent { .. }
@@ -2093,6 +2106,15 @@ fn source_dirs(given: &[String]) -> Result<SourceDirs, String> {
 /// why it can't and returns `None`.
 fn evaluate(config: &Path, modules: &Path) -> Option<Evaluation> {
     evaluate_as(config, modules, role(config))
+}
+
+/// The names of wrath's own commands, which a module's command can't start with.
+pub(crate) fn builtin_commands() -> Vec<String> {
+    let cli = Cli::command();
+    let names = cli
+        .get_subcommands()
+        .flat_map(|command| std::iter::once(command.get_name()).chain(command.get_all_aliases()));
+    names.chain(["help"]).map(str::to_owned).collect()
 }
 
 fn evaluate_as(config: &Path, modules: &Path, role: Option<&str>) -> Option<Evaluation> {

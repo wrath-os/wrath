@@ -45,6 +45,22 @@ pub fn unknown(
         }
         found.push(diagnostic);
     }
+    for module in evaluation.modules() {
+        for (command, added) in &module.output.commands {
+            for reference in &added.uses {
+                if let Some((name, near)) = missing(reference, names) {
+                    let mut diagnostic = Diagnostic::error(format!(
+                        "command `{command}` uses `{name}`, and there's no such package"
+                    ))
+                    .label_opt(added.at, "added here");
+                    if let Some(near) = near {
+                        diagnostic = diagnostic.note(format!("help: did you mean `{near}`?"));
+                    }
+                    found.push(diagnostic);
+                }
+            }
+        }
+    }
     found
 }
 

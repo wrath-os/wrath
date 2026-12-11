@@ -1958,3 +1958,39 @@ fn files_are_named_plainly_and_unit_values_stay_on_one_line() {
     );
     assert!(rendering(r#"ctx.file("/etc/motd", "x")"#).is_ok());
 }
+
+#[test]
+fn a_command_runs_a_script_beside_its_module_with_what_it_uses_and_its_input() {
+    let module = |args: &str| {
+        format!(
+            r#"
+def render(ctx: Context):
+    ctx.command("disks enroll", doc = "Enroll again.", uses = ["jq", "systemd"], {args})
+
+module(name = "app", options = {{}}, render = render)
+"#
+        )
+    };
+    let script = ("disks/enroll.sh", "#!/bin/sh\necho enrolled\n");
+    let evaluation = load_from(
+        &[script],
+        &module(r#"run = "disks/enroll.sh", input = {"host": ctx.read("system.hostname")}, root = True"#),
+    )
+    .unwrap();
+    let command = &output_of(&evaluation, "app").commands["disks enroll"];
+    assert_eq!(command.text, "#!/bin/sh\necho enrolled\n");
+    assert_eq!(command.uses, ["jq".to_owned(), "systemd".to_owned()].into());
+    assert_eq!(command.input.to_string(), r#"{ host = "box" }"#);
+    assert!(command.root && !command.operation);
+
+    let wrong = |files: &[(&str, &str)], args: &str| load_from(files, &module(args)).unwrap_err();
+    assert!(wrong(&[script], r#"run = "../enroll.sh""#).contains("a path inside the modules"));
+    assert!(wrong(&[script], r#"run = "disks/missing.sh""#).contains("cannot read"));
+    let plain = ("disks/enroll.sh", "echo no interpreter\n");
+    assert!(wrong(&[plain], r#"run = "disks/enroll.sh""#).contains("starts with `#!`"));
+    let named = load_from(
+        &[script],
+        &module(r#"run = "disks/enroll.sh""#).replace("disks enroll", "Disks"),
+    );
+    assert!(named.unwrap_err().contains("one to three words"));
+}

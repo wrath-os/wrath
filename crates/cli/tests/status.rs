@@ -51,7 +51,7 @@ fn acceptance_runs_scenarios_and_prints_scoreboard() {
     assert!(stdout.contains("PASS  version"), "{stdout}");
     assert!(stdout.contains("FAIL  frobnicate"), "{stdout}");
     assert!(
-        stdout.contains("unrecognized subcommand 'frobnicate'"),
+        stdout.contains("there's no command `frobnicate`"),
         "{stdout}"
     );
     assert!(stdout.ends_with("1/2 scenarios passing\n"), "{stdout}");

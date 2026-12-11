@@ -156,7 +156,8 @@ Each step has a test that fails before it and a scenario where it needs a machin
 4. `plan`, `dmesg`, `units`, `bundle`. Done when a VM with a failing unit is diagnosed to it with
    agent verbs only.
 5. `follow`.
-6. Module commands, on the machine and through the agent; the first one is `unlock enroll`.
+6. Module commands, on the machine and through the agent; the first one is restic's
+   `backup now`.
 7. `expose`.
 8. Then, with design/fleet.md's later steps: `get` and `watch`, signed requests for rollback and
    wipe, and an unprivileged front that parses requests with a root helper doing a fixed set of
@@ -209,3 +210,16 @@ Each step has a test that fails before it and a scenario where it needs a machin
   operation, so the machine moves to what its own `[updates]` say and the caller chooses nothing.
   Whoever may `follow` may also follow an `operation` again. `native-follow` runs it through
   `wrath agent`.
+- Step 6: `ctx.command(name, run, uses, input, root, operation, doc)`. The script beside the
+  module goes into the model, and the build puts it under `etc/wrath/commands/` with its input as
+  JSON and `commands.json`, which lists each command with a `PATH` of only its `uses`. `wrath`
+  itself is the launcher: a subcommand it doesn't have is looked up there, and `--help` lists
+  them. A module passes `input`, values it read with `ctx.read`, instead of 0043's `reads`, so
+  what a module reads stays what its code reads. Evaluation refuses a name that starts with a
+  built-in command or that another module adds, and packages there's no recipe for, pointing at
+  the `ctx.command` call. The agent's `command` verb is allowed per name, `command:NAME`, and a
+  command marked `operation` runs as one. The first command is restic's `backup now`, checked in
+  `native-hardened`, on the machine and through the agent. `unlock enroll` stays in Rust: since
+  0043 it pins volume keys in signed images, checks the Secure Boot policy and re-signs boot
+  entries, all of which is wrath's own code, so a script would only call back into it. 0043's
+  stubs and its shell check aren't built yet.

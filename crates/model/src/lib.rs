@@ -63,6 +63,8 @@ pub struct Model {
     pub wrappers: BTreeMap<String, Wrapper>,
     /// Packages built differently from how their source builds them, by the name they go by.
     pub builds: BTreeMap<String, Build>,
+    /// Commands modules add to `wrath`, by name, such as `unlock enroll`.
+    pub commands: BTreeMap<String, Command>,
     /// Files a package the system has must ship, by their path among what packages share, each
     /// with what needs it.
     pub needs: BTreeMap<String, BTreeSet<String>>,
@@ -79,6 +81,37 @@ pub struct Cache {
     pub url: String,
     /// The keys trusted to sign what it holds, as `name:hex`.
     pub keys: Vec<String>,
+}
+
+/// A command a module adds to `wrath`, which runs a program from the module's source with a `PATH`
+/// of only the packages it uses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Command {
+    /// The module that adds it.
+    pub module: String,
+    pub doc: String,
+    /// The program, a script starting with `#!`.
+    pub text: String,
+    pub uses: BTreeSet<String>,
+    /// What it gets in the file `WRATH_INPUT` names.
+    pub input: Value,
+    pub root: bool,
+    pub operation: bool,
+}
+
+impl Command {
+    fn to_value(&self) -> Value {
+        let uses = self.uses.iter().cloned().map(Value::Str).collect();
+        table([
+            ("module", Value::Str(self.module.clone())),
+            ("doc", Value::Str(self.doc.clone())),
+            ("text", Value::Str(self.text.clone())),
+            ("uses", Value::List(uses)),
+            ("input", self.input.clone()),
+            ("root", Value::Bool(self.root)),
+            ("operation", Value::Bool(self.operation)),
+        ])
+    }
 }
 
 /// A package built with other options or patches than its source's.
@@ -237,6 +270,20 @@ impl Model {
                 }
             }
             model.wrappers.extend(output.wrappers.clone());
+            model
+                .commands
+                .extend(output.commands.iter().map(|(name, command)| {
+                    let command = Command {
+                        module: rendered.name.clone(),
+                        doc: command.doc.clone(),
+                        text: command.text.clone(),
+                        uses: command.uses.clone(),
+                        input: command.input.clone(),
+                        root: command.root,
+                        operation: command.operation,
+                    };
+                    (name.clone(), command)
+                }));
             model
                 .secrets
                 .extend(output.secrets.iter().map(|(name, declared)| {
@@ -453,13 +500,20 @@ impl Model {
                 Value::List(self.machine.iter().cloned().map(Value::Str).collect()),
             ),
         ]);
-        // Settings, caches, and a platform other than wrath's, are only written when there are
-        // any, so models built before them keep their hash.
+        // Settings, commands, caches, and a platform other than wrath's, are only written when
+        // there are any, so models built before them keep their hash.
         if !self.setting_files.is_empty()
             && let Value::Table(fields) = &mut model
         {
             let settings = self.setting_files.iter().cloned().map(Value::Str).collect();
             fields.insert("setting_files".to_owned(), Value::List(settings));
+        }
+        if !self.commands.is_empty()
+            && let Value::Table(fields) = &mut model
+        {
+            let commands = self.commands.iter();
+            let commands = commands.map(|(name, command)| (name.clone(), command.to_value()));
+            fields.insert("commands".to_owned(), Value::Table(commands.collect()));
         }
         if !self.needs.is_empty()
             && let Value::Table(fields) = &mut model

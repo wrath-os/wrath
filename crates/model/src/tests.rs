@@ -1354,3 +1354,31 @@ fn a_cache_and_each_key_it_trusts_are_planned_and_a_system_without_caches_keeps_
     ");
     assert!(plan(&one, &one).is_empty());
 }
+
+#[test]
+fn a_command_shows_in_the_plan_and_reads_back_from_the_model() {
+    let before = Model::default();
+    let mut after = Model::default();
+    after.commands.insert(
+        "disks enroll".into(),
+        crate::Command {
+            module: "disks".into(),
+            doc: "Enroll again.".into(),
+            text: "#!/bin/sh\n".into(),
+            uses: BTreeSet::from(["systemd".to_owned()]),
+            input: Value::Table(BTreeMap::from([("host".into(), Value::Str("box".into()))])),
+            root: true,
+            operation: false,
+        },
+    );
+    insta::assert_snapshot!(plan(&before, &after).to_string(), @"
+    files
+      + wrath disks enroll (tier: live)
+          from the `disks` module
+    1 change, tier: live
+    ");
+    let read = Model::from_json(&after.canonical()).unwrap();
+    assert_eq!(read.commands, after.commands);
+    // A model without commands doesn't say so, and keeps its hash.
+    assert!(!before.canonical().contains("commands"));
+}
