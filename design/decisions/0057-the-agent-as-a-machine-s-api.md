@@ -223,3 +223,8 @@ Each step has a test that fails before it and a scenario where it needs a machin
   0043 it pins volume keys in signed images, checks the Secure Boot policy and re-signs boot
   entries, all of which is wrath's own code, so a script would only call back into it. 0043's
   stubs and its shell check aren't built yet.
+- Step 7: `agent.expose`, all in grapes' agent module. `remote` (the default) is as before;
+  `local` keeps only the socket on the machine, and starmole serves no `wrath`; `off` makes no
+  socket. Rules for callers on other machines are a warning unless something remote reaches the
+  agent, as is any rule with `off`, and a tag given `push` or `*` is only warned about when it's
+  remote. The `agent-local` module test holds what `local` renders.
