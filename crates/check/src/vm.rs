@@ -467,8 +467,12 @@ pub struct VmRun<'a> {
 pub struct Host<'a> {
     /// The `wrath` binary that builds and plans configurations.
     pub wrath: &'a Path,
-    /// The repository root, which configuration paths are relative to.
+    /// Where configuration paths are relative to, and commands run.
     pub workdir: &'a Path,
+    /// Where wrath's own builder keeps its store on the host.
+    pub work: &'a Path,
+    /// `--source` arguments, `NAME=DIR` each, that every `wrath` the harness runs gets.
+    pub sources: &'a [String],
 }
 
 /// Builds the disk image that boots a configuration, with `wrath build`.
@@ -1497,8 +1501,8 @@ impl VmRun<'_> {
             key.display()
         );
         host_command(
-            Command::new(self.host.wrath)
-                .args([
+            self.host
+                .command(&[
                     "apply",
                     "--config",
                     config,
@@ -1506,8 +1510,7 @@ impl VmRun<'_> {
                     "root@127.0.0.1",
                     "-y",
                 ])
-                .env("WRATH_SSH", ssh)
-                .current_dir(self.host.workdir),
+                .env("WRATH_SSH", ssh),
         )
         .map_err(|e| format!("applying `{config}` over SSH failed: {e}"))?;
         self.share_config(config)
@@ -1579,9 +1582,8 @@ fn ssh_port(cid: u32) -> u16 {
 const GUEST_STORE: &str = "/run/wrath-store";
 
 impl Host<'_> {
-    /// Where wrath's own builder keeps its store on the host.
     fn work(&self) -> PathBuf {
-        self.workdir.join("build/work")
+        self.work.to_path_buf()
     }
 
     fn store(&self) -> Result<PathBuf, String> {
@@ -1591,13 +1593,19 @@ impl Host<'_> {
             .map_err(|e| format!("{}: {e}", store.display()))
     }
 
+    /// `wrath` on the host with `args`, after the sources the harness was given.
+    pub(crate) fn command(&self, args: &[impl AsRef<std::ffi::OsStr>]) -> Command {
+        let mut command = Command::new(self.wrath);
+        for source in self.sources {
+            command.args(["--source", source]);
+        }
+        command.args(args).current_dir(self.workdir);
+        command
+    }
+
     /// Runs `wrath` on the host and returns its output.
     pub(crate) fn wrath(&self, args: &[&str]) -> Result<String, String> {
-        host_command(
-            Command::new(self.wrath)
-                .args(args)
-                .current_dir(self.workdir),
-        )
+        host_command(&mut self.command(args))
     }
 }
 
@@ -1932,6 +1940,23 @@ fn stuck(console: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_wrath_the_harness_runs_gets_its_sources() {
+        let sources = ["wrath=/w".to_owned()];
+        let host = Host {
+            wrath: Path::new("/bin/wrath"),
+            workdir: Path::new("/repo"),
+            work: Path::new("/repo/build/work"),
+            sources: &sources,
+        };
+        let command = host.command(&["build", "--image"]);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["--source", "wrath=/w", "build", "--image"]
+        );
+        assert_eq!(command.get_current_dir(), Some(Path::new("/repo")));
+    }
 
     fn spec(text: &str) -> Result<VmSpec, toml::de::Error> {
         toml::from_str(text)

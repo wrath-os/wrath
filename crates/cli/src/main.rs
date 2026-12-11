@@ -726,6 +726,9 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    SOURCES
+        .set(cli.sources.clone())
+        .expect("the sources are set once");
     // A following machine runs packages as its running system has them, from the grapes it was
     // built with, so nothing is fetched where it follows. What the agent provides always comes
     // from there.
@@ -1182,7 +1185,8 @@ fn run() -> ExitCode {
             configured.and_then(|model| cache::run(command, &places::work(), model.as_ref()))
         }
         Command::Dev { command } => match command {
-            DevCommand::Test { files, test } => dev_test(root, &files, test, &modules),
+            DevCommand::Test { files, test } => tested_checkout(root)
+                .and_then(|checkout| dev_test(&checkout, &files, test, &modules)),
             DevCommand::Lint {
                 redundant,
                 packages,
@@ -1251,6 +1255,8 @@ static ROLE: OnceLock<Option<String>> = OnceLock::new();
 static LOCKED: OnceLock<bool> = OnceLock::new();
 /// The repository wrath runs from, whose recipes name the packages there are.
 static REPOSITORY: OnceLock<PathBuf> = OnceLock::new();
+/// The `--source` arguments, which every `wrath` a scenario runs gets too.
+static SOURCES: OnceLock<Vec<String>> = OnceLock::new();
 /// The role this machine runs, looked up the first time a command needs it.
 static MACHINE_ROLE: OnceLock<Option<String>> = OnceLock::new();
 
@@ -1545,15 +1551,46 @@ fn dev_test(
     }
 }
 
+/// The wrath checkout `dev test` tests, its scenarios and fixtures too: the one
+/// `--source wrath=DIR` names, built with the root's store, or else the root.
+fn tested_checkout(root: &Path) -> Result<PathBuf, String> {
+    let sources = SOURCES.get().map(Vec::as_slice).unwrap_or_default();
+    Ok(source_dirs(sources)?
+        .wrath
+        .unwrap_or_else(|| root.to_path_buf()))
+}
+
+/// Where scenarios in the checkout at `root` run, with the store of the repository wrath runs from.
 fn context(root: &Path, image_override: Option<PathBuf>) -> Result<RunContext, String> {
+    let sources: Vec<String> = SOURCES
+        .get()
+        .into_iter()
+        .flatten()
+        .map(|source| absolute_source(source))
+        .collect();
+    let repository = REPOSITORY.get().map_or(root, PathBuf::as_path);
     Ok(RunContext {
         workdir: root.to_path_buf(),
+        work: repository.join("build/work"),
         wrath_exe: std::env::current_exe()
             .map_err(|e| format!("cannot locate the wrath binary: {e}"))?,
         signoff_dir: root.join("acceptance").join(SIGNOFF_DIR),
         run_root: root.join("target/wrath-check/runs"),
         image_override,
+        sources,
     })
+}
+
+/// A `--source NAME=DIR` argument with its directory made absolute, since a scenario runs `wrath`
+/// in its own working directory rather than where it was given.
+fn absolute_source(source: &str) -> String {
+    let Some((name, dir)) = source.split_once('=') else {
+        return source.to_owned();
+    };
+    match std::path::absolute(dir) {
+        Ok(dir) => format!("{name}={}", dir.display()),
+        Err(_) => source.to_owned(),
+    }
 }
 
 /// Prints each check `build --check` ran, and fails when any did.
@@ -2552,6 +2589,17 @@ mod tests {
         assert_eq!(source_dirs(&[]), Ok(SourceDirs::default()));
         assert!(source_dirs(&["acme=.".to_owned()]).is_err());
         assert!(source_dirs(&["grapes".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn a_source_a_scenario_passes_on_names_its_directory_from_anywhere() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(
+            absolute_source("wrath=../w"),
+            format!("wrath={}", here.join("../w").display())
+        );
+        assert_eq!(absolute_source("grapes=/g"), "grapes=/g");
+        assert_eq!(absolute_source("grapes"), "grapes");
     }
 
     #[test]

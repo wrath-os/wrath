@@ -51,8 +51,11 @@ impl From<&str> for Failure {
 /// Where and how scenarios run.
 #[derive(Debug, Clone)]
 pub struct RunContext {
-    /// Working directory for commands and image builds, normally the repository root.
+    /// Working directory for commands and image builds, which scenario paths are relative to:
+    /// the repository root, or the wrath checkout `--source wrath=DIR` names.
     pub workdir: PathBuf,
+    /// Where wrath's own builder keeps its store, in the repository root.
+    pub work: PathBuf,
     /// The binary that `wrath` in a command scenario resolves to.
     pub wrath_exe: PathBuf,
     /// Directory holding `<milestone>-<id>.toml` sign-off files for manual scenarios.
@@ -61,6 +64,19 @@ pub struct RunContext {
     pub run_root: PathBuf,
     /// Use this already-built disk image instead of building the scenario's image.
     pub image_override: Option<PathBuf>,
+    /// `--source` arguments, `NAME=DIR` each, that every `wrath` a scenario runs gets.
+    pub sources: Vec<String>,
+}
+
+impl RunContext {
+    fn host(&self) -> Host<'_> {
+        Host {
+            wrath: &self.wrath_exe,
+            workdir: &self.workdir,
+            work: &self.work,
+            sources: &self.sources,
+        }
+    }
 }
 
 pub fn run(scenario: &Scenario, ctx: &RunContext) -> Outcome {
@@ -82,10 +98,7 @@ pub fn run(scenario: &Scenario, ctx: &RunContext) -> Outcome {
 }
 
 fn run_vm(scenario: &Scenario, spec: &VmSpec, ctx: &RunContext) -> Outcome {
-    let host = Host {
-        wrath: &ctx.wrath_exe,
-        workdir: &ctx.workdir,
-    };
+    let host = ctx.host();
     let built = match &ctx.image_override {
         // Absolute, as the overlay names it from the run directory.
         Some(image) => std::path::absolute(image).map_err(|e| format!("{}: {e}", image.display())),
@@ -142,15 +155,16 @@ fn run_command(spec: &CommandSpec, ctx: &RunContext) -> Outcome {
     let Some((program, args)) = spec.run.split_first() else {
         return fail("`command.run` is empty");
     };
-    let program = if program == "wrath" {
-        ctx.wrath_exe.clone()
+    let mut command = if program == "wrath" {
+        ctx.host().command(args)
     } else {
-        PathBuf::from(program)
+        let mut command = Command::new(program);
+        command.args(args).current_dir(&ctx.workdir);
+        command
     };
+    let program = PathBuf::from(command.get_program());
 
-    let mut child = match Command::new(&program)
-        .args(args)
-        .current_dir(&ctx.workdir)
+    let mut child = match command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -234,10 +248,12 @@ mod tests {
     fn ctx(signoff_dir: PathBuf) -> RunContext {
         RunContext {
             workdir: std::env::temp_dir(),
+            work: std::env::temp_dir(),
             wrath_exe: PathBuf::from("/bin/sh"),
             signoff_dir,
             run_root: PathBuf::from("/nonexistent"),
             image_override: None,
+            sources: Vec::new(),
         }
     }
 
