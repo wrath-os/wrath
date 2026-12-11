@@ -10,3 +10,14 @@ autologin = "demo"
 
 [bluetooth]
 enable = true
+
+# A password, for logging in through PAM as well as automatically.
+[users.demo]
+initial_hashed_password = '$6$usrviewtest$1G/1FRdSrD06fzcApcxrWgVXhg9zqoBTuc2mUR8gxtOUwqkBuowz2BADCVvug0IO.9bN4RWxsMA0D2fqtKhzk0'
+
+[users.demo.appearance]
+dark = true
+
+# Caps Lock as Escape when tapped and Control when held.
+[services.keyd.keyboards.default.settings.main]
+capslock = "overload(control, esc)"
