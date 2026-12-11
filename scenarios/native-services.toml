@@ -1,0 +1,19 @@
+title = "a desktop's services: names nearby, smart cards, firmware updates and printing"
+notes = "The VM has no smart card reader, printer or updatable firmware, so each service is checked for starting and answering."
+
+[vm]
+config = "scenarios/fixtures/native-services"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:avahi-daemon.service"]
+steps = [
+  { run = "test -z \"$(systemctl --failed --no-legend)\" && echo none failed", stdout_contains = "none failed" },
+  # The machine's own name, over mDNS, as other machines would ask for it.
+  { run = "getent hosts services.local | grep -c services.local; avahi-resolve -n services.local | grep -c 10.0.2.15", stdout_contains = "1\n1" },
+  # pcscd starts when asked, and finds the card reader driver.
+  { run = "pcsc_scan --version >/dev/null 2>&1; systemctl start pcscd.service; systemctl is-active pcscd.service; ls /run/system/share/pcsc/drivers", stdout_contains = "active\nifd-ccid.bundle" },
+  { run = "busctl get-property org.freedesktop.fwupd / org.freedesktop.fwupd DaemonVersion", stdout_contains = "s \"2." },
+  { run = "lpstat -r; lpinfo -m | grep -c everywhere", stdout_contains = "scheduler is running\n1" },
+  # A driverless printer, CUPS' own test one, added as an administrator would and printed to.
+  { run = "systemd-run --unit=printer ippeveprinter -n localhost -p 8631 -f application/pdf,text/plain Office; sleep 2; lpadmin -p office -E -v ipp://localhost:8631/ipp/print -m everywhere; printf '%%PDF-1.1\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj trailer<</Root 1 0 R>>\n%%%%EOF\n' > /tmp/page.pdf; lp -d office /tmp/page.pdf >/dev/null; sleep 8; lpstat -v; lpstat -W completed -o office | grep -c office-1", stdout_contains = "device for office: ipp://localhost:8631/ipp/print\n1" },
+]
+timeout_secs = 600

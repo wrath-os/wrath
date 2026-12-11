@@ -1,0 +1,17 @@
+[system]
+hostname = "services"
+
+[users.demo]
+extra_groups = ["wheel"]
+
+[services.avahi]
+enable = true
+
+[services.pcscd]
+enable = true
+
+[services.fwupd]
+enable = true
+
+[services.printing]
+enable = true
