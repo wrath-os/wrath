@@ -167,7 +167,19 @@ prefer-no-csd = true
 layout.gaps = 12
 binds."Mod+Return".spawn = "alacritty"
 'output "eDP-1"'.scale = 2.0
+
+[users.john.programs.helix.settings.editor]
+line-number = "relative"
+
+[users.john.programs.gh.settings]
+git_protocol = "ssh"
 ```
+
+Programs that take settings this way: alacritty, bat, chromium, direnv, fuzzel, gh, helix
+(`settings` and `languages`), niri, noctalia and zellij, and the browsers' preferences below.
+Whatever you write goes into the file as it is, so a setting a newer version adds works without
+waiting for wrath. bat's settings are its arguments: `theme = "ansi"` is `--theme=ansi`. gh keeps
+its login in a file of its own, so `gh auth login` still signs in.
 
 A config that's easier kept as a file of its own, such as a Lua one, goes in the configuration's
 directory and is named with `source`, from the configuration's root:
