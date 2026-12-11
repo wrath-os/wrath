@@ -1397,6 +1397,8 @@ fn lower<'a>(
                 ("lib/nss", "lib/nss"),
                 // Compiled locales, which LOCPATH names.
                 ("lib/locale", "lib/locale"),
+                // GLib's modules, such as dconf's settings, which GIO_EXTRA_MODULES names.
+                ("lib/gio/modules", "lib/gio/modules"),
             ],
             packages,
         )?,
@@ -4194,6 +4196,22 @@ mod tests {
         assert_eq!(
             fs::read_link(root.join("lib/security/pam_systemd.so")).unwrap(),
             Path::new(&format!("{systemd}/lib/security/pam_systemd.so"))
+        );
+    }
+
+    #[test]
+    fn glib_finds_the_modules_packages_ship_in_the_systems_lib_gio_modules() {
+        let (_dir, lab, packages) = setup();
+        let modules = lab.on_host(&packages["systemd"].path).join("lib/gio/modules");
+        fs::create_dir_all(&modules).unwrap();
+        fs::write(modules.join("libdconfsettings.so"), "").unwrap();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let outcome = realised(&lab, &mut db, &packages, &model(80, false));
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        let systemd = packages["systemd"].path.inside();
+        assert_eq!(
+            fs::read_link(root.join("lib/gio/modules/libdconfsettings.so")).unwrap(),
+            Path::new(&format!("{systemd}/lib/gio/modules/libdconfsettings.so"))
         );
     }
 
