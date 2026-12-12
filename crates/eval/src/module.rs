@@ -162,6 +162,8 @@ pub struct Output {
     pub needs: BTreeMap<String, BTreeSet<String>>,
     /// Commands the module adds to `wrath`, by name, such as `unlock enroll`.
     pub commands: BTreeMap<String, Command>,
+    /// How secrets nobody has to pick are made.
+    pub generators: Vec<Generator>,
     /// What the module found the configuration may not mean, which doesn't stop it.
     pub warnings: Vec<Diagnostic>,
 }
@@ -184,6 +186,19 @@ pub struct Command {
     pub operation: bool,
     /// Where the module adds it.
     pub at: Option<Span>,
+}
+
+/// A program that makes secrets, for whoever edits the configuration to run once. It runs with a
+/// `PATH` of only the packages it uses, its input in a JSON file, and writes a file named after
+/// each secret where it's started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generator {
+    /// The secrets it makes, all at once, since they can depend on each other.
+    pub secrets: BTreeSet<String>,
+    /// The program's text, a script starting with `#!`.
+    pub text: String,
+    pub uses: BTreeSet<String>,
+    pub input: Value,
 }
 
 /// A package built with other options or patches than its source's.
@@ -257,6 +272,8 @@ pub struct Secret {
     pub mode: u32,
     /// Another path linked to the decrypted file.
     pub link: Option<String>,
+    /// Who it's encrypted to, when not everyone `secret_recipients` names.
+    pub recipients: Option<Vec<String>>,
 }
 
 /// What a service does when a file it reads changes.

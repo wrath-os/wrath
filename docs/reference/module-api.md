@@ -102,6 +102,10 @@ Stops the render with `message`, pointing at where the configuration sets the op
 
 Renders a file. With `user`, the path starts with `~/` and the file goes in that user's home. Text with secrets in it, a runtime value, makes a file the machine fills in, owned by `owner` and `group` with `mode` (0400 by default); other files are links into the store that anyone can read. `next_login` says the file is only read when a user logs in, so changing it takes effect at the next login. `setting` says it's a program's own settings, which a bad edit can't lock anyone out with, so watching applies a change to it without asking.
 
+### `ctx.generate(secrets, *, run, uses, input = None)`
+
+Says how `secrets`, such as `["restic-password"]`, are made when nobody has to pick them. `wrath secret generate` runs `run`, a script beside the module, with a `PATH` of only the packages it `uses` and `input` in the JSON file `WRATH_INPUT` names. It writes a file named after each secret where it's started, which are encrypted into the configuration.
+
 ### `ctx.locked_ids()`
 
 The uids and gids the lock keeps, as `{"users": {name: uid}, "groups": {name: gid}}`. A module that hands out new ones records them all with `ctx.base("ids", ...)`, and the lock keeps them from then on.
@@ -134,9 +138,9 @@ Removes items from a set or ordered list.
 
 Restarts a service the system provides when one of the files in `on` changes.
 
-### `ctx.secret(name, *, file, owner = "root", group = None, mode = ..., path = None)`
+### `ctx.secret(name, *, file, owner = "root", group = None, mode = ..., path = None, recipients = None)`
 
-Declares a secret, kept encrypted in `file` and decrypted on the machine to `/run/wrath/secrets/<name>`, owned by `owner` and `group` with `mode`, and linked from `path`.
+Declares a secret, kept encrypted in `file` and decrypted on the machine to `/run/wrath/secrets/<name>`, owned by `owner` and `group` with `mode`, and linked from `path`. `recipients` are who it's encrypted to, instead of everyone `system.secret_recipients` names.
 
 ### `ctx.service_package(name)`
 

@@ -1965,6 +1965,35 @@ fn files_are_named_plainly_and_unit_values_stay_on_one_line() {
 }
 
 #[test]
+fn a_module_says_how_its_secrets_are_made() {
+    let module = |render: &str| {
+        format!(
+            "def render(ctx: Context):\n    {render}\n\n\
+             module(name = \"app\", options = {{}}, render = render)\n"
+        )
+    };
+    let script = ("make.sh", "#!/bin/sh\necho x > token\n");
+    let generate = r#"ctx.generate(["token"], run = "make.sh", uses = ["jq"], input = {"n": 1})"#;
+    let evaluation = load_from(&[script], &module(generate)).unwrap();
+    let generator = &output_of(&evaluation, "app").generators[0];
+    assert_eq!(generator.secrets, ["token".to_owned()].into());
+    assert_eq!(generator.uses, ["jq".to_owned()].into());
+    assert_eq!(generator.input.to_string(), "{ n = 1 }");
+
+    let unmade = format!("{generate}\n    ctx.secret(\"token\", file = \"token.age\")");
+    let error = load_from(&[script], &module(&unmade)).unwrap_err();
+    assert!(
+        error.contains("make it with `wrath secret generate`"),
+        "{error}"
+    );
+    let error = load_from(&[], &module(generate)).unwrap_err();
+    assert!(
+        error.contains("making `token`: cannot read `make.sh`"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_command_runs_a_script_beside_its_module_with_what_it_uses_and_its_input() {
     let module = |args: &str| {
         format!(

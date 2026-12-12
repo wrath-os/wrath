@@ -27,7 +27,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 7;
+pub const HOST_API: u32 = 8;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -47,16 +47,17 @@ use starlark::eval::{Evaluator, ReturnFileLoader};
 use starlark::starlark_module;
 use starlark::starlark_simple_value;
 use starlark::syntax::{AstModule, Dialect, DialectTypes};
+use starlark::values::list::UnpackList;
 use starlark::values::none::{NoneOr, NoneType};
 use starlark::values::{
     Heap, NoSerialize, StarlarkPagablePanic, StarlarkValue, Value as StarValue, ValueLike,
 };
 use starlark_derive::starlark_value;
 use wrath_eval::{
-    Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Level, ListMerge,
-    MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses, Output, ReadError,
-    RenderError, RuntimePart, Secret, Setting, Sources, Span, Template, Type, Unit, UnitAction,
-    Value, Wrapper, formats, home_path,
+    Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Generator, Level,
+    ListMerge, MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses, Output,
+    ReadError, RenderError, RuntimePart, Secret, Setting, Sources, Span, Template, Type, Unit,
+    UnitAction, Value, Wrapper, formats, home_path,
 };
 
 /// The module variable that holds the render function after `module(...)` runs.
@@ -411,9 +412,7 @@ fn std_globals(builder: &mut GlobalsBuilder) {
     }
 
     /// The lines of `items`, each ending in a newline, as a file holds them.
-    fn lines(
-        #[starlark(require = pos)] items: starlark::values::list::UnpackList<String>,
-    ) -> anyhow::Result<String> {
+    fn lines(#[starlark(require = pos)] items: UnpackList<String>) -> anyhow::Result<String> {
         Ok(items.items.iter().map(|line| format!("{line}\n")).collect())
     }
 
@@ -776,6 +775,37 @@ fn insert_trigger(
     Ok(NoneType)
 }
 
+/// The text of the script at `run` beside the modules.
+fn script(rendering: &Rendering, run: &str) -> Result<String, String> {
+    let relative = Path::new(run);
+    if !relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(format!(
+            "`{run}` is a path inside the modules directory, such as `unlock/enroll.sh`"
+        ));
+    }
+    let text = std::fs::read_to_string(rendering.root.join(relative))
+        .map_err(|e| format!("cannot read `{run}` beside the module: {e}"))?;
+    if !text.starts_with("#!") {
+        return Err(format!("`{run}` starts with `#!`, naming what runs it"));
+    }
+    Ok(text)
+}
+
+/// What a script gets as its input: values the module read, none of them secret.
+fn script_input(input: NoneOr<StarValue<'_>>) -> Result<Value, String> {
+    let input = match input.into_option() {
+        None => Value::Table(Default::default()),
+        Some(value) => convert::from_starlark(value)?,
+    };
+    if has_runtime(&input) {
+        return Err("its input has secrets in it, which are only there on the machine".into());
+    }
+    Ok(input)
+}
+
 /// Refuses a file path written other than plainly: `/etc//sudoers` and `/etc/x/../shadow` name
 /// `/etc/sudoers` and `/etc/shadow`, and would get around one module owning each file.
 fn named_plainly(path: &str) -> Result<(), String> {
@@ -1080,7 +1110,8 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
 
     /// Declares a secret, kept encrypted in `file` and decrypted on the machine to
     /// `/run/wrath/secrets/<name>`, owned by `owner` and `group` with `mode`, and linked from
-    /// `path`.
+    /// `path`. `recipients` are who it's encrypted to, instead of everyone
+    /// `system.secret_recipients` names.
     #[allow(clippy::too_many_arguments)]
     fn secret<'v>(
         #[starlark(this)] _this: StarValue<'v>,
@@ -1090,6 +1121,7 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] group: NoneOr<&str>,
         #[starlark(require = named, default = 0o400)] mode: u32,
         #[starlark(require = named, default = NoneOr::None)] path: NoneOr<&str>,
+        #[starlark(require = named, default = NoneOr::None)] recipients: NoneOr<UnpackList<String>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         let (rendering, at) = rendering(eval)?;
@@ -1099,6 +1131,7 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             group: group.into_option().map(str::to_owned),
             mode,
             link: path.into_option().map(str::to_owned),
+            recipients: recipients.into_option().map(|list| list.items),
         };
         let replaced = rendering
             .output
@@ -1270,7 +1303,7 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] name: &str,
         #[starlark(require = named)] run: &str,
         #[starlark(require = named)] doc: &str,
-        #[starlark(require = named)] uses: starlark::values::list::UnpackList<String>,
+        #[starlark(require = named)] uses: UnpackList<String>,
         #[starlark(require = named, default = NoneOr::None)] input: NoneOr<StarValue<'v>>,
         #[starlark(require = named, default = false)] root: bool,
         #[starlark(require = named, default = false)] operation: bool,
@@ -1284,36 +1317,11 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
                 "a name is one to three words of lowercase letters, digits and `-`".into(),
             ));
         }
-        let relative = Path::new(run);
-        if !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        {
-            return Err(invalid(format!(
-                "`{run}` is a path inside the modules directory, such as `unlock/enroll.sh`"
-            )));
-        }
-        let text = std::fs::read_to_string(rendering.root.join(relative))
-            .map_err(|e| invalid(format!("cannot read `{run}` beside the module: {e}")))?;
-        if !text.starts_with("#!") {
-            return Err(invalid(format!(
-                "`{run}` starts with `#!`, naming what runs it"
-            )));
-        }
-        let input = match input.into_option() {
-            None => Value::Table(Default::default()),
-            Some(value) => convert::from_starlark(value).map_err(invalid)?,
-        };
-        if has_runtime(&input) {
-            return Err(invalid(
-                "its input has secrets in it; a command reads secrets on the machine".into(),
-            ));
-        }
         let command = Command {
             doc: doc.to_owned(),
-            text,
+            text: script(rendering, run).map_err(invalid)?,
             uses: uses.items.into_iter().collect(),
-            input,
+            input: script_input(input).map_err(invalid)?,
             root,
             operation,
             at,
@@ -1322,6 +1330,33 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         if output.commands.insert(name.to_owned(), command).is_some() {
             return Err(invalid("the module adds it twice".into()));
         }
+        Ok(NoneType)
+    }
+
+    /// Says how `secrets`, such as `["restic-password"]`, are made when nobody has to pick them.
+    /// `wrath secret generate` runs `run`, a script beside the module, with a `PATH` of only the
+    /// packages it `uses` and `input` in the JSON file `WRATH_INPUT` names. It writes a file named
+    /// after each secret where it's started, which are encrypted into the configuration.
+    fn generate<'v>(
+        #[starlark(this)] _this: StarValue<'v>,
+        #[starlark(require = pos)] secrets: UnpackList<String>,
+        #[starlark(require = named)] run: &str,
+        #[starlark(require = named)] uses: UnpackList<String>,
+        #[starlark(require = named, default = NoneOr::None)] input: NoneOr<StarValue<'v>>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let (rendering, at) = rendering(eval)?;
+        let invalid = |message: String| {
+            let made = secrets.items.join("`, `");
+            rendering.invalid(at, format!("making `{made}`: {message}"))
+        };
+        let generator = Generator {
+            text: script(rendering, run).map_err(invalid)?,
+            input: script_input(input).map_err(invalid)?,
+            secrets: secrets.items.iter().cloned().collect(),
+            uses: uses.items.into_iter().collect(),
+        };
+        rendering.output.borrow_mut().generators.push(generator);
         Ok(NoneType)
     }
 

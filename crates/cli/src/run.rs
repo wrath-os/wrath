@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use wrath_eval::Generator;
 use wrath_model::{Model, WRATH_SOURCE, package_source};
 
 use crate::project;
@@ -142,6 +143,44 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
             .env("PATH", path)
             .env("XDG_DATA_DIRS", environment.data_dirs()?),
     ))
+}
+
+/// Runs `generator` in `dir`, where it writes the secrets it makes, with a `PATH` of only the
+/// packages it uses.
+pub(crate) fn generator(generator: &Generator, model: &Model, dir: &Path) -> Result<(), String> {
+    let uses: Vec<String> = generator.uses.iter().cloned().collect();
+    let environment = Environment::build(model, &uses, None)?;
+    let write = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok::<_, String>(path)
+    };
+    let script = write(".generate", &generator.text)?;
+    let input = write(".input.json", &wrath_eval::formats::json(&generator.input)?)?;
+    let set = |name: &str, value: &Path| {
+        let mut set = OsString::from(format!("{name}="));
+        set.push(value);
+        set
+    };
+    // The script's interpreter is named here, since the directory may not let programs run. And
+    // `env` sets the PATH, since it would otherwise be where this process looks for bwrap.
+    let interpreter = generator.text.lines().next().unwrap_or_default();
+    let status = environment
+        .command(Path::new("/usr/bin/env"))
+        .arg(set("PATH", &environment.bin()))
+        .arg(set("WRATH_INPUT", &input))
+        .args(interpreter.trim_start_matches("#!").split_whitespace())
+        .arg(&script)
+        .current_dir(dir)
+        .status()
+        .map_err(|e| format!("cannot run what makes the secrets: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "what makes the secrets failed ({status}), so none were kept"
+        ))
+    }
 }
 
 /// What runs a project's services.
@@ -419,10 +458,10 @@ impl Environment {
     }
 
     /// Whether the packages are where their links point, at `/wrath/store`, so programs run
-    /// without a namespace.
+    /// without a namespace, as with no packages at all.
     pub(crate) fn in_place(&self) -> bool {
         let here = Path::new(STORE).canonicalize().ok();
-        here.is_some() && here == self.store.canonicalize().ok()
+        self.packages.is_empty() || here.is_some() && here == self.store.canonicalize().ok()
     }
 }
 

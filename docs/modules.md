@@ -140,7 +140,30 @@ can't add the same one.
 
 The machine's agent runs a command for a caller whose rule allows `command:backup now`, with the
 arguments as a list that never goes through a shell. `operation = True` runs it the way agent
-switches run: in a unit of its own, which a dropped connection doesn't stop.
+switches run: in a unit of its own, which a dropped connection doesn't stop. From another machine
+that's `wrath --host web-1 backup now`.
+
+Units can run a module's commands too, as `ExecStart = "/run/system/bin/wrath backup now"`, for
+what depends on the machine or the moment and can't be in a file the module writes.
+
+### Secrets nobody has to make up
+
+A module whose secrets could be anything, such as a password two services share, can say how to
+make them:
+
+```python
+ctx.generate(["db-password"], run = "db/password.sh", uses = ["openssl"])
+```
+
+```sh
+#!/bin/sh
+openssl rand -hex 32 > db-password
+```
+
+`wrath secret generate` runs the script for whoever edits the configuration, in an empty directory,
+when none of the secrets it names has a file yet, and encrypts what it wrote. The script gets
+`uses` and `input` as a command does. Secrets that belong together, like a key and its certificate,
+go in one call.
 
 Shared code goes in `modules/lib/` and is loaded like so:
 

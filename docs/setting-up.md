@@ -567,6 +567,19 @@ owner = "ada"
 path = "/home/ada/.ssh/id_ed25519"
 ```
 
+Some modules say how their secrets are made, so nobody has to think of a password or run
+`openssl`. `wrath secret generate` makes those that aren't there yet, and replaces none.
+
+Everyone in `secret_recipients` can decrypt every secret. `recipients` on a secret says who can
+instead, to keep it from machines that share the configuration and have no use for it:
+
+```toml
+[secrets.signing-key]
+recipients = ["age1..."]          # the build server's key, and yours
+```
+
+`wrath secret rekey` encrypts what's there again, to whoever the configuration says now.
+
 ## Checking before applying
 
 `wrath check` evaluates the configuration and reports every error with its file and line,

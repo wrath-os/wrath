@@ -7,7 +7,8 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-use wrath_eval::{ConfigFs, DirFs, Value};
+use wrath_eval::{ConfigFs, DirFs, Generator, Value};
+use wrath_model::Model;
 
 use crate::fetch::Sourced;
 use crate::system;
@@ -25,6 +26,9 @@ pub enum SecretCommand {
         #[command(flatten)]
         options: Options,
     },
+    /// Make the secrets nobody has to pick, such as a cluster's keys, that aren't made yet, as the
+    /// modules that use them say how
+    Generate,
     /// Encrypt every secret, and every machine's keys, again to the current recipients, such as
     /// after adding a machine
     Rekey {
@@ -66,6 +70,7 @@ pub fn run(command: SecretCommand, config: &Path, modules: &Path) -> Result<Exit
                 &identities(config, options.identity)?,
             )
         }
+        SecretCommand::Generate => Secrets::load(config, modules)?.generate(config),
         SecretCommand::Rekey { options } => {
             let secrets = Secrets::load(config, modules)?;
             secrets.rekey(config, &identities(config, options.identity)?)
@@ -108,8 +113,19 @@ struct Secrets {
     /// The option that says who: the system's, or a home's `secret_recipients`.
     option: &'static str,
     recipients: Vec<String>,
-    /// Each secret's encrypted file.
-    files: BTreeMap<String, PathBuf>,
+    declared: BTreeMap<String, Declared>,
+    /// How those nobody has to pick are made.
+    generators: Vec<Generator>,
+    /// Where what makes them finds its packages.
+    model: Model,
+}
+
+/// A secret the configuration declares.
+struct Declared {
+    /// Its encrypted file.
+    file: PathBuf,
+    /// Who it's encrypted to.
+    recipients: Vec<String>,
 }
 
 impl Secrets {
@@ -126,7 +142,7 @@ impl Secrets {
             Ok(user) if home => format!("users.{user}.{option}"),
             _ => option.to_owned(),
         };
-        let recipients = match evaluation.get(&path) {
+        let recipients: Vec<String> = match evaluation.get(&path) {
             Some(Value::List(items)) => items
                 .iter()
                 .filter_map(|item| match item {
@@ -136,16 +152,25 @@ impl Secrets {
                 .collect(),
             _ => Vec::new(),
         };
-        let files = evaluation
-            .modules()
-            .iter()
-            .flat_map(|rendered| &rendered.output.secrets)
-            .map(|(name, secret)| (name.clone(), dir.join(&secret.file)))
+        let outputs = || evaluation.modules().iter().map(|rendered| &rendered.output);
+        let declared = outputs()
+            .flat_map(|output| &output.secrets)
+            .map(|(name, secret)| {
+                let own = secret.recipients.as_ref();
+                let declared = Declared {
+                    file: dir.join(&secret.file),
+                    recipients: own.unwrap_or(&recipients).clone(),
+                };
+                (name.clone(), declared)
+            })
             .collect();
+        let generators = outputs().flat_map(|output| output.generators.clone());
         Ok(Self {
             option,
+            declared,
+            generators: generators.collect(),
+            model: Model::from_evaluation(&evaluation),
             recipients,
-            files,
         })
     }
 
@@ -155,15 +180,15 @@ impl Secrets {
         from: Option<&Path>,
         identities: &[PathBuf],
     ) -> Result<ExitCode, String> {
-        let file = self.files.get(name).ok_or_else(|| {
-            let declared: Vec<&str> = self.files.keys().map(String::as_str).collect();
+        let secret = self.declared.get(name).ok_or_else(|| {
+            let declared: Vec<&str> = self.declared.keys().map(String::as_str).collect();
             let mut message = format!("there is no secret `{name}`");
             if !declared.is_empty() {
                 message.push_str(&format!("; the secrets are {}", declared.join(", ")));
             }
             format!("{message}\nhelp: declare it under `[secrets.{name}]` first")
         })?;
-        self.check_recipients()?;
+        self.check_recipients(&secret.recipients)?;
         // Replacing it needs no key that decrypts it.
         if let Some(from) = from {
             let given = if from == Path::new("-") {
@@ -175,11 +200,11 @@ impl Secrets {
             } else {
                 std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?
             };
-            self.encrypt(name, &replacement(name, given)?, file)?;
+            secret.encrypt(name, &replacement(name, given)?)?;
             return Ok(ExitCode::SUCCESS);
         }
-        let current = if file.exists() {
-            Some(decrypt(file, identities)?)
+        let current = if secret.file.exists() {
+            Some(decrypt(&secret.file, identities)?)
         } else {
             None
         };
@@ -188,19 +213,89 @@ impl Secrets {
             println!("{name} is unchanged");
             return Ok(ExitCode::SUCCESS);
         }
-        self.encrypt(name, &edited, file)?;
+        secret.encrypt(name, &edited)?;
+        Ok(ExitCode::SUCCESS)
+    }
+
+    /// Makes what nobody has to pick and isn't there yet. What a module makes together is made
+    /// together or not at all, so nothing that exists is replaced and no half is left over.
+    fn generate(&self, config: &Path) -> Result<ExitCode, String> {
+        let model = crate::with_lock(config, self.model.clone())
+            .ok_or("what makes secrets comes from the sources the lock pins")?;
+        let mut made = false;
+        for generator in &self.generators {
+            let names = generator.secrets.iter();
+            let (there, missing): (Vec<&String>, Vec<&String>) =
+                names.partition(|name| self.declared.get(*name).is_some_and(|s| s.file.exists()));
+            // One that isn't declared is another role's, which says whether it's there.
+            let first = missing.iter().find(|n| self.declared.contains_key(**n));
+            if let Some(there) = there.first() {
+                let Some(first) = first else {
+                    continue;
+                };
+                return Err(format!(
+                    "`{first}` is made together with `{there}`, which exists already\nhelp: get \
+                     `{first}` back from where the configuration is kept, or remove the file of \
+                     `{there}` to make both anew"
+                ));
+            }
+            let mut secrets = Vec::new();
+            for name in &missing {
+                let Some(secret) = self.declared.get(*name) else {
+                    let together: Vec<String> = missing.iter().map(|n| format!("`{n}`")).collect();
+                    return Err(format!(
+                        "{} are made together, and this configuration doesn't declare `{name}`\n\
+                         help: make them as a role that does, with `--role`",
+                        together.join(" and ")
+                    ));
+                };
+                secrets.push((*name, secret));
+            }
+            for (_, secret) in &secrets {
+                self.check_recipients(&secret.recipients)?;
+            }
+            let dir = private_dir()?;
+            crate::run::generator(generator, &model, dir.path())?;
+            let read = |name: &str| match std::fs::read(dir.path().join(name)) {
+                Ok(text) if !text.is_empty() => Ok(text),
+                _ => Err(format!(
+                    "what makes `{name}` ended well and didn't write it"
+                )),
+            };
+            let contents = secrets.iter().map(|(name, _)| read(name));
+            let contents = contents.collect::<Result<Vec<_>, _>>()?;
+            for (n, ((name, secret), text)) in secrets.iter().zip(&contents).enumerate() {
+                if let Err(e) = secret.encrypt(name, text) {
+                    for (_, written) in &secrets[..n] {
+                        let _ = std::fs::remove_file(&written.file);
+                    }
+                    return Err(e);
+                }
+            }
+            made = true;
+        }
+        if !made {
+            println!("nothing to make: every secret a module knows how to make is there");
+        }
         Ok(ExitCode::SUCCESS)
     }
 
     /// Encrypts every secret, and every machine's keys, again to the recipients.
     fn rekey(&self, config: &Path, identities: &[PathBuf]) -> Result<ExitCode, String> {
-        self.check_recipients()?;
-        for (name, file) in &self.files {
-            if !file.exists() {
-                println!("skipped {name}: {} does not exist", file.display());
-                continue;
-            }
-            self.encrypt(name, &decrypt(file, identities)?, file)?;
+        let (there, missing): (Vec<_>, Vec<_>) =
+            self.declared.iter().partition(|(_, s)| s.file.exists());
+        // All of them first, so a list that's empty doesn't leave half on the old keys.
+        for (_, secret) in &there {
+            self.check_recipients(&secret.recipients)?;
+        }
+        if config.join(wrath_eval::MACHINE_KEYS).exists() {
+            self.check_recipients(&self.recipients)?;
+        }
+        for (name, secret) in missing {
+            println!("skipped {name}: {} does not exist", secret.file.display());
+        }
+        for (name, secret) in there {
+            secret.encrypt(name, &decrypt(&secret.file, identities)?)?;
         }
         self.rekey_machines(config, identities)?;
         Ok(ExitCode::SUCCESS)
@@ -229,7 +324,7 @@ impl Secrets {
                 dir.display()
             ));
         }
-        self.check_recipients()?;
+        self.check_recipients(&self.recipients)?;
         let made = private_dir()?;
         if !has_host_key {
             self.make_host_keys(&dir, name, passphrase_file, made.path())?;
@@ -423,8 +518,8 @@ impl Secrets {
         Ok(())
     }
 
-    fn check_recipients(&self) -> Result<(), String> {
-        if self.recipients.is_empty() {
+    fn check_recipients(&self, recipients: &[String]) -> Result<(), String> {
+        if recipients.is_empty() {
             let whose = if self.option == "secret_recipients" {
                 "this home's key, which `wrath secret recipients` prints,"
             } else {
@@ -441,6 +536,12 @@ impl Secrets {
     /// Encrypts `plaintext` to the recipients and replaces `file` with the result in one step.
     fn encrypt(&self, name: &str, plaintext: &[u8], file: &Path) -> Result<(), String> {
         encrypt_to(&self.recipients, name, plaintext, file)
+    }
+}
+
+impl Declared {
+    fn encrypt(&self, name: &str, plaintext: &[u8]) -> Result<(), String> {
+        encrypt_to(&self.recipients, name, plaintext, &self.file)
     }
 }
 
@@ -673,6 +774,75 @@ mod tests {
         )
         .unwrap();
         assert_eq!(decrypt(&file, &[key]).unwrap(), b"tok-123");
+    }
+
+    #[test]
+    fn secrets_made_together_are_made_once_and_never_by_halves() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = age::x25519::Identity::generate();
+        let key = dir.path().join("key");
+        std::fs::write(&key, identity.to_string().expose_secret()).unwrap();
+        let declared = |name: &str| {
+            let declared = Declared {
+                file: dir.path().join(format!("{name}.age")),
+                recipients: vec![identity.to_public().to_string()],
+            };
+            (name.to_owned(), declared)
+        };
+        let mut secrets = Secrets {
+            option: "system.secret_recipients",
+            recipients: Vec::new(),
+            declared: BTreeMap::from([declared("ca"), declared("token")]),
+            generators: vec![Generator {
+                secrets: ["ca".to_owned(), "token".to_owned()].into(),
+                text: "#!/bin/sh\necho ca > ca\necho \"token of $(read -r x < ca; echo $x)\" > token\n"
+                    .into(),
+                uses: Default::default(),
+                input: Value::Table(Default::default()),
+            }],
+            model: Model::default(),
+        };
+        let made =
+            |name: &str| decrypt(&dir.path().join(name), std::slice::from_ref(&key)).unwrap();
+        secrets.generate(dir.path()).unwrap();
+        assert_eq!(made("token.age"), b"token of ca\n");
+
+        let before = std::fs::read(dir.path().join("ca.age")).unwrap();
+        secrets.generate(dir.path()).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("ca.age")).unwrap(), before);
+
+        // A role with only one of them has nothing to make once that one is there.
+        let ca = secrets.declared.remove("ca").unwrap();
+        secrets.generate(dir.path()).unwrap();
+        secrets.declared.insert("ca".into(), ca);
+
+        std::fs::remove_file(dir.path().join("token.age")).unwrap();
+        let half = secrets.generate(dir.path()).unwrap_err();
+        assert!(half.contains("together with `ca`, which exists"), "{half}");
+
+        std::fs::remove_file(dir.path().join("ca.age")).unwrap();
+        secrets.declared.remove("ca");
+        let other = secrets.generate(dir.path()).unwrap_err();
+        assert!(
+            other.contains("`ca` and `token` are made together"),
+            "{other}"
+        );
+        assert!(other.contains("`--role`"), "{other}");
+
+        secrets.declared.extend([declared("ca")]);
+        let good = secrets.declared["token"].recipients.clone();
+        secrets.declared.get_mut("token").unwrap().recipients = vec!["age1nobody".into()];
+        secrets.generate(dir.path()).unwrap_err();
+        assert!(
+            !dir.path().join("ca.age").exists(),
+            "the half that worked is gone"
+        );
+        secrets.declared.get_mut("token").unwrap().recipients = good;
+
+        secrets.generators[0].text = "#!/bin/sh\necho ca > ca\n".into();
+        let unwritten = secrets.generate(dir.path()).unwrap_err();
+        assert!(unwritten.contains("didn't write it"), "{unwritten}");
+        assert!(!dir.path().join("ca.age").exists());
     }
 
     #[test]

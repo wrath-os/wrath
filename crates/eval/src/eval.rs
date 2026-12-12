@@ -668,23 +668,30 @@ fn read_secrets(
     config: &dyn ConfigFs,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> BTreeMap<String, SecretFile> {
+    let outputs = || rendered.iter().flatten().map(|rendered| &rendered.output);
+    let generated: BTreeSet<&String> = outputs()
+        .flat_map(|output| &output.generators)
+        .flat_map(|generator| &generator.secrets)
+        .collect();
     let mut files = BTreeMap::new();
-    for (name, secret) in rendered
-        .iter()
-        .flatten()
-        .flat_map(|rendered| &rendered.output.secrets)
-    {
+    for (name, secret) in outputs().flat_map(|output| &output.secrets) {
         let source = config.display(&secret.file);
         match config.read_bytes(&secret.file) {
             Ok(bytes) => {
                 let hash = blake3::hash(&bytes).to_hex().to_string();
                 files.insert(name.clone(), SecretFile { source, hash });
             }
-            Err(e) => diagnostics.push(
-                Diagnostic::error(format!("cannot read secret `{name}` from {source}: {e}")).note(
-                    format!("help: create it with `wrath secret edit {name}`, or set its `file`"),
-                ),
-            ),
+            Err(e) => {
+                let how = if generated.contains(name) {
+                    "make it with `wrath secret generate`".to_owned()
+                } else {
+                    format!("create it with `wrath secret edit {name}`")
+                };
+                diagnostics.push(
+                    Diagnostic::error(format!("cannot read secret `{name}` from {source}: {e}"))
+                        .note(format!("help: {how}, or set its `file`")),
+                );
+            }
         }
     }
     files

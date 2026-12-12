@@ -621,6 +621,7 @@ pub(super) fn secrets(
             group: None,
             mode: 0o400,
             link: None,
+            recipients: None,
         };
         output.secrets.insert(name.into(), secret);
         Ok(output)
