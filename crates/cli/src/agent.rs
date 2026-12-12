@@ -26,6 +26,8 @@ pub mod operation;
 mod reads;
 
 pub const PROTOCOL: &str = "wrath/agent/1";
+/// The version of starmole's identity line this wrath reads.
+const IDENTITY_VERSION: u64 = 1;
 
 /// Where the configuration says who may do what through the agent, `[agent] allow`.
 const ALLOW_FILE: &str = "etc/wrath/agent.json";
@@ -144,14 +146,33 @@ impl Caller {
         }
     }
 
-    /// starmole's identity line: the calling machine's certificate.
+    /// starmole's identity line: the calling machine's certificate. Fields this wrath doesn't know
+    /// are left alone, since starmole adds them freely; its `v` goes up only for a change a reader
+    /// must notice, so one this wrath doesn't know is refused. starmole before 0.2 sends none.
     fn from_identity(line: &str) -> Result<Self, String> {
-        let value: Value =
-            serde_json::from_str(line).map_err(|e| format!("the identity line: {e}"))?;
+        // What starmole sent, cut short, for errors.
+        let shown = if line.chars().count() > 200 {
+            format!("{}…", line.chars().take(200).collect::<String>())
+        } else {
+            line.to_owned()
+        };
+        let value: Value = serde_json::from_str(line)
+            .map_err(|e| format!("the identity line isn't JSON ({e}): {shown}"))?;
+        match &value["v"] {
+            Value::Null => {}
+            v if v.as_u64() == Some(IDENTITY_VERSION) => {}
+            v => {
+                return Err(format!(
+                    "the identity line is version {v}, and this wrath reads version \
+                     {IDENTITY_VERSION}: {shown}"
+                ));
+            }
+        }
         let text = |key: &str| value[key].as_str().map(str::to_owned);
         Ok(Self {
             root: false,
-            node: text("node").ok_or("the identity line names no node")?,
+            node: text("node")
+                .ok_or_else(|| format!("the identity line names no `node`: {shown}"))?,
             name: text("name").unwrap_or_default(),
             tags: strings(&value["tags"]),
             user: text("user"),
@@ -1576,7 +1597,48 @@ pub(crate) mod tests {
             BufReader::new(theirs),
             output,
         );
-        assert_eq!(served, Err("the identity line names no node".into()));
+        assert_eq!(
+            served,
+            Err("the identity line names no `node`: {\"verb\":\"status\"}".into())
+        );
+    }
+
+    #[test]
+    fn an_identity_line_with_fields_this_wrath_doesnt_know_is_read_all_the_same() {
+        let caller = Caller::from_identity(
+            r#"{"v":1,"node":"abc","name":"laptop","tags":["admin"],"since":"2026-12-12"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (caller.node.as_str(), caller.name.as_str()),
+            ("abc", "laptop")
+        );
+        assert_eq!(caller.tags, ["admin"]);
+    }
+
+    #[test]
+    fn an_identity_line_of_a_version_this_wrath_doesnt_know_is_refused() {
+        let error = Caller::from_identity(r#"{"v":2,"node":"abc"}"#)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            "the identity line is version 2, and this wrath reads version 1: \
+             {\"v\":2,\"node\":\"abc\"}"
+        );
+        assert!(Caller::from_identity(r#"{"v":1,"node":"abc"}"#).is_ok());
+    }
+
+    #[test]
+    fn an_identity_line_that_isnt_json_is_shown_in_the_error_cut_short() {
+        let line = format!("not json {}", "x".repeat(400));
+        let error = Caller::from_identity(&line).err().unwrap();
+        assert!(
+            error.starts_with("the identity line isn't JSON ("),
+            "{error}"
+        );
+        assert!(error.ends_with("…"), "{error}");
+        assert!(error.len() < 300, "{error}");
     }
 
     #[test]
