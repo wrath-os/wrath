@@ -1426,6 +1426,8 @@ fn lower<'a>(
                 ("lib/cups", "lib/cups"),
                 // Video drivers, such as Mesa's for VA-API, which libva looks for there.
                 ("lib/dri", "lib/dri"),
+                // Network plugins, which container runtimes are told to look for there.
+                ("libexec/cni", "libexec/cni"),
             ],
             packages,
         )?,
