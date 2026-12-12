@@ -168,6 +168,25 @@ That builds the new system locally, copies over what the machine doesn't have ye
 switches it with the new system's own wrath. `NAME` is whatever `ssh NAME` reaches, so your
 `~/.ssh/config` applies. The login needs root, or sudo, which asks for its password once.
 
+When both machines are in a starmole network, `--host framework` goes through starmole instead,
+with no SSH login or sudo. The machine says who may do what in `[agent] allow`, and starmole
+lets those callers reach it:
+
+```toml
+[services.starmole]
+enable = true
+
+[agent]
+allow = [
+  { from = "group:admins", verbs = ["*"] },
+  { from = "tag:monitoring", verbs = ["status", "logs"] },
+]
+```
+
+Name callers by `tag:`, `group:` or `node:`, which stay the same when a machine is renamed or
+another one gets the same name. `name:` works too. When starmole can't be used, wrath says why,
+such as `reaching framework over SSH: it doesn't offer you the wrath agent`, and uses SSH.
+
 ## What's missing
 
 - An installer image you can download. Today you build it, once.
