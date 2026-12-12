@@ -3009,12 +3009,6 @@ pub(crate) fn rebuild_one(
     build_package(lab, repository, package, seed, sources, built, true)
 }
 
-/// Whether the view a build runs in shows `path`, an output of one of its dependencies. One a
-/// split emptied, which a cache traced and so was never fetched, would add nothing to it.
-fn shown_in_view(lab: &Lab, path: &StorePath) -> bool {
-    lab.on_host(path).exists() || !crate::cache::holds_nothing(lab, path)
-}
-
 /// What a build of `id` builds with, given the dependencies `deps`: the seed, and each one's
 /// paths and what they run with, all of which must be in the store before it runs.
 pub(crate) fn build_closure<'a>(
@@ -3257,7 +3251,6 @@ pub(crate) fn begin(
         .flat_map(|(dep, paths)| {
             paths
                 .iter()
-                .filter(|path| shown_in_view(lab, path))
                 .map(|path| (dep.id.as_str(), path, dep.skip.as_slice()))
         })
         .collect();
@@ -4036,30 +4029,6 @@ fn duration(text: &str) -> Result<std::time::Duration, String> {
         .ok_or_else(invalid)?;
     let count: u64 = number.parse().map_err(|_| invalid())?;
     Ok(std::time::Duration::from_secs(count * seconds))
-}
-
-#[cfg(test)]
-mod view_tests {
-    use super::*;
-
-    #[test]
-    fn an_output_a_cache_traced_as_empty_stays_out_of_a_build_view() {
-        let dir = tempfile::tempdir().unwrap();
-        let lab = Lab::new(dir.path());
-        let path = StorePath::derive("test", &[b"libXtst"]);
-        // Not in the store and nothing known of it: shown, so the build says it's missing.
-        assert!(shown_in_view(&lab, &path));
-        let listing = crate::cache::kept_listing(&lab, &path);
-        fs::create_dir_all(listing.parent().unwrap()).unwrap();
-        fs::write(&listing, r#"{"dirs":[],"linked":[],"lib":[],"pc":{}}"#).unwrap();
-        assert!(!shown_in_view(&lab, &path));
-        fs::write(&listing, r#"{"dirs":["lib"],"linked":[],"lib":[],"pc":{}}"#).unwrap();
-        assert!(shown_in_view(&lab, &path));
-        // In the store, it's shown whatever a listing says.
-        fs::write(&listing, r#"{"dirs":[],"linked":[],"lib":[],"pc":{}}"#).unwrap();
-        fs::create_dir_all(lab.on_host(&path)).unwrap();
-        assert!(shown_in_view(&lab, &path));
-    }
 }
 
 #[cfg(test)]

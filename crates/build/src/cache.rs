@@ -881,8 +881,9 @@ pub(crate) fn known(lab: &Lab, path: &StorePath) -> bool {
 }
 
 /// Whether a cache traced `path`, not in the store, as holding nothing, as a main output a split
-/// emptied does: nothing refers to it or needs it, so nothing fetches it. Its listing has no
-/// directories; a store path keeps what it holds in directories.
+/// emptied does: nothing refers to it, so running a system doesn't fetch it, though a build with
+/// it among its dependencies does. Its listing has no directories; a store path keeps what it
+/// holds in directories.
 pub(crate) fn holds_nothing(lab: &Lab, path: &StorePath) -> bool {
     listing(lab, path).is_some_and(|listing| listing.dirs.is_empty())
 }
@@ -941,7 +942,7 @@ fn materialize_from(
     caches: &[Location],
     trusted: &[TrustedKey],
 ) -> Result<(), String> {
-    if lab.on_host(path).exists() || holds_nothing(lab, path) {
+    if lab.on_host(path).exists() {
         return Ok(());
     }
     let name = path.name().unwrap_or(path.hash());
@@ -2111,6 +2112,27 @@ mod tests {
         assert_eq!(asked, builds);
         assert!((2..=ASKING_AT_ONCE).contains(&most.into_inner()));
         assert_eq!(at_once(&[] as &[usize], |_| Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn an_output_a_split_emptied_is_fetched_when_a_build_needs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        fs::remove_dir_all(built.work.join("store").join(PATH).join("bin")).unwrap();
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        push(&built, &cache, &key, None).unwrap();
+
+        let fresh = Lab::new(dir.path().join("fresh"));
+        let rules = &crate::fixup::rules()[..16];
+        let fixed = fresh.work.join("fixed").join(format!("{KEY}-{rules}"));
+        let trusted = vec![TrustedKey::parse(&key.public()).unwrap()];
+        assert!(fetch_from(&fresh, &cache, &trusted, KEY, rules, &fixed).unwrap());
+        let path = StorePath::from_hash(PATH);
+        assert!(holds_nothing(&fresh, &path));
+        // A build mounts every output of what it's built with, an empty one too.
+        materialize_from(&fresh, &path, std::slice::from_ref(&cache), &trusted).unwrap();
+        assert!(fresh.on_host(&path).is_dir());
     }
 
     #[test]
