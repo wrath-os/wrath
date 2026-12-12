@@ -105,10 +105,14 @@ impl Remote {
             starmole: None,
         };
         let starmole = command_from("WRATH_STARMOLE", "starmole");
-        if offers_agent(&starmole, name) {
-            eprintln!("reaching {name} through starmole");
-            remote.agent = Some(RefCell::new(open_agent(&starmole, name)?));
-            remote.starmole = Some(starmole);
+        match offers_agent(&starmole, name) {
+            Ok(()) => {
+                eprintln!("reaching {name} through starmole");
+                remote.agent = Some(RefCell::new(open_agent(&starmole, name)?));
+                remote.starmole = Some(starmole);
+            }
+            Err(Some(why)) => eprintln!("reaching {name} over SSH: {why}"),
+            Err(None) => {}
         }
         Ok(remote)
     }
@@ -610,31 +614,44 @@ fn command_from(variable: &str, default: &str) -> Vec<String> {
     command.split_whitespace().map(str::to_owned).collect()
 }
 
-/// Whether the local starmole reaches `name` and it offers this machine the wrath agent. A name
-/// with a user or a port is one for SSH.
-fn offers_agent(starmole: &[String], name: &str) -> bool {
+/// Whether the local starmole reaches `name` and it offers this machine the wrath agent, or why
+/// not. A name with a user or a port is one for SSH, which needs no reason.
+fn offers_agent(starmole: &[String], name: &str) -> Result<(), Option<String>> {
     if name.contains(['@', ':']) {
-        return false;
+        return Err(None);
     }
-    let Ok(listed) = Command::new(&starmole[0])
+    let listed = Command::new(&starmole[0])
         .args(&starmole[1..])
         .args(["services", name, "--json"])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
-    else {
-        return false;
-    };
-    listed.status.success() && offers_wrath(&String::from_utf8_lossy(&listed.stdout))
+        .map_err(|e| {
+            Some(match e.kind() {
+                std::io::ErrorKind::NotFound => "starmole isn't installed here".to_owned(),
+                _ => format!("starmole didn't run: {e}"),
+            })
+        })?;
+    if !listed.status.success() {
+        let said = String::from_utf8_lossy(&listed.stderr);
+        let said = said
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .unwrap_or("nothing");
+        return Err(Some(format!("starmole says: {}", said.trim())));
+    }
+    offers_wrath(&String::from_utf8_lossy(&listed.stdout)).map_err(Some)
 }
 
 /// Whether `starmole services NAME --json` printed a list with the wrath agent in it.
-fn offers_wrath(printed: &str) -> bool {
-    serde_json::from_str::<Value>(printed).is_ok_and(|listed| {
-        listed["services"]
-            .as_array()
-            .is_some_and(|services| services.iter().any(|service| service == "wrath"))
-    })
+fn offers_wrath(printed: &str) -> Result<(), String> {
+    let listed: Value = serde_json::from_str(printed)
+        .map_err(|e| format!("starmole's answer isn't the list wrath reads: {e}"))?;
+    let mut services = listed["services"].as_array().into_iter().flatten();
+    if services.any(|service| service == "wrath") {
+        Ok(())
+    } else {
+        Err("it doesn't offer you the wrath agent".into())
+    }
 }
 
 /// Opens a stream to the wrath agent on `name` through starmole, and checks it speaks the
@@ -855,6 +872,7 @@ pub fn apply(
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
 
     /// A machine at a temporary root, running a system whose wrath says its arguments and exits
@@ -940,15 +958,43 @@ mod tests {
 
     #[test]
     fn the_agent_is_used_when_starmole_lists_it_for_a_plain_name() {
-        assert!(offers_wrath(
-            r#"{"peer":"w-01","services":["ssh","wrath"]}"#
-        ));
-        assert!(!offers_wrath(r#"{"peer":"w-01","services":["ssh"]}"#));
-        assert!(!offers_wrath("not json"));
-        // Never asked: a user or a port means SSH.
+        assert_eq!(
+            offers_wrath(r#"{"peer":"w-01","services":["ssh","wrath"]}"#),
+            Ok(())
+        );
+        assert_eq!(
+            offers_wrath(r#"{"peer":"w-01","services":["ssh"]}"#),
+            Err("it doesn't offer you the wrath agent".into())
+        );
+        assert!(
+            offers_wrath("not json")
+                .unwrap_err()
+                .starts_with("starmole's answer")
+        );
+        // Never asked: a user or a port means SSH, and that needs no reason.
         let missing = ["/nonexistent/starmole".to_owned()];
-        assert!(!offers_agent(&missing, "root@w-01"));
-        assert!(!offers_agent(&missing, "w-01"));
+        assert_eq!(offers_agent(&missing, "root@w-01"), Err(None));
+        assert_eq!(
+            offers_agent(&missing, "w-01"),
+            Err(Some("starmole isn't installed here".into()))
+        );
+    }
+
+    #[test]
+    fn starmoles_reason_for_not_reaching_a_machine_is_passed_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("starmole");
+        fs::write(
+            &fake,
+            "#!/bin/sh\necho 'unknown peer \"w-09\"' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let starmole = [fake.to_string_lossy().into_owned()];
+        assert_eq!(
+            offers_agent(&starmole, "w-09"),
+            Err(Some("starmole says: unknown peer \"w-09\"".into()))
+        );
     }
 
     #[test]
