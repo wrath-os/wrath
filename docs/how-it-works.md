@@ -110,6 +110,13 @@ time, so a package copied, cached or put in an image is the same bytes on any ma
 user with fewer cores, and lists the files that came out different. `--here` builds the second
 time on the machine itself, with the clock moved by libfaketime where a build can load it.
 
+A build can't use the parts of the kernel that builds don't need, such as new namespaces, BPF,
+`io_uring` and the kernel's keyrings. That leaves less for a hostile source to attack. A program
+that uses them still builds, but its tests of them have to be skipped.
+
+Builds give way to the rest of the machine: when memory runs out a build is stopped before anything
+else, and while programs wait for memory no further build starts beside those that run.
+
 Builds start from a seed: a small, pinned set of prebuilt compilers. From there wrath builds its
 own gcc, glibc and binutils, and everything else builds with those. Rust and Go are still
 prebuilt for now, which I'd like to fix at some point.

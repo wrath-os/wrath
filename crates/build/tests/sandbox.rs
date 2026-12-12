@@ -130,6 +130,66 @@ fn a_store_path_nobody_declared_is_not_there() {
 }
 
 #[test]
+fn a_step_gets_the_parts_of_the_kernel_builds_need_and_no_others() {
+    let fixture = Fixture::new();
+    let probe = r#"
+#define _GNU_SOURCE
+#include <errno.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void says(const char *what, long result) {
+    printf("%s: %s\n", what, result < 0 ? strerror(errno) : "works");
+}
+
+int main(void) {
+    says("keyctl", syscall(SYS_keyctl, 0, 0, 0, 0, 0));
+    says("bpf", syscall(SYS_bpf, 0, 0, 0));
+    says("io_uring", syscall(SYS_io_uring_setup, 1, 0));
+    says("unshare", unshare(CLONE_NEWUSER));
+    says("namespace", syscall(SYS_clone, CLONE_NEWUSER | SIGCHLD, 0, 0, 0, 0));
+    long child = syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0);
+    if (child == 0) _exit(0);
+    says("fork", child);
+    waitpid(child, 0, 0);
+    says("vsock", socket(AF_VSOCK, SOCK_STREAM, 0));
+    says("alg", socket(AF_ALG, SOCK_SEQPACKET, 0));
+    int pair[2];
+    says("alg pair", socketpair(AF_ALG, SOCK_SEQPACKET, 0, pair));
+    says("unix pair", socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+    says("unix", socket(AF_UNIX, SOCK_STREAM, 0));
+    says("inet", socket(AF_INET, SOCK_STREAM, 0));
+}
+"#;
+    let log = fixture.output(&format!(
+        "cat > probe.c <<'EOF'\n{probe}\nEOF\ngcc -o probe probe.c\n\
+         loader=$(gcc -print-file-name=ld-linux-x86-64.so.2)\n\
+         $loader --library-path ${{loader%/*}} ./probe"
+    ));
+    assert_eq!(
+        log,
+        "keyctl: Function not implemented\n\
+         bpf: Function not implemented\n\
+         io_uring: Function not implemented\n\
+         unshare: Function not implemented\n\
+         namespace: Operation not permitted\n\
+         fork: works\n\
+         vsock: Address family not supported by protocol\n\
+         alg: Address family not supported by protocol\n\
+         alg pair: Address family not supported by protocol\n\
+         unix pair: works\n\
+         unix: works\n\
+         inet: works\n"
+    );
+}
+
+#[test]
 fn nothing_from_the_host_is_visible() {
     let fixture = Fixture::new();
     let canary = fixture.dir.path().join("canary");

@@ -116,15 +116,19 @@ const FIXED_ENVIRONMENT: [(&str, &str); 11] = [
 ];
 
 /// How every step runs besides what it's given, for the keys of what steps make: the digest of the
-/// code that sets up its sandbox and composes its view, this file and [`crate::view`], so a change
-/// to how a step runs changes every key, with nothing to remember. Comments and tests are left
-/// out, since they change nothing that runs. Who it runs as isn't in the code's text, as builds
-/// mustn't depend on it.
+/// code that sets up its sandbox and composes its view, this file, [`crate::syscalls`] and
+/// [`crate::view`], so a change to how a step runs changes every key, with nothing to remember.
+/// Comments and tests are left out, since they change nothing that runs. Who it runs as isn't in
+/// the code's text, as builds mustn't depend on it.
 pub(crate) fn fixed() -> &'static str {
     static FIXED: OnceLock<String> = OnceLock::new();
     FIXED.get_or_init(|| {
         let mut hasher = Sha256::new();
-        for text in [include_str!("sandbox.rs"), include_str!("view.rs")] {
+        for text in [
+            include_str!("sandbox.rs"),
+            include_str!("syscalls.rs"),
+            include_str!("view.rs"),
+        ] {
             hasher.update(code(text));
         }
         crate::store::hex(&hasher.finalize())
@@ -254,15 +258,17 @@ fn bwrap_args(lab: &Lab, step: &Step, etc: &Path) -> Vec<String> {
 /// Gets the sandbox ready for `step` and gives the command that runs it there, set up in full:
 /// all a runner may do is start it and read what it prints. With its memory at the same
 /// addresses each time, as `setarch -R` arranges, an interpreter that orders things by where they
-/// are in memory orders them the same way every build.
+/// are in memory orders them the same way every build. The shell between them opens the filter of
+/// system calls, which bwrap takes already open.
 pub(crate) fn command(lab: &Lab, step: &Step) -> Result<Command, String> {
     let etc = lab.work.join("sandbox-etc");
     fs::create_dir_all(&etc).map_err(with_path(&etc))?;
     let uid = Identity::current().uid.to_string();
     for (name, text) in [("passwd", PASSWD), ("group", GROUP), ("hosts", HOSTS)] {
-        fs::write(etc.join(name), text.replace("1000", &uid))
-            .map_err(|e| format!("{name}: {e}"))?;
+        keep(&etc.join(name), text.replace("1000", &uid).as_bytes())?;
     }
+    let filter = etc.join("syscalls");
+    keep(&filter, &crate::syscalls::filter())?;
     crate::store::usual_umask();
     fs::create_dir_all(&step.build_dir).map_err(with_path(&step.build_dir))?;
     if let Some(output) = &step.output {
@@ -277,12 +283,27 @@ pub(crate) fn command(lab: &Lab, step: &Step) -> Result<Command, String> {
         command.uid(uid).gid(uid);
     }
     command
-        .args(["-R", "bwrap"])
+        .args(["-R", "/bin/sh", "-c"])
+        .arg("exec bwrap --seccomp 3 \"$@\" 3<\"$0\"")
+        .arg(&filter)
         .args(bwrap_args(lab, step, &etc))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     Ok(command)
+}
+
+/// Makes `file` hold `bytes`, leaving alone one that does: builds already running see these files.
+fn keep(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    static KEEPING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = KEEPING.lock().unwrap();
+    if fs::read(file).is_ok_and(|there| there == bytes) {
+        return Ok(());
+    }
+    let new = file.with_extension(format!("{}.new", std::process::id()));
+    fs::write(&new, bytes)
+        .and_then(|()| fs::rename(&new, file))
+        .map_err(with_path(file))
 }
 
 /// Where the uids builds run as start when root builds, and how many there are: a range nothing

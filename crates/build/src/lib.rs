@@ -24,6 +24,7 @@ pub mod seed_pack;
 pub(crate) mod settle;
 pub mod split;
 pub mod store;
+pub(crate) mod syscalls;
 pub mod uki;
 pub mod untrusted;
 pub mod upstream;

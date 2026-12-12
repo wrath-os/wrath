@@ -5876,8 +5876,9 @@ mod style_goldens {
         );
         assert_eq!(
             script("autotools", "\"--disable-nls\""),
-            "./configure --prefix=$PREFIX --disable-nls\nmake -j$NPROC\n\
-             make install DESTDIR=$DEST\n"
+            "./configure --prefix=$PREFIX --disable-nls\n\
+             if grep -s 'WARNING: unrecognized options' config.log; then exit 1; fi\n\
+             make -j$NPROC\nmake install DESTDIR=$DEST\n"
         );
         assert_eq!(
             script("cmake", ""),
