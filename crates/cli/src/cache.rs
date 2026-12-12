@@ -1,7 +1,7 @@
 //! `wrath cache`: the keys that sign what goes into a binary cache, pushing builds to one, and
 //! serving it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -153,6 +153,8 @@ pub fn run(
                     pushed.withheld.join(", ")
                 );
             }
+            // What no cache carries is built on each machine from what this one holds.
+            build_as_a_machine(&cache, &key, &withheld, work)?;
             Ok(ExitCode::SUCCESS)
         }
         CacheCommand::Clean {
@@ -190,6 +192,71 @@ pub fn run(
         }
         CacheCommand::Serve { cache, listen } => serve(&cache, &listen),
     }
+}
+
+/// Builds each of `ids`, packages no cache carries, as a machine fetching from `cache` does: in a
+/// work directory of its own, starting empty, with nothing but what `cache` holds. A push that
+/// leaves one of them unbuildable fails here rather than on the machines it's published to. A
+/// build key that passed once is remembered: the same key builds the same way again.
+fn build_as_a_machine(
+    cache: &Location,
+    key: &SigningKeyFile,
+    ids: &BTreeSet<String>,
+    work: &Path,
+) -> Result<(), String> {
+    let grapes = crate::places::grapes()?;
+    let keys = wrath_build::graph::keys_of(&grapes, work, ids)?;
+    let passed = work.join("built-as-a-machine");
+    let unchecked: Vec<&String> = ids
+        .iter()
+        .filter(|id| keys.get(*id).is_none_or(|key| !passed.join(key).is_file()))
+        .collect();
+    if unchecked.is_empty() {
+        return Ok(());
+    }
+    let root = work.join("as-a-machine");
+    let fresh = || match std::fs::remove_dir_all(&root) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", root.display()))
+        }
+        _ => Ok(()),
+    };
+    fresh()?;
+    let lab = root.join("build/work");
+    let made =
+        |dir: &Path| std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()));
+    made(&lab)?;
+    made(&passed)?;
+    // Downloads are kept by their hash, so a machine's fetch of a vendor's file finds ours.
+    let sources = work.join("sources");
+    made(&sources)?;
+    let shared = lab.join("sources");
+    std::os::unix::fs::symlink(&sources, &shared)
+        .map_err(|e| format!("{}: {e}", shared.display()))?;
+    let wrath = std::env::current_exe().map_err(|e| format!("finding wrath itself: {e}"))?;
+    for id in unchecked {
+        println!("building {id} as a machine fetching from this cache does");
+        let built = std::process::Command::new(&wrath)
+            .args(["build", id, "--cache", &cache.shown()])
+            .args(["--cache-key", &key.public()])
+            .env("WRATH_ROOT", &root)
+            .env("WRATH_GRAPES", &grapes)
+            .current_dir(&root)
+            .status()
+            .map_err(|e| format!("running {}: {e}", wrath.display()))?;
+        if !built.success() {
+            return Err(format!(
+                "`{id}` doesn't build from this cache as a machine would build it, so don't \
+                 publish it yet; its log is under {}",
+                lab.join("logs").display()
+            ));
+        }
+        if let Some(key) = keys.get(id) {
+            let file = passed.join(key);
+            std::fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+    }
+    fresh()
 }
 
 type WrathPin = Option<(String, (String, String))>;

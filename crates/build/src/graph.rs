@@ -3310,6 +3310,17 @@ pub fn withheld(repository: &Path) -> Result<BTreeSet<String>, String> {
     Ok(ids)
 }
 
+/// The key each of `ids` has, as `build` would build it today, where it can be worked out.
+pub fn keys_of(
+    repository: &Path,
+    work: &Path,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, String> {
+    let wanted: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let dry = building::Dry::of(&Lab::new(work), repository, &wanted)?;
+    Ok(keys(&dry.built, |id| ids.contains(id)))
+}
+
 /// The key of every package the system `model` describes builds that's built here or in a cache,
 /// as [`every_key`] has them for grapes: the toolchain, its packages and the builds it asks for.
 pub fn configured_keys(
