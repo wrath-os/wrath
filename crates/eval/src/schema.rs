@@ -429,11 +429,13 @@ impl Schema {
         let Type::Record(record) = &mut node.ty else {
             return Err(format!("`{path}` is inside an option that isn't a record"));
         };
-        if record.fields.contains_key(name) {
-            return Err(format!("`{path}` is declared twice"));
+        match record.fields.get_mut(name) {
+            Some(declared) => merge(declared, spec, &path.to_string()),
+            None => {
+                record.fields.insert(name.clone(), spec);
+                Ok(())
+            }
         }
-        record.fields.insert(name.clone(), spec);
-        Ok(())
     }
 
     /// The spec for a path. Map entries match any name.
@@ -456,9 +458,74 @@ impl Schema {
     }
 }
 
+/// Puts `spec`, declared at `path`, together with what's `declared` there already. Records stay
+/// open to fields from other modules, so a record and options declared inside it come out the
+/// same whichever is declared first. Anything else declared twice is an error.
+fn merge(declared: &mut OptionSpec, spec: OptionSpec, path: &str) -> Result<(), String> {
+    let twice = || format!("`{path}` is declared twice");
+    let OptionSpec {
+        ty: Type::Record(record),
+        default: None,
+        optional: false,
+        runtime: false,
+        account: false,
+        doc,
+    } = spec
+    else {
+        return Err(twice());
+    };
+    let Type::Record(into) = &mut declared.ty else {
+        return Err(twice());
+    };
+    let unmarked =
+        declared.default.is_none() && !declared.optional && !declared.runtime && !declared.account;
+    if !unmarked || (!doc.is_empty() && !declared.doc.is_empty()) {
+        return Err(twice());
+    }
+    if declared.doc.is_empty() {
+        declared.doc = doc;
+    }
+    for (name, field) in record.fields {
+        match into.fields.get_mut(&name) {
+            Some(there) => merge(there, field, &format!("{path}.{name}"))?,
+            None => {
+                into.fields.insert(name, field);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_and_options_declared_inside_it_come_out_the_same_in_either_order() {
+        let firmware = || OptionSpec::new(Type::record([("firmware", OptionSpec::new(Type::Str))]));
+        let nvidia = || OptionSpec::new(Type::record([]));
+        let mut kernel_first = Schema::default();
+        kernel_first.declare("hardware", firmware()).unwrap();
+        kernel_first.declare("hardware.nvidia", nvidia()).unwrap();
+        let mut nvidia_first = Schema::default();
+        nvidia_first.declare("hardware.nvidia", nvidia()).unwrap();
+        nvidia_first.declare("hardware", firmware()).unwrap();
+        assert_eq!(kernel_first, nvidia_first);
+        // The same option declared twice is an error whichever comes first.
+        let clash = || {
+            OptionSpec::new(Type::Int {
+                min: None,
+                max: None,
+            })
+        };
+        let mut record_first = Schema::default();
+        record_first.declare("hardware", firmware()).unwrap();
+        let mut option_first = Schema::default();
+        option_first.declare("hardware.firmware", clash()).unwrap();
+        let twice = Err("`hardware.firmware` is declared twice".to_owned());
+        assert_eq!(record_first.declare("hardware.firmware", clash()), twice);
+        assert_eq!(option_first.declare("hardware", firmware()), twice);
+    }
 
     #[test]
     fn checks_values_against_types() {
