@@ -167,3 +167,6 @@ is about.
 - [How it works](how-it-works.md), for what just happened under the hood.
 - `wrath options` lists every option there is, and `wrath options services.ssh` the ones under
   it.
+- [Desktops and servers](desktops-and-servers.md), for a desktop, the network, backups and
+  services.
+- [Installing](installing.md), to put it on a real machine.

@@ -3,7 +3,8 @@
 Once wrath runs a machine (see [Installing](installing.md)), everything about
 it lives in `/etc/wrath`, unless its configuration says it upgrades from a repository (see
 [below](#upgrading-from-a-repository)). This page is about what goes in there and the day-to-day
-loop of changing it.
+loop of changing it. [Desktops and servers](desktops-and-servers.md) goes through the parts most
+machines need, such as the network, a desktop and backups.
 
 ## The loop
 

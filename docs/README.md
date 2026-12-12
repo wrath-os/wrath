@@ -62,20 +62,21 @@ The packages and modules live in their own repository,
 
 ## Where it is
 
-It's early. It runs on x86_64, about 370 packages build (enough for a niri desktop, development
-tools and the usual command line things), and it's running on my Framework desktop, installed from
-a USB stick onto encrypted disks that unlock with the TPM. That machine follows its configuration
-from a private repository and upgrades itself, wrath included.
+It's early. It runs on x86_64, about 550 packages build (enough for a niri desktop, development
+tools, servers and the usual command line things), and it's running on my Framework desktop,
+installed from a USB stick onto encrypted disks that unlock with the TPM. That machine follows its
+configuration from a private repository and upgrades itself, wrath included.
 
 What's still missing: a public binary cache (so for now your machine, or one of yours, builds
-everything), Secure Boot (designed, being built), aarch64, and a lot of packages. The docs are
-written as I go, so some pages are thin.
+everything), aarch64, and a lot of packages.
 
 ## Where to go next
 
 - [How it works](how-it-works.md), if you want to know what's going on before trying it.
 - [Getting started](getting-started.md), to boot it in a VM.
-- [Installing](installing.md), to put it on a machine.
+- [Installing](installing.md), to put it on a machine, and [Disks and encryption](disks.md) for
+  how its disks are laid out.
+- [Desktops and servers](desktops-and-servers.md), for what most machines need.
 
 ## Thanks
 

@@ -6,7 +6,9 @@
 
 - [Getting started](getting-started.md)
 - [Installing](installing.md)
+- [Disks and encryption](disks.md)
 - [Setting up a machine](setting-up.md)
+- [Desktops and servers](desktops-and-servers.md)
 - [Packages](packages.md)
 - [A home of your own](homes.md)
 - [Projects](projects.md)
