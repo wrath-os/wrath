@@ -7,9 +7,9 @@ use wrath_eval::{
 
 use super::load;
 
-// nginx and pam-base read and write what base and ssh declare, and base needs disks, kernel
-// and state.
-const MODULES: [&str; 13] = [
+// nginx and pam-base read and write what base and ssh declare, base needs disks, kernel and
+// state, and disks writes zfs's options.
+const MODULES: [&str; 14] = [
     "base",
     "disks",
     "firewall",
@@ -23,6 +23,7 @@ const MODULES: [&str; 13] = [
     "syncthing",
     "system",
     "users",
+    "zfs",
 ];
 
 fn repo() -> &'static Path {
@@ -215,7 +216,7 @@ fn rendered_by(evaluation: &Evaluation, module: &str) -> String {
 }
 
 // base reads the disks and the hardware to work out the kernel's command line.
-const NETWORK_MODULES: [&str; 8] = [
+const NETWORK_MODULES: [&str; 9] = [
     "base",
     "disks",
     "firewall",
@@ -224,6 +225,7 @@ const NETWORK_MODULES: [&str; 8] = [
     "state",
     "system",
     "tailscale",
+    "zfs",
 ];
 
 #[test]
@@ -307,7 +309,7 @@ fn ollama_runs_sandboxed_with_the_package_for_its_gpus() {
     let evaluation = evaluate_fixture(
         "ollama",
         &[
-            "base", "disks", "firewall", "kernel", "ollama", "state", "system",
+            "base", "disks", "firewall", "kernel", "ollama", "state", "system", "zfs",
         ],
     );
 
@@ -1118,7 +1120,7 @@ fn services_say_what_they_need_and_how_they_are_ready() {
 /// The storage layout the `disks` module renders for `system`, as JSON.
 fn storage_of(system: &str) -> Result<String, String> {
     let config = MemFs::new([("system.toml", system)]);
-    let evaluation = evaluate_with(&config, &["disks"])?;
+    let evaluation = evaluate_with(&config, &["disks", "kernel", "zfs"])?;
     let storage = &output_of(&evaluation, "disks").base["storage"];
     Ok(wrath_eval::formats::json(storage).unwrap())
 }
@@ -1555,7 +1557,7 @@ microcode = "amd"
     restart systemd-sysctl.service on {"/etc/sysctl.d/60-kernel.conf"}
     "#);
     let base = &output_of(&evaluation, "kernel").base["kernel"];
-    insta::assert_snapshot!(base.to_string(), @r#"{ firmware = ["linux-firmware"], initrd_modules = ["nvme"], microcode = { image = "amd-ucode.img", package = "microcode-amd" }, modprobe = "blacklist pcspkr\noptions nbd nbds_max=2\n", package = "linux-latest" }"#);
+    insta::assert_snapshot!(base.to_string(), @r#"{ firmware = ["linux-firmware"], initrd_modules = ["nvme"], microcode = { image = "amd-ucode.img", package = "microcode-amd" }, modprobe = "blacklist pcspkr\noptions nbd nbds_max=2\n", module_packages = [], package = "linux-latest" }"#);
 }
 
 #[test]
@@ -1619,7 +1621,7 @@ fn a_file_is_text_or_settings_and_settings_have_a_format() {
     assert!(no_format.contains("need a `format`"), "{no_format}");
 }
 
-const STATE_MODULES: [&str; 4] = ["users", "secrets", "disks", "state"];
+const STATE_MODULES: [&str; 6] = ["users", "secrets", "disks", "kernel", "state", "zfs"];
 
 fn state_error(toml: &str) -> String {
     evaluate_with(&MemFs::new([("system.toml", toml)]), &STATE_MODULES).unwrap_err()

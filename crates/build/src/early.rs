@@ -18,6 +18,20 @@ pub struct Disks {
     pub modules: Vec<String>,
     /// SSH in the initrd, to unlock the disks from elsewhere.
     pub ssh: Option<Ssh>,
+    /// ZFS pools the initrd imports, for what it mounts from them.
+    pub pools: Vec<Pool>,
+}
+
+/// A ZFS pool the initrd imports: its name and the devices it waits for, its members.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pool {
+    pub name: String,
+    pub members: Vec<String>,
+}
+
+/// The initrd's unit that imports `pool`, which mounts from it require.
+pub fn pool_import_unit(pool: &str) -> String {
+    format!("wrath-zfs-import-{pool}.service")
 }
 
 /// SSH in the initrd: the port it listens on and the keys that may log in.
@@ -33,6 +47,12 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 
 fn items<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The pool a ZFS mount's dataset is in: `tank` for `tank/home`.
+fn pool_of(mount: &Value) -> &str {
+    let device = text(mount, "device");
+    device.split('/').next().unwrap_or(device)
 }
 
 /// The disks `storage` describes. A system without disks, such as one on a USB stick found by
@@ -83,17 +103,33 @@ pub fn disks(storage: &Value) -> Disks {
 
     let mounts = items(storage, "mounts");
     let state = text(storage, "state");
+    // What the initrd mounts: the root, the store, and where an erased root keeps things.
+    let is_early = |mount: &Value| {
+        let path = text(mount, "path");
+        path == "/" || path == "/wrath" || path.starts_with("/wrath/") || path == state
+    };
     let line = |mount: &Value, prefix: &str| {
         let path = text(mount, "path");
         let format = text(mount, "format");
-        let mut options: Vec<&str> = items(mount, "options")
+        let mut options: Vec<String> = items(mount, "options")
             .iter()
             .filter_map(Value::as_str)
+            .map(str::to_owned)
             .collect();
         // A root in memory is ready at once. Holding it back until the disks are unlocked keeps
         // the initrd from moving on while someone types the passphrase.
         if !prefix.is_empty() && format == "tmpfs" && !encrypted.is_empty() {
-            options.push("x-systemd.after=cryptsetup.target");
+            options.push("x-systemd.after=cryptsetup.target".to_owned());
+        }
+        // A ZFS dataset mounts once its pool is imported: by the initrd for what it mounts,
+        // which the system then has, or by the system.
+        if format == "zfs" {
+            if !prefix.is_empty() {
+                let unit = pool_import_unit(pool_of(mount));
+                options.push(format!("x-systemd.requires={unit}"));
+            } else if !is_early(mount) {
+                options.push("x-systemd.requires=zfs-import.target".to_owned());
+            }
         }
         let options = if options.is_empty() {
             "defaults".to_owned()
@@ -120,10 +156,7 @@ pub fn disks(storage: &Value) -> Disks {
     let early: Vec<&Value> = filesystems
         .iter()
         .copied()
-        .filter(|mount| {
-            let path = text(mount, "path");
-            path == "/" || path == "/wrath" || path.starts_with("/wrath/") || path == state
-        })
+        .filter(|m| is_early(m))
         .collect();
     let mut fstab: String = filesystems.iter().map(|mount| line(mount, "")).collect();
     for swap in swaps {
@@ -194,6 +227,25 @@ pub fn disks(storage: &Value) -> Disks {
     {
         modules.extend(["crc32c", "crc32c_generic"]);
     }
+    // The pools what the initrd mounts is in, with the members it waits for.
+    let pools = items(storage, "spanning")
+        .iter()
+        .filter(|fs| text(fs, "format") == "zfs")
+        .filter(|fs| {
+            let name = text(fs, "name");
+            early
+                .iter()
+                .any(|mount| text(mount, "format") == "zfs" && pool_of(mount) == name)
+        })
+        .map(|fs| Pool {
+            name: text(fs, "name").to_owned(),
+            members: items(fs, "members")
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+        })
+        .collect();
 
     Disks {
         fstab,
@@ -207,6 +259,7 @@ pub fn disks(storage: &Value) -> Disks {
                 .unwrap_or(2222),
             authorized_keys: keys,
         }),
+        pools,
     }
 }
 
@@ -300,6 +353,66 @@ mod tests {
         assert!(
             fstab.ends_with("/dev/mapper/swap none swap defaults 0 0\n"),
             "{fstab}"
+        );
+    }
+
+    /// The root on a ZFS mirror, with /home and a data pool the system imports itself.
+    fn on_zfs() -> Value {
+        json!({
+            "mounts": [
+                {"device": "rpool/root", "format": "zfs", "options": [], "path": "/"},
+                {"device": "rpool/home", "format": "zfs", "options": [], "path": "/home"},
+                {"device": "tank", "format": "zfs", "options": [], "path": "/srv"},
+            ],
+            "partitions": [
+                {"device": 0, "disk": "main", "encrypt": true, "label": "main0-system"},
+                {"device": 1, "disk": "main", "encrypt": true, "label": "main1-system"},
+                {"device": 0, "disk": "data", "encrypt": false, "label": "data0-all"},
+            ],
+            "spanning": [
+                {"name": "rpool", "format": "zfs", "degraded": "boot",
+                 "members": ["/dev/mapper/main0-system", "/dev/mapper/main1-system"]},
+                {"name": "tank", "format": "zfs", "degraded": "boot",
+                 "members": ["/dev/disk/by-partlabel/data0-all"]},
+            ],
+            "state": "",
+            "unlock": {"ssh": {"authorized_keys": []}, "tpm2": false},
+        })
+    }
+
+    #[test]
+    fn the_initrd_imports_the_pools_it_mounts_from_before_mounting_them() {
+        let disks = disks(&on_zfs());
+        assert_eq!(
+            disks.pools,
+            [Pool {
+                name: "rpool".to_owned(),
+                members: vec![
+                    "/dev/mapper/main0-system".to_owned(),
+                    "/dev/mapper/main1-system".to_owned()
+                ],
+            }]
+        );
+        assert_eq!(
+            disks.initrd_fstab,
+            "rpool/root /sysroot zfs x-systemd.requires=wrath-zfs-import-rpool.service 0 0\n"
+        );
+        assert!(disks.modules.contains(&"zfs".to_owned()));
+        // The second member of the mirror may be missing.
+        assert!(
+            disks
+                .crypttab
+                .contains("main1-system none luks,discard,nofail\n")
+        );
+    }
+
+    #[test]
+    fn the_system_mounts_datasets_once_its_pools_are_imported() {
+        assert_eq!(
+            disks(&on_zfs()).fstab,
+            "rpool/root / zfs defaults 0 0\n\
+             rpool/home /home zfs x-systemd.requires=zfs-import.target 0 0\n\
+             tank /srv zfs x-systemd.requires=zfs-import.target 0 0\n"
         );
     }
 

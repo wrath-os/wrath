@@ -291,7 +291,7 @@ base audio (from base): { enable = false }
 
 base boot (from base): { kernel_params = ["root=LABEL=wrath-root", "rw", "panic=10"], loader = "systemd-boot", secure_boot = false }
 
-base kernel (from kernel): { firmware = [], initrd_modules = [], modprobe = "", package = "linux" }
+base kernel (from kernel): { firmware = [], initrd_modules = [], modprobe = "", module_packages = [], package = "linux" }
 
 base networking (from base): { dhcp = true, resolved = true }
 

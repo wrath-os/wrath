@@ -225,7 +225,7 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
             Some(state) => state.move_into_keep(how.target),
             None => Ok(()),
         });
-    let closed = close(&partitions, how.target);
+    let closed = close(&partitions, storage, how.target);
     result?;
     closed?;
     println!(
@@ -508,6 +508,15 @@ fn lay_out(
         let name = text(spanning, "name");
         let raid = text(spanning, "raid");
         println!("making the {name} filesystem");
+        if text(spanning, "format") == "zfs" {
+            make_pool(
+                &name,
+                &raid,
+                &members,
+                &strings(field(spanning, "subvolumes")),
+            )?;
+            continue;
+        }
         run(Command::new("mkfs.btrfs")
             .args([
                 "--force",
@@ -782,9 +791,49 @@ fn stable(device: &Path) -> String {
         .to_string()
 }
 
-/// Unmounts the target and closes what was opened, after an install or a failed one.
-fn close(partitions: &[Partition], target: &Path) -> Result<(), String> {
+/// Makes the ZFS pool `name` on `members`, mirrored for `raid1`, and its datasets. Nothing in it
+/// mounts by itself: its datasets mount from fstab, as the configuration lists them.
+fn make_pool(
+    name: &str,
+    raid: &str,
+    members: &[String],
+    datasets: &[String],
+) -> Result<(), String> {
+    run(Command::new("modprobe").arg("zfs"))?;
+    let mut create = Command::new("zpool");
+    create.args(["create", "-f", "-o", "ashift=12", "-o", "cachefile=none"]);
+    for property in [
+        "mountpoint=legacy",
+        "compression=zstd",
+        "acltype=posix",
+        "xattr=sa",
+    ] {
+        create.args(["-O", property]);
+    }
+    create.arg(name);
+    if raid == "raid1" {
+        create.arg("mirror");
+    }
+    run(create.args(members))?;
+    for dataset in datasets {
+        run(Command::new("zfs")
+            .args(["create", "-p"])
+            .arg(format!("{name}/{dataset}")))?;
+    }
+    Ok(())
+}
+
+/// Unmounts the target and closes what was opened, after an install or a failed one. Pools are
+/// exported, so the machine imports them as its own.
+fn close(partitions: &[Partition], storage: &Value, target: &Path) -> Result<(), String> {
     let unmounted = run(Command::new("umount").arg("--recursive").arg(target));
+    for spanning in list(storage, "spanning") {
+        if text(spanning, "format") == "zfs" {
+            let _ = run(Command::new("zpool")
+                .arg("export")
+                .arg(text(spanning, "name")));
+        }
+    }
     for partition in partitions.iter().filter(|p| p.encrypt) {
         let _ = run(Command::new("cryptsetup")
             .arg("close")

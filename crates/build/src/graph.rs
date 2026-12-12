@@ -1242,6 +1242,11 @@ fn lower<'a>(
     {
         missing(name);
     }
+    for name in kernel["module_packages"].as_array().into_iter().flatten() {
+        if let Some(name) = name.as_str().filter(|id| !packages.contains_key(*id)) {
+            missing(name);
+        }
+    }
     let everything: Vec<&'a str> = {
         let mut all: BTreeSet<&'a str> = MECHANISM_PACKAGES.iter().copied().collect();
         all.extend(named.iter().copied());
@@ -1586,7 +1591,9 @@ fn enabled_units<'a>(
     let mut missing = Vec::new();
     for kind in &UNIT_KINDS {
         for (unit, targets) in model[kind.enabled].as_object().into_iter().flatten() {
-            let file = format!("{}/{unit}", kind.packaged);
+            // An instance such as `scrub@tank.timer` is its template, `scrub@.timer`, by another
+            // name.
+            let file = format!("{}/{}", kind.packaged, template_of(unit));
             let found = ids.iter().find_map(|id| {
                 let path = &packages.get(*id)?.path;
                 let host = lab.on_host(path).join(&file);
@@ -1643,6 +1650,14 @@ fn enabled_units<'a>(
         }),
     };
     Ok((action, missing))
+}
+
+/// The unit file `unit` comes from: itself, or the template of an instance.
+fn template_of(unit: &str) -> String {
+    match (unit.split_once('@'), unit.rsplit_once('.')) {
+        (Some((name, _)), Some((_, kind))) => format!("{name}@.{kind}"),
+        _ => unit.to_owned(),
+    }
 }
 
 /// The targets a unit's `[Install]` section adds it to.
@@ -1793,11 +1808,15 @@ const INITRD_PACKAGES: [&str; 9] = [
     "btrfs-progs",
 ];
 
-/// The packages in the initrd of a system with `disks`: openssh too, for unlocking over SSH.
+/// The packages in the initrd of a system with `disks`: openssh too, for unlocking over SSH, and
+/// ZFS's tools to import pools.
 fn initrd_packages(disks: &early::Disks) -> Vec<&'static str> {
     let mut ids = INITRD_PACKAGES.to_vec();
     if disks.ssh.is_some() {
         ids.push("openssh");
+    }
+    if !disks.pools.is_empty() {
+        ids.push("zfs");
     }
     ids
 }
@@ -1919,6 +1938,14 @@ fn initrd_files(
     if let Some(ssh) = &disks.ssh {
         files.extend(initrd_ssh_files(ssh));
     }
+    for pool in &disks.pools {
+        let unit = early::pool_import_unit(&pool.name);
+        files.push(file(
+            &format!("etc/systemd/system/{unit}"),
+            0o644,
+            pool_import(pool),
+        ));
+    }
     // Options for modules, which those loaded in the initrd need too.
     if !modprobe.is_empty() {
         files.push(file(
@@ -1928,6 +1955,28 @@ fn initrd_files(
         ));
     }
     files
+}
+
+/// The initrd's unit that imports a ZFS pool, without mounting anything, once its members are
+/// unlocked and there. A mirror missing a member imports from the others, after a wait.
+fn pool_import(pool: &early::Pool) -> String {
+    let members = pool.members.join(" ");
+    let mut dirs: Vec<&str> = pool
+        .members
+        .iter()
+        .filter_map(|member| member.rsplit_once('/').map(|(dir, _)| dir))
+        .collect();
+    dirs.sort_unstable();
+    dirs.dedup();
+    let search: String = dirs.iter().map(|dir| format!(" -d {dir}")).collect();
+    format!(
+        "[Unit]\nDescription=Import the ZFS pool {name}\nDefaultDependencies=no\n\
+         After=cryptsetup.target systemd-modules-load.service systemd-udevd.service\n\n\
+         [Service]\nType=oneshot\nRemainAfterExit=yes\n\
+         ExecStartPre=-@systemd@/bin/udevadm wait --timeout=30 {members}\n\
+         ExecStart=@zfs@/bin/zpool import -N -o cachefile=none{search} {name}\n",
+        name = pool.name
+    )
 }
 
 /// The credential the initrd's SSH server takes its host key from: the machine's initrd key,
@@ -2044,6 +2093,129 @@ fn kernel_has(tree: &Path, wanted: &[String]) -> Vec<String> {
         .filter(|module| known.contains(&module.replace('-', "_")))
         .cloned()
         .collect()
+}
+
+/// The kernel's modules and those of `extra`, packages built against it (0058), in one tree that
+/// `depmod` has indexed, stored by what's in it. Without `extra`, the kernel's own.
+fn kernel_modules(lab: &Lab, packages: &Packages, extra: &[&str]) -> Result<StorePath, String> {
+    let linux = &package(packages, "linux")?.path;
+    if extra.is_empty() {
+        return Ok(linux.clone());
+    }
+    let mut inputs = vec![linux.hash().to_owned()];
+    for id in extra {
+        inputs.push(package(packages, id)?.path.hash().to_owned());
+    }
+    let dir = lab
+        .work
+        .join("index")
+        .join(digest(inputs.join(" ").as_bytes()));
+    chain::fresh(&dir)?;
+    let tree = dir.join("build");
+    let modules = tree.join("lib/modules");
+    merge_tree(&lab.on_host(linux).join("lib/modules"), &modules, "linux")?;
+    // The kernel versions a `lib/modules` has modules for.
+    let versions_in = |dir: &Path| {
+        fs::read_dir(dir).map(|listing| {
+            listing
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<String>>()
+        })
+    };
+    let versions = versions_in(&modules).map_err(with_path(&modules))?;
+    let [version] = versions.as_slice() else {
+        return Err(format!(
+            "`linux` has modules for {versions:?}, where one was expected"
+        ));
+    };
+    for id in extra {
+        let from = lab
+            .on_host(&package(packages, id)?.path)
+            .join("lib/modules");
+        let built_for = versions_in(&from)
+            .map_err(|_| format!("`{id}` has no kernel modules in `lib/modules`"))?;
+        if let Some(other) = built_for.iter().find(|v| *v != version) {
+            return Err(format!(
+                "`{id}` was built for kernel {other}, and the system's is {version}"
+            ));
+        }
+        merge_tree(&from, &modules, id)?;
+    }
+    let kmod = &package(packages, "kmod")?.path;
+    let bash = &package(packages, "bash")?.path;
+    let mut closure = chain::runtime_closure(lab, kmod)?;
+    closure.extend(chain::runtime_closure(lab, bash)?);
+    let log = dir.join("log");
+    // kmod is one program that behaves by the name it's called.
+    let depmod = format!(
+        "exec -a depmod {}/bin/kmod -b \"$PWD\" {version}",
+        kmod.inside()
+    );
+    let outcome = sandbox::run(
+        lab,
+        &sandbox::Step {
+            name: "depmod".to_owned(),
+            argv: vec![
+                format!("{}/bin/bash", bash.inside()),
+                "-c".to_owned(),
+                depmod,
+            ],
+            inputs: closure.into_iter().collect(),
+            output: None,
+            view: None,
+            build_dir: tree.clone(),
+            log: log.clone(),
+            env: BTreeMap::new(),
+            limits: sandbox::Limits::DEFAULT,
+            links: Vec::new(),
+            at: None,
+        },
+    )?;
+    if outcome.status != sandbox::Status::Passed {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        return Err(format!(
+            "indexing the kernel's modules with depmod failed:\n{text}"
+        ));
+    }
+    let mut hasher = Sha256::new();
+    for name in tree_files(&tree) {
+        let file = tree.join(&name);
+        let mode = fs::metadata(&file)
+            .map_err(with_path(&file))?
+            .permissions()
+            .mode();
+        hasher.update(format!("{name}\0{:o}\0", mode & 0o777));
+        hasher.update(fs::read(&file).map_err(with_path(&file))?);
+        hasher.update([0]);
+    }
+    let path = StorePath::from_hash(&hex(&hasher.finalize())[..40]);
+    let stored = lab.on_host(&path);
+    if !stored.exists() {
+        fs::rename(&tree, &stored).map_err(with_path(&stored))?;
+    }
+    chain::remove(&dir)?;
+    Ok(path)
+}
+
+/// Copies the files under `from` into `to`, where `id`'s files mustn't replace another's.
+fn merge_tree(from: &Path, to: &Path, id: &str) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(with_path(to))?;
+    for entry in fs::read_dir(from).map_err(with_path(from))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            merge_tree(&entry.path(), &target, id)?;
+        } else if target.exists() {
+            return Err(format!(
+                "`{id}` has the kernel module file `{}`, which another has too",
+                target.display()
+            ));
+        } else {
+            fs::copy(entry.path(), &target).map_err(with_path(&target))?;
+        }
+    }
+    Ok(())
 }
 
 /// Where a program built elsewhere asks for its loader, under the generation (decision 0015).
@@ -2186,11 +2358,19 @@ fn boot_files<'a>(
         .as_str()
         .filter(|id| packages.contains_key(*id));
     let initrd_packages = initrd_packages(&disks);
-    let mut ids = [initrd_packages.as_slice(), &["linux"]].concat();
+    // Modules built outside the kernel, against it (0058).
+    let extra: Vec<&str> = kernel["module_packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|id| packages.contains_key(*id))
+        .collect();
+    let mut ids = [initrd_packages.as_slice(), &["linux"], &extra].concat();
     ids.extend(microcode);
     let record = action_records(&ids, packages, |deps| {
         json!({"kind": "boot", "files": files, "rules": DM_RULES,
-               "outputs": ["initrd", "kernel"], "deps": deps})
+               "outputs": ["initrd", "kernel", "kernel-modules"], "deps": deps})
     })?;
     Ok(Action {
         origin: "base.boot".to_owned(),
@@ -2285,11 +2465,12 @@ fn boot_files<'a>(
             }
             initrd::insert(&mut nodes, "sbin", link("bin".to_owned()));
             initrd::add_programs(&mut nodes, &lab.work.join("store"), &roots)?;
-            let modules = lab.on_host(linux).join("lib/modules");
+            let tree = kernel_modules(lab, packages, &extra)?;
+            let modules = lab.on_host(&tree).join("lib/modules");
             if modules.exists() {
-                let to = format!("wrath/store/{}/lib/modules", linux.hash());
+                let to = format!("wrath/store/{}/lib/modules", tree.hash());
                 initrd::add_tree(&mut nodes, &modules, &to)?;
-                let target = format!("{}/lib/modules", linux.inside());
+                let target = format!("{}/lib/modules", tree.inside());
                 initrd::insert(&mut nodes, "lib/modules", link(target));
             }
             // Only what this kernel has, as a module or built in, so none of them fails to load.
@@ -2342,6 +2523,8 @@ fn boot_files<'a>(
                     "kernel".to_owned(),
                     link(format!("{}/bzImage", linux.inside())),
                 ),
+                // Which wrath links at /lib/modules when the system boots.
+                ("kernel-modules".to_owned(), link(tree.inside())),
             ]))
         }),
     })
@@ -2352,11 +2535,9 @@ const LINKED: [&str; 2] = ["systemd", "linux"];
 
 /// Links every system has, where `@id@` stands for the path of package `id`, one of [`LINKED`].
 /// They're part of the action's key, so changing one changes the action.
-const FIXED_LINKS: [(&str, &str); 9] = [
+const FIXED_LINKS: [(&str, &str); 8] = [
     // wrath starts systemd from here at boot.
     ("systemd", "@systemd@"),
-    // The modules of the kernel, which wrath links at /lib/modules when the system boots.
-    ("kernel-modules", "@linux@"),
     (
         "etc/systemd/system/sockets.target.wants/dbus.socket",
         "../dbus.socket",
@@ -3244,6 +3425,7 @@ fn system_packages(model: &Value) -> Vec<String> {
     ids.extend(kernel["package"].as_str().map(str::to_owned));
     ids.extend(kernel["microcode"]["package"].as_str().map(str::to_owned));
     ids.extend(strings(&kernel["firmware"]));
+    ids.extend(strings(&kernel["module_packages"]));
     let foreign = strings(&model["base"]["foreign"]["libraries"]);
     if !foreign.is_empty() {
         ids.insert("glibc".to_owned());
@@ -3870,7 +4052,7 @@ mod tests {
     }
 
     #[test]
-    fn enabled_units_go_into_the_targets_named_or_those_they_install_into() {
+    fn enabled_units_and_instances_go_into_the_targets_named_or_those_they_install_into() {
         let (_dir, lab, packages) = setup();
         let units = lab
             .on_host(&packages["systemd"].path)
@@ -3880,9 +4062,16 @@ mod tests {
             "[Unit]\nWantedBy=nothing.target\n[Install]\nWantedBy=a.target ../../x b.target\n";
         fs::write(units.join("x.service"), install).unwrap();
         fs::write(units.join("y.target"), "[Unit]\n").unwrap();
+        fs::write(
+            units.join("scrub@.timer"),
+            "[Install]\nWantedBy=timers.target\n",
+        )
+        .unwrap();
         let mut model = model(80, false);
-        model["enabled"] =
-            json!({"x.service": [], "y.target": ["multi-user.target"], "z.socket": []});
+        model["enabled"] = json!({
+            "x.service": [], "y.target": ["multi-user.target"], "z.socket": [],
+            "scrub@tank.timer": [],
+        });
         let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
         assert!(lowered.skipped.is_empty(), "{:?}", lowered.skipped);
         assert_eq!(lowered.unfound, ["z.socket"]);
@@ -3894,6 +4083,7 @@ mod tests {
             ("a.target.wants/x.service", "x.service"),
             ("b.target.wants/x.service", "x.service"),
             ("multi-user.target.wants/y.target", "y.target"),
+            ("timers.target.wants/scrub@tank.timer", "scrub@.timer"),
         ] {
             let target = fs::read_link(root.join("etc/systemd/system").join(link)).unwrap();
             assert_eq!(
@@ -4760,22 +4950,103 @@ mod tests {
     }
 
     #[test]
-    fn a_kernel_or_firmware_without_a_recipe_is_missing() {
+    fn a_kernel_its_firmware_or_modules_without_a_recipe_are_missing() {
         let (_dir, lab, packages) = setup();
         let mut model = with_hardware(model(80, false));
         model["base"]["kernel"]["package"] = json!("linux-latest");
         model["base"]["kernel"]["firmware"] = json!(["nofirmware"]);
+        model["base"]["kernel"]["module_packages"] = json!(["nomodules"]);
         let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
+        for missing in ["linux-latest", "nofirmware", "nomodules"] {
+            assert!(
+                lowered.skipped.contains(&missing.to_owned()),
+                "{missing}: {:?}",
+                lowered.skipped
+            );
+        }
+    }
+
+    #[test]
+    fn modules_built_for_another_kernel_are_refused() {
+        let (_dir, lab, packages) = setup();
+        let kernel = lab
+            .on_host(&packages["linux"].path)
+            .join("lib/modules/7.3.4");
+        fs::create_dir_all(&kernel).unwrap();
+        let other = lab
+            .on_host(&packages["web"].path)
+            .join("lib/modules/7.2.0/extra");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("web.ko"), "module").unwrap();
+        let error = kernel_modules(&lab, &packages, &["web"]).unwrap_err();
+        assert_eq!(
+            error,
+            "`web` was built for kernel 7.2.0, and the system's is 7.3.4"
+        );
+    }
+
+    #[test]
+    fn a_module_package_that_has_none_says_so() {
+        let (_dir, lab, packages) = setup();
+        let kernel = lab
+            .on_host(&packages["linux"].path)
+            .join("lib/modules/7.3.4");
+        fs::create_dir_all(&kernel).unwrap();
+        let error = kernel_modules(&lab, &packages, &["web"]).unwrap_err();
+        assert_eq!(error, "`web` has no kernel modules in `lib/modules`");
+    }
+
+    #[test]
+    fn a_module_package_cant_replace_one_of_the_kernels_modules() {
+        let (_dir, lab, packages) = setup();
+        let kernel = lab
+            .on_host(&packages["linux"].path)
+            .join("lib/modules/7.3.4/kernel");
+        fs::create_dir_all(&kernel).unwrap();
+        fs::write(kernel.join("zfs.ko"), "kernel's").unwrap();
+        let extra = lab
+            .on_host(&packages["web"].path)
+            .join("lib/modules/7.3.4/kernel");
+        fs::create_dir_all(&extra).unwrap();
+        fs::write(extra.join("zfs.ko"), "web's").unwrap();
+        let error = kernel_modules(&lab, &packages, &["web"]).unwrap_err();
         assert!(
-            lowered.skipped.contains(&"linux-latest".to_owned()),
-            "{:?}",
-            lowered.skipped
+            error.starts_with("`web` has the kernel module file"),
+            "{error}"
         );
         assert!(
-            lowered.skipped.contains(&"nofirmware".to_owned()),
-            "{:?}",
-            lowered.skipped
+            error.ends_with("7.3.4/kernel/zfs.ko`, which another has too"),
+            "{error}"
         );
+    }
+
+    #[test]
+    fn without_module_packages_the_kernels_own_modules_are_used() {
+        let (_dir, lab, packages) = setup();
+        let tree = kernel_modules(&lab, &packages, &[]).unwrap();
+        assert_eq!(tree, packages["linux"].path);
+    }
+
+    #[test]
+    fn a_pool_is_imported_from_where_its_members_are_once_they_are_there() {
+        let pool = early::Pool {
+            name: "rpool".to_owned(),
+            members: vec![
+                "/dev/mapper/main0-system".to_owned(),
+                "/dev/mapper/main1-system".to_owned(),
+                "/dev/disk/by-partlabel/fast0-cache".to_owned(),
+            ],
+        };
+        let unit = pool_import(&pool);
+        assert!(unit.contains(
+            "ExecStartPre=-@systemd@/bin/udevadm wait --timeout=30 /dev/mapper/main0-system \
+             /dev/mapper/main1-system /dev/disk/by-partlabel/fast0-cache\n"
+        ));
+        assert!(unit.contains(
+            "ExecStart=@zfs@/bin/zpool import -N -o cachefile=none -d /dev/disk/by-partlabel \
+             -d /dev/mapper rpool\n"
+        ));
+        assert!(unit.contains("After=cryptsetup.target "));
     }
 
     #[test]

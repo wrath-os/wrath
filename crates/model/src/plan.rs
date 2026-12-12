@@ -923,8 +923,8 @@ fn unit_details(before: Option<&Unit>, after: Option<&Unit>) -> Vec<String> {
 
 /// The packages a newer wrath rebuilds: those `before`, the keys a system was built from, has
 /// with another key in `after`, today's, each saying why as `reasons` has it. The kernel, its
-/// microcode and firmware take a reboot, what the base system runs takes a soft reboot, and the
-/// rest is live.
+/// microcode, firmware and modules take a reboot, what the base system runs takes a soft reboot,
+/// and the rest is live.
 pub fn rebuilt(
     model: &Model,
     before: &BTreeMap<String, String>,
@@ -938,7 +938,7 @@ pub fn rebuilt(
         }
     }
     let kernel = model.base.get("kernel");
-    let firmware = match field(kernel, "firmware") {
+    let list = |key: &str| match field(kernel, key) {
         Some(Value::List(ids)) => ids.as_slice(),
         _ => &[],
     };
@@ -948,7 +948,8 @@ pub fn rebuilt(
     ]
     .into_iter()
     .flatten()
-    .chain(firmware)
+    .chain(list("firmware"))
+    .chain(list("module_packages"))
     .filter_map(|id| match id {
         Value::Str(id) => Some(id.as_str()),
         _ => None,
