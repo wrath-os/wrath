@@ -18,6 +18,10 @@ jobs:
           git clone --quiet https://github.com/wrath-os/grapes "$GITHUB_WORKSPACE/../grapes"
           git -C "$GITHUB_WORKSPACE/../grapes" checkout --quiet "$rev"
 
+      # The build sandbox makes user namespaces, which the runner's AppArmor forbids by default.
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       # The VM harness needs /dev/kvm.
       - name: Enable KVM
         run: |
