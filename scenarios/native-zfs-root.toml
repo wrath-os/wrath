@@ -1,0 +1,22 @@
+title = "the root on a ZFS mirror of two encrypted disks: installed, unlocked, mounted, and booting with one"
+
+[vm]
+config = "scenarios/fixtures/native-zfs-installer"
+store = "wrath"
+blank_disks = ["8G", "8G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { prepare_build = "scenarios/fixtures/native-zfs-root" },
+  { run = "cp -r /run/wrath-share/configs/native-zfs-root /tmp/config && printf 'correct horse' > /tmp/passphrase && wrath install -C /tmp/config --disk /dev/vdb --disk /dev/vdc --passphrase-file /tmp/passphrase --name z-01 --built $(cat /run/wrath-share/system) -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  { boot_installed = true, passphrase = "correct horse" },
+  { run = "findmnt -no FSTYPE,SOURCE /; findmnt -no FSTYPE,SOURCE /home; zpool status -x rpool; zpool list -H -o name,health rpool", stdout_contains = "zfs rpool/root\nzfs rpool/home\npool 'rpool' is healthy\nrpool\tONLINE" },
+  { run = "zpool status rpool | grep -c 'mirror-0\\|main.-system'; echo here > /home/john/file; sync", stdout_contains = "3" },
+  # Never exported, as a machine that's switched off isn't, and imported again.
+  { boot_installed = true, passphrase = "correct horse" },
+  { run = "cat /home/john/file; systemctl is-active zfs-import-scan.service; test -z \"$(systemctl --failed --no-legend)\" && echo none failed", stdout_contains = "here\nactive\nnone failed" },
+  # The second disk dies: its encryption header is gone, so it never unlocks again.
+  { run = "dd if=/dev/zero of=/dev/disk/by-partlabel/main1-system bs=1M count=32 conv=fsync status=none; echo gone", stdout_contains = "gone" },
+  { boot_installed = true, passphrase = "correct horse" },
+  { run = "cat /home/john/file; zpool list -H -o health rpool; findmnt -no SOURCE /", stdout_contains = "here\nDEGRADED\nrpool/root" },
+]
+timeout_secs = 1800

@@ -1,0 +1,17 @@
+title = "ZFS's module is built for the system's kernel, and a pool comes back after a reboot"
+
+[vm]
+config = "scenarios/fixtures/native-zfs"
+store = "wrath"
+blank_disks = ["1G", "1G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  # The module is the one built for the running kernel, among the kernel's own.
+  { run = "lsmod | grep -c '^zfs '; modinfo -F vermagic zfs | cut -d' ' -f1; uname -r; modinfo -n zfs", stdout_contains = "1\n7.3.4\n7.3.4\n/lib/modules/7.3.4/extra/zfs.ko" },
+  { run = "zpool create -o ashift=12 -O compression=zstd tank mirror /dev/vdb /dev/vdc && zfs create tank/data && echo kept > /tank/data/file && zfs snapshot tank/data@one && echo changed > /tank/data/file && zfs rollback tank/data@one && cat /tank/data/file; zpool status -x tank", stdout_contains = "kept\npool 'tank' is healthy" },
+  { run = "systemctl list-timers --all --no-legend | grep -c 'zfs-scrub-monthly@tank.timer\\|zfs-trim-weekly@tank.timer'", stdout_contains = "2" },
+  { reboot = true },
+  # The pool is found on its disks, imported and mounted without being asked.
+  { run = "systemctl is-active zfs-import-scan.service zfs-mount.service; cat /tank/data/file; zfs list -H -o name tank/data", stdout_contains = "active\nactive\nkept\ntank/data" },
+]
+timeout_secs = 900

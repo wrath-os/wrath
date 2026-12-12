@@ -1,0 +1,6 @@
+[system]
+hostname = "pools"
+
+[zfs]
+enable = true
+pools = ["tank"]

@@ -1,0 +1,8 @@
+# A live system that installs others on ZFS: the tools `wrath install` runs, and ZFS.
+packages = ["cryptsetup", "dosfstools", "age"]
+
+[system]
+hostname = "installer"
+
+[zfs]
+enable = true

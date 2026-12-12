@@ -1,0 +1,20 @@
+# The root on a ZFS mirror across two encrypted disks, with /home a dataset of its own.
+[system]
+hostname = "z-01"
+
+[users.john]
+
+[disks.main]
+devices.count = 2
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot", on = "first" }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.rpool]
+format = "zfs"
+raid = "raid1"
+on = ["main.system"]
+subvolumes.root = { mount = "/" }
+subvolumes.home = { mount = "/home" }
+
+[zfs]
+pools = ["rpool"]
