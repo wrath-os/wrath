@@ -44,12 +44,12 @@ pub struct VmSpec {
     pub builder: bool,
     /// Limit for booting and checking. Building the image and systems is not counted.
     pub timeout_secs: u64,
-    /// A second VM, booted beside this one with a link between them.
-    pub peer: Option<Peer>,
+    /// Other VMs, booted beside this one on a network of their own.
+    pub peers: Vec<Peer>,
 }
 
-/// A second VM in a scenario. It and the first each get a NIC joined to the other's and to
-/// nothing else, for the configurations to give addresses. It comes after any other NIC: `eth0`
+/// Another VM in a scenario. They and the first each get a NIC on a network that has nothing
+/// else on it, for the configurations to give addresses. It comes after any other NIC: `eth0`
 /// in a VM with no other, `eth1` in one that reaches the cache or is reached over SSH.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +117,7 @@ pub enum Step {
     CacheBuild { config: String },
     /// Runs a command in the VM, like an expectation.
     Run(Expect),
-    /// Runs a command in the scenario's peer.
+    /// Runs a command in one of the scenario's peers.
     RunOn { peer: String, expect: Expect },
     /// Runs a command in the VM until it succeeds, reconnecting whenever the VM reboots on its
     /// own, as a boot that fails its checks does.
@@ -151,7 +151,8 @@ struct RawVmSpec {
     builder: bool,
     #[serde(default = "default_timeout_secs")]
     timeout_secs: u64,
-    peer: Option<Peer>,
+    #[serde(default)]
+    peers: Vec<Peer>,
 }
 
 impl TryFrom<RawVmSpec> for VmSpec {
@@ -165,11 +166,20 @@ impl TryFrom<RawVmSpec> for VmSpec {
             .collect::<Result<_, _>>()?;
         for step in &steps {
             if let Step::RunOn { peer, .. } = step
-                && raw.peer.as_ref().is_none_or(|p| p.name != *peer)
+                && !raw.peers.iter().any(|p| p.name == *peer)
             {
                 return Err(format!(
-                    "a step runs `on = \"{peer}\"`, and no `[vm.peer]` is called that"
+                    "a step runs `on = \"{peer}\"`, and none of `peers` is called that"
                 ));
+            }
+        }
+        for (n, peer) in raw.peers.iter().enumerate() {
+            // Each has a directory in the run called that.
+            if peer.name.is_empty() || peer.name.contains(['/', '.', ',']) {
+                return Err(format!("`{}` can't be a peer's name", peer.name));
+            }
+            if raw.peers[..n].iter().any(|other| other.name == peer.name) {
+                return Err(format!("two of `peers` are called `{}`", peer.name));
             }
         }
         Ok(Self {
@@ -183,7 +193,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
             cache: raw.cache,
             builder: raw.builder,
             timeout_secs: raw.timeout_secs,
-            peer: raw.peer,
+            peers: raw.peers,
         })
     }
 }
@@ -494,27 +504,24 @@ impl VmRun<'_> {
         check_kvm()?;
         check_image(self.image)?;
         self.prepare_dir(&firmware)?;
-        let mut peer = self.start_peer(&firmware)?;
+        let mut peers = self.start_peers(&firmware)?;
 
         let _tpm = self.spec.tpm.then(|| self.start_swtpm()).transpose()?;
-        let args = self.qemu_args(Boot::Image, &firmware, pick_cid(), &[], self.lan())?;
+        let args = self.qemu_args(Boot::Image, &firmware, pick_cid(), &[], &self.hub())?;
         self.write_interactive_script(&args)?;
 
         let mut qemu = self.spawn(&args)?;
 
         let deadline = Instant::now() + Duration::from_secs(self.spec.timeout_secs);
-        let mut peer_agent = None;
         let result = self
             .connect(args.cid, &mut qemu.0, deadline)
             .and_then(|mut agent| {
-                let result = peer
-                    .as_mut()
-                    .map(|(peer, peer_qemu)| self.connect_peer(peer, peer_qemu, deadline))
-                    .transpose()
-                    .and_then(|connected| {
-                        peer_agent = connected;
-                        let on = peer_agent.as_mut();
-                        self.check(&mut qemu, &mut agent, on, &firmware, args.cid, deadline)
+                let result = peers
+                    .iter_mut()
+                    .try_for_each(|peer| peer.connect(self.host, deadline))
+                    .and_then(|()| {
+                        let cid = args.cid;
+                        self.check(&mut qemu, &mut agent, &mut peers, &firmware, cid, deadline)
                     });
                 if result.is_err() {
                     self.save_journal(&mut agent);
@@ -522,8 +529,10 @@ impl VmRun<'_> {
                 result
             });
         if result.is_err() {
-            if let (Some((peer, _)), Some(agent)) = (&peer, &mut peer_agent) {
-                peer.run(self.host).save_journal(agent);
+            for peer in &mut peers {
+                if let Some(agent) = &mut peer.agent {
+                    peer.vm.run(self.host).save_journal(agent);
+                }
             }
             // Best effort: a missing screenshot shouldn't hide the real failure.
             let _ = screendump(&self.dir.join("qmp.sock"));
@@ -531,15 +540,11 @@ impl VmRun<'_> {
         result
     }
 
-    /// Builds and boots the scenario's peer, when it has one, in its own run directory inside
-    /// this one.
-    fn start_peer(&self, firmware: &FirmwarePaths) -> Result<Option<(PeerVm, KillOnDrop)>, String> {
-        let Some(peer) = &self.spec.peer else {
-            return Ok(None);
-        };
-        let vm = PeerVm {
-            name: peer.name.clone(),
-            spec: VmSpec {
+    /// Builds and boots the scenario's peers, each in a run directory of its own inside this one.
+    fn start_peers(&self, firmware: &FirmwarePaths) -> Result<Vec<PeerVm>, String> {
+        let mut peers = Vec::new();
+        for (n, peer) in self.spec.peers.iter().enumerate() {
+            let spec = VmSpec {
                 config: peer.config.clone(),
                 firmware: self.spec.firmware,
                 tpm: false,
@@ -550,39 +555,30 @@ impl VmRun<'_> {
                 cache: false,
                 builder: false,
                 timeout_secs: self.spec.timeout_secs,
-                peer: None,
-            },
-            image: build_config_image(self.host, &peer.config)?,
-            dir: self.dir.join(PEER),
-            cid: pick_cid(),
-        };
-        let run = vm.run(self.host);
-        run.prepare_dir(firmware)?;
-        let args = run.qemu_args(Boot::Image, firmware, vm.cid, &[], Some(&PEER_LAN))?;
-        run.write_interactive_script(&args)?;
-        let qemu = run.spawn(&args)?;
-        Ok(Some((vm, qemu)))
-    }
-
-    /// Reaches the peer's agent once its system is up.
-    fn connect_peer(
-        &self,
-        peer: &PeerVm,
-        qemu: &mut KillOnDrop,
-        deadline: Instant,
-    ) -> Result<Client<VsockStream>, String> {
-        let mut agent = peer
-            .run(self.host)
-            .connect(peer.cid, &mut qemu.0, deadline)
-            .map_err(|e| format!("{}: {e}", peer.name))?;
-        let up = argv(&["systemctl", "is-active", "multi-user.target"]);
-        wait_for_active(
-            &mut agent,
-            up,
-            &format!("{}'s multi-user.target", peer.name),
-            deadline,
-        )?;
-        Ok(agent)
+                peers: Vec::new(),
+            };
+            let vm = OwnedVm {
+                spec,
+                image: build_config_image(self.host, &peer.config)?,
+                dir: self.dir.join(PEERS).join(&peer.name),
+            };
+            let cid = pick_cid();
+            let run = vm.run(self.host);
+            run.prepare_dir(firmware)?;
+            let mut lan = link("lan", "lan.sock", "hub.sock");
+            lan.extend(lan_nic(n + 2));
+            let args = run.qemu_args(Boot::Image, firmware, cid, &[], &lan)?;
+            run.write_interactive_script(&args)?;
+            let qemu = run.spawn(&args)?;
+            peers.push(PeerVm {
+                name: peer.name.clone(),
+                vm,
+                cid,
+                qemu,
+                agent: None,
+            });
+        }
+        Ok(peers)
     }
 
     fn spawn(&self, args: &QemuArgs) -> Result<KillOnDrop, String> {
@@ -674,7 +670,7 @@ impl VmRun<'_> {
         firmware: &FirmwarePaths,
         cid: u32,
         missing: &[usize],
-        lan: Option<&Lan>,
+        lan: &[String],
     ) -> Result<QemuArgs, String> {
         let mut argv: Vec<String> = [
             "-machine",
@@ -785,24 +781,32 @@ impl VmRun<'_> {
                 .map(str::to_owned),
             );
         }
-        if let Some(lan) = lan {
-            argv.extend([
-                "-netdev".into(),
-                format!(
-                    "dgram,id=lan,local.type=unix,local.path={LAN},remote.type=unix,\
-                     remote.path={}",
-                    lan.remote
-                ),
-                "-device".into(),
-                format!("virtio-net-pci,netdev=lan,mac={},addr=0x10", lan.mac),
-            ]);
-        }
+        argv.extend_from_slice(lan);
         Ok(QemuArgs { argv, cid })
     }
 
-    /// This VM's end of the link to the scenario's peer, when it has one.
-    fn lan(&self) -> Option<&'static Lan> {
-        self.spec.peer.is_some().then_some(&MAIN_LAN)
+    /// The network between this VM and the scenario's peers, when it has any: this VM's QEMU
+    /// joins its NIC and a link to each of them, so it passes on what peers say to each other too.
+    fn hub(&self) -> Vec<String> {
+        if self.spec.peers.is_empty() {
+            return Vec::new();
+        }
+        let mut args = vec!["-netdev".into(), "hubport,id=lan,hubid=0".into()];
+        args.extend(lan_nic(1));
+        for (n, peer) in self.spec.peers.iter().enumerate() {
+            let dir = format!("{PEERS}/{}", peer.name);
+            let id = format!("link{n}");
+            args.extend(link(
+                &id,
+                &format!("{dir}/hub.sock"),
+                &format!("{dir}/lan.sock"),
+            ));
+            args.extend([
+                "-netdev".into(),
+                format!("hubport,id=port{n},hubid=0,netdev={id}"),
+            ]);
+        }
+        args
     }
 
     /// What a VM builds in has besides: the host's work directory and a writable `out`, a clock a
@@ -936,7 +940,7 @@ impl VmRun<'_> {
         &self,
         qemu: &mut KillOnDrop,
         agent: &mut Client<VsockStream>,
-        peer: Option<&mut Client<VsockStream>>,
+        peers: &mut [PeerVm],
         firmware: &FirmwarePaths,
         cid: u32,
         deadline: Instant,
@@ -967,7 +971,7 @@ impl VmRun<'_> {
             check_expect(agent, expect, deadline)?;
         }
         if !self.spec.steps.is_empty() {
-            self.run_steps(qemu, agent, peer, firmware, cid, deadline)?;
+            self.run_steps(qemu, agent, peers, firmware, cid, deadline)?;
         }
         Ok(())
     }
@@ -998,38 +1002,44 @@ const INITRD_SSH: u16 = 2222;
 /// The directory in a run that the guest mounts read-only at `/run/wrath-share`.
 const SHARE: &str = "share";
 
-/// Where in a run's directory a VM's end of the link to the other is bound.
-const LAN: &str = "lan.sock";
-/// The peer's run directory, inside the first VM's.
-const PEER: &str = "peer";
+/// The peers' run directories, inside the first VM's.
+const PEERS: &str = "peers";
 
-/// One VM's end of the link between a scenario's two: a datagram socket in its run directory,
-/// sending to the other's at `remote`, relative to it.
-struct Lan {
-    remote: &'static str,
-    mac: &'static str,
+/// QEMU's arguments for a link to another VM's: datagram sockets, at paths in the run directory.
+fn link(id: &str, here: &str, there: &str) -> Vec<String> {
+    vec![
+        "-netdev".into(),
+        format!(
+            "dgram,id={id},local.type=unix,local.path={here},remote.type=unix,remote.path={there}"
+        ),
+    ]
 }
 
-const MAIN_LAN: Lan = Lan {
-    remote: "peer/lan.sock",
-    mac: "52:54:00:00:10:01",
-};
+/// QEMU's arguments for the NIC of the scenario's `n`th VM on the network between them.
+fn lan_nic(n: usize) -> [String; 2] {
+    [
+        "-device".into(),
+        format!("virtio-net-pci,netdev=lan,mac=52:54:00:00:10:{n:02x},addr=0x10"),
+    ]
+}
 
-const PEER_LAN: Lan = Lan {
-    remote: "../lan.sock",
-    mac: "52:54:00:00:10:02",
-};
-
-/// A scenario's peer as it runs.
+/// One of a scenario's peers as it runs.
 struct PeerVm {
     name: String,
+    vm: OwnedVm,
+    cid: u32,
+    qemu: KillOnDrop,
+    agent: Option<Client<VsockStream>>,
+}
+
+/// What a peer's [`VmRun`] borrows.
+struct OwnedVm {
     spec: VmSpec,
     image: PathBuf,
     dir: PathBuf,
-    cid: u32,
 }
 
-impl PeerVm {
+impl OwnedVm {
     fn run<'a>(&'a self, host: Host<'a>) -> VmRun<'a> {
         VmRun {
             spec: &self.spec,
@@ -1040,12 +1050,26 @@ impl PeerVm {
     }
 }
 
+impl PeerVm {
+    /// Reaches its agent once its system is up.
+    fn connect(&mut self, host: Host<'_>, deadline: Instant) -> Result<(), String> {
+        let agent = self
+            .vm
+            .run(host)
+            .connect(self.cid, &mut self.qemu.0, deadline)
+            .map_err(|e| format!("{}: {e}", self.name))?;
+        let up = argv(&["systemctl", "is-active", "multi-user.target"]);
+        let what = format!("{}'s multi-user.target", self.name);
+        wait_for_active(self.agent.insert(agent), up, &what, deadline)
+    }
+}
+
 impl VmRun<'_> {
     fn run_steps(
         &self,
         qemu: &mut KillOnDrop,
         agent: &mut Client<VsockStream>,
-        mut peer: Option<&mut Client<VsockStream>>,
+        peers: &mut [PeerVm],
         firmware: &FirmwarePaths,
         cid: u32,
         deadline: Instant,
@@ -1107,12 +1131,15 @@ impl VmRun<'_> {
                 Step::SoftReboot => *agent = self.soft_reboot(agent, qemu, cid, deadline)?,
                 Step::CacheBuild { config } => self.cache_build(config)?,
                 Step::Run(expect) => check_expect(agent, expect, deadline)?,
-                Step::RunOn { peer: name, expect } => match &mut peer {
-                    // The spec checked that `on` names the peer.
-                    Some(peer) => check_expect(peer, expect, deadline)
-                        .map_err(|e| format!("on {name}: {e}"))?,
-                    None => return Err(format!("there's no peer called `{name}`")),
-                },
+                Step::RunOn { peer: name, expect } => {
+                    // The spec checked that `on` names a peer, and all were reached.
+                    let agent = peers
+                        .iter_mut()
+                        .find(|peer| peer.name == *name)
+                        .and_then(|peer| peer.agent.as_mut())
+                        .ok_or_else(|| format!("there's no peer called `{name}`"))?;
+                    check_expect(agent, expect, deadline).map_err(|e| format!("on {name}: {e}"))?;
+                }
                 Step::Until(run) => {
                     self.until(agent, qemu, cid, run, deadline)?;
                     booted = boot_id(agent, deadline)?;
@@ -1292,7 +1319,7 @@ impl VmRun<'_> {
             self.dir.join("console-live.log"),
         );
         let mut args =
-            self.qemu_args(Boot::Installed, firmware, pick_cid(), missing, self.lan())?;
+            self.qemu_args(Boot::Installed, firmware, pick_cid(), missing, &self.hub())?;
         let port = 20000 + (args.cid % 20000) as u16;
         if unlock.ssh_key.is_some() {
             args.argv.extend([
@@ -2202,18 +2229,18 @@ mod tests {
     }
 
     #[test]
-    fn a_command_can_run_on_the_peer() {
+    fn a_command_can_run_on_a_peer() {
         let parsed = spec(
-            "config = \"a\"\npeer = { name = \"server\", config = \"b\" }\n\
+            "config = \"a\"\npeers = [{ name = \"server\", config = \"b\" }]\n\
              steps = [{ run = \"x\", on = \"server\" }, { run = \"y\" }]\n",
         )
         .unwrap();
         assert_eq!(
-            parsed.peer,
-            Some(Peer {
+            parsed.peers,
+            [Peer {
                 name: "server".into(),
                 config: "b".into()
-            })
+            }]
         );
         let expect = |run: &str| Expect {
             run: run.into(),
@@ -2237,22 +2264,30 @@ mod tests {
         for (bad, says) in [
             (
                 "steps = [{ run = \"x\", on = \"server\" }]",
-                "no `[vm.peer]` is called that",
+                "none of `peers` is called that",
             ),
             (
-                "peer = { name = \"other\", config = \"b\" }\n\
+                "peers = [{ name = \"other\", config = \"b\" }]\n\
                  steps = [{ run = \"x\", on = \"server\" }]",
-                "no `[vm.peer]` is called that",
+                "none of `peers` is called that",
             ),
             (
-                "peer = { name = \"server\", config = \"b\" }\n\
+                "peers = [{ name = \"server\", config = \"b\" }]\n\
                  steps = [{ reboot = true, on = \"server\" }]",
                 "only a `run` step",
             ),
             (
-                "peer = { name = \"server\", config = \"b\" }\n\
+                "peers = [{ name = \"server\", config = \"b\" }]\n\
                  steps = [{ run = \"x\", run_as = \"john\", on = \"server\" }]",
                 "only a `run` step",
+            ),
+            (
+                "peers = [{ name = \"a\", config = \"b\" }, { name = \"a\", config = \"c\" }]",
+                "two of `peers` are called `a`",
+            ),
+            (
+                "peers = [{ name = \"../a\", config = \"b\" }]",
+                "can't be a peer's name",
             ),
         ] {
             let err = spec(&format!("config = \"a\"\n{bad}\n")).unwrap_err();

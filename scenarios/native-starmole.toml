@@ -6,7 +6,7 @@ config = "scenarios/fixtures/native-starmole-laptop"
 store = "wrath"
 cache = true
 wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
-peer = { name = "server", config = "scenarios/fixtures/native-starmole-server" }
+peers = [{ name = "server", config = "scenarios/fixtures/native-starmole-server" }]
 steps = [
   # The server takes the test keys, so its node id is the one the laptop's config names.
   { on = "server", run = "k=/run/wrath-share/configs/native-starmole-server/test-keys && install -m 600 $k/identity.key $k/network.key /etc/starmole/ && systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done && starmole net sign --name server --tags server | starmole cert install - && starmole id", stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
