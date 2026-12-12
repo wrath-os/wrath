@@ -10,6 +10,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The tests read recipes, styles and modules from grapes beside this checkout, at the
+      # revision wrath.lock pins.
+      - name: Check out grapes
+        run: |
+          rev=$(sed -n '/^\[sources.grapes\]/,/^\[/s/^rev = "\(.*\)"$/\1/p' wrath.lock)
+          git clone --quiet https://github.com/wrath-os/grapes "$GITHUB_WORKSPACE/../grapes"
+          git -C "$GITHUB_WORKSPACE/../grapes" checkout --quiet "$rev"
+
       # The VM harness needs /dev/kvm.
       - name: Enable KVM
         run: |
