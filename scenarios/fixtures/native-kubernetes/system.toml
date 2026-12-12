@@ -1,0 +1,17 @@
+# A Kubernetes cluster of one machine. Its secrets were made for tests only, by
+# `wrath secret generate`, and encrypted to the fixture key the secrets scenario uses too.
+packages = ["curl", "jq"]
+
+[system]
+hostname = "solo"
+secret_identities = ["/etc/wrath-test/identity.txt"]
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[networking]
+dhcp = true
+
+[services.kubernetes]
+enable = true
+cluster = "solo"
+node_networks = ["10.0.2.0/24"]
+control_planes = { solo = "10.0.2.15" }

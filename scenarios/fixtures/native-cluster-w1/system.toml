@@ -1,0 +1,7 @@
+include = ["../native-cluster/node.toml"]
+
+[system]
+hostname = "w1"
+
+[networking.networks.lan]
+addresses = ["10.88.0.9/24"]

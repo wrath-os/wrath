@@ -1,0 +1,24 @@
+# What the machines of one Kubernetes cluster share: three control planes, and a worker. Its
+# secrets were made for tests only, and so was the key that opens them, which is in the system
+# so they're there from the first boot.
+packages = ["curl", "jq"]
+
+[system]
+secret_identities = ["/run/system/etc/wrath-test/identity.txt"]
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[files."/etc/wrath-test/identity.txt"]
+text = "AGE-SECRET-KEY-1230EQ7RDPZ24LFM247UGU3MZGZF53CX20QMC8VQUEFE0MMGE5HHS0UY6A7\n"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+
+[services.kubernetes]
+enable = true
+cluster = "four"
+node_networks = ["10.88.0.0/24"]
+control_planes = { cp1 = "10.88.0.1", cp2 = "10.88.0.2", cp3 = "10.88.0.3" }
+
+[secrets.kubernetes-node]
+file = "../native-cluster/secrets/kubernetes-node.age"

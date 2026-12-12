@@ -1,0 +1,7 @@
+include = ["../native-cluster/node.toml", "../native-cluster/control-plane.toml"]
+
+[system]
+hostname = "cp3"
+
+[networking.networks.lan]
+addresses = ["10.88.0.3/24"]

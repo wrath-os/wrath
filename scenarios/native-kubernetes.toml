@@ -1,0 +1,78 @@
+title = "a Kubernetes cluster of one machine runs a pod, which finds a service by name"
+notes = "The pod runs the pause image, and programs from the machine's own store, so nothing comes from a registry. The cluster's keys were made for tests only."
+
+[vm]
+config = "scenarios/fixtures/native-kubernetes"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  # The fixture key from fixtures/configs/secrets, made for tests only.
+  { run = "mkdir -p /etc/wrath-test && printf '%s\\n' 'AGE-SECRET-KEY-1230EQ7RDPZ24LFM247UGU3MZGZF53CX20QMC8VQUEFE0MMGE5HHS0UY6A7' > /etc/wrath-test/identity.txt && echo placed", stdout_contains = "placed" },
+  # Starting again decrypts the secrets, which the first boot had no key for.
+  { soft_reboot = true },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node solo | grep -w Ready" },
+  { run = "wrath kube status", stdout_contains = "votes" },
+  # The node says how it is, for the agent and the console, and here.
+  { until = "wrath status 2>/dev/null | grep 'kubernetes: ready, 1 of 1 control planes up'" },
+  { run = "printf '{\"verb\":\"get\",\"kind\":\"kubernetes\"}\\n' | wrath agent | head -n 1", stdout_contains = '"healthy":true' },
+  # Two pods and a service before one of them. The pause image holds no programs, so they run the
+  # machine's, from its store.
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+coredns=$(readlink -f /run/system/bin/coredns) curl=$(readlink -f /run/system/bin/curl)
+kubectl create configmap web --from-literal=Corefile='. {
+  health :8080
+}'
+for pod in "web $coredns -conf /etc/web/Corefile" "ask $curl -sS --fail --retry 30 --retry-all-errors --retry-delay 1 http://web.default.svc.cluster.local/health"; do
+  set -- $pod
+  name=$1; shift
+  jq -n --arg name "$name" '{
+    apiVersion: "v1", kind: "Pod", metadata: {name: $name, labels: {app: $name}},
+    spec: {
+      restartPolicy: "Never",
+      containers: [{
+        name: $name, image: "wrath.local/pause:system", imagePullPolicy: "Never", command: $ARGS.positional,
+        resources: {limits: {memory: "128Mi", cpu: "500m"}},
+        volumeMounts: [{name: "store", mountPath: "/wrath/store", readOnly: true}, {name: "web", mountPath: "/etc/web"}]
+      }],
+      volumes: [{name: "store", hostPath: {path: "/wrath/store"}}, {name: "web", configMap: {name: "web"}}]
+    }
+  }' --args -- "$@" | kubectl apply -f -
+done
+kubectl expose pod web --port 80 --target-port 8080
+''', stdout_contains = "service/web exposed" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig logs ask | grep -w OK" },
+  # A pod's limits are the kernel's.
+  { run = "cat /sys/fs/cgroup/kubepods.slice/kubepods-burstable.slice/*/memory.max /sys/fs/cgroup/kubepods.slice/*/memory.max 2>/dev/null | grep -w 134217728 | head -n 1", stdout_contains = "134217728" },
+  # Secrets are encrypted in etcd, and neither the API nor the kubelet answers someone unknown.
+  { run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig create secret generic hidden --from-literal=word=plainly && . /run/kubernetes/etcdctl.env && etcdctl get /registry/secrets/default/hidden > /tmp/hidden && grep -ao 'k8s:enc:secretbox' /tmp/hidden; grep -aq plainly /tmp/hidden || echo unreadable", stdout_contains = "k8s:enc:secretbox\nunreadable" },
+  { run = "for at in 6443/api 10250/pods; do curl -sk -o /dev/null -w '%{http_code}\n' https://10.0.2.15:$at; done", stdout_contains = "401\n401" },
+  # A person's kubeconfig says who they are.
+  { run = "wrath kube kubeconfig --hours 1 > /tmp/mine && kubectl --kubeconfig /tmp/mine auth whoami -o json | jq -c .status.userInfo.groups", stdout_contains = "wrath:admins" },
+  { run = "wrath kube snapshot before 2>/dev/null && stat -c %a /var/lib/kubernetes/snapshots/before.db", stdout_contains = "/var/lib/kubernetes/snapshots/before.db\n600" },
+  { run = "wrath kube snapshot ../../../etc/passwd 2>&1; echo exit=$?", stdout_contains = "exit=2" },
+  # A cluster that's lost comes back from it, with what's gone since and what went on running.
+  { run = '''
+kubectl --kubeconfig /run/kubernetes/admin.kubeconfig delete secret hidden
+systemctl stop kubernetes && rm -r /var/lib/etcd/member
+wrath kube bootstrap --from nothing 2>&1
+wrath kube bootstrap --from before && kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get secret hidden -o jsonpath='{.data.word}' | base64 -d
+''', stdout_contains = "the API answers; the other nodes join by themselves\nplainly" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node solo | grep -w Ready" },
+  # Pods go on while what runs them restarts.
+  { run = "systemctl restart containerd kubelet && kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get pod web -o jsonpath='{.status.phase} {.status.containerStatuses[0].restartCount}'", stdout_contains = "Running 0" },
+  # Asked again with nothing to replace, no certificate is.
+  { run = "before=$(cat /var/lib/kubernetes/pki/*.crt | sha256sum); wrath kube prepare --restart; [ \"$before\" = \"$(cat /var/lib/kubernetes/pki/*.crt | sha256sum)\" ] && echo kept", stdout_contains = "kept" },
+  # One that's due is, and what uses it starts again by itself, and nothing else does.
+  { run = '''
+since() { systemctl show -P ActiveEnterTimestampMonotonic "$1"; }
+api=$(since kube-apiserver) etcd=$(since etcd)
+echo old > /var/lib/kubernetes/pki/api.wanted
+wrath kube prepare
+timeout 30 systemctl start kubernetes-renew.service || exit 1
+until [ "$(since kube-apiserver)" -gt "$api" ] && kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get --raw /readyz; do sleep 1; done
+[ "$(since etcd)" = "$etcd" ] && echo " renewed"
+''', stdout_contains = "ok renewed" },
+  { run = "systemctl --failed --no-legend; test -z \"$(systemctl --failed --no-legend)\" && echo none failed", stdout_contains = "none failed" },
+]
+timeout_secs = 600

@@ -1,0 +1,3 @@
+# What the control planes alone have.
+[secrets.kubernetes-control-plane]
+file = "../native-cluster/secrets/kubernetes-control-plane.age"

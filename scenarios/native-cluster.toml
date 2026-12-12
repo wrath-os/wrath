@@ -1,0 +1,69 @@
+title = "three control planes and a worker form a Kubernetes cluster, which goes on without any one of them"
+notes = "Four VMs on a network of their own, with no way out. One command makes the cluster, and the other machines join it by themselves. The cluster's keys were made for tests only."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-cluster-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cluster-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cluster-w1" },
+]
+steps = [
+  # Nothing makes a cluster until someone says where, so no two machines make one each.
+  { run = "wrath kube status", stdout_contains = "in no cluster yet" },
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 4 ]" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  { on = "cp2", run = "wrath kube bootstrap 2>&1; echo exit=$?", stdout_contains = "in a cluster already" },
+  # The worker has nothing that would let it be more.
+  { on = "w1", run = "ls /run/wrath/secrets; ls /run/kubernetes", stdout_contains = "kubernetes-node\nca.crt\njoin.kubeconfig\nnode.env" },
+  # A pod on one machine asks for a service by name, whose pod is on another.
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+coredns=$(readlink -f /run/system/bin/coredns) curl=$(readlink -f /run/system/bin/curl)
+kubectl create configmap web --from-literal=Corefile='. {
+  health :8080
+}'
+for pod in "web w1 $coredns -conf /etc/web/Corefile" "ask cp2 $curl -sS --fail --retry 60 --retry-all-errors --retry-delay 1 http://web.default.svc.cluster.local/health"; do
+  set -- $pod
+  name=$1 node=$2; shift 2
+  jq -n --arg name "$name" --arg node "$node" '{
+    apiVersion: "v1", kind: "Pod", metadata: {name: $name, labels: {app: $name}},
+    spec: {
+      nodeName: $node, restartPolicy: "Never",
+      containers: [{
+        name: $name, image: "wrath.local/pause:system", imagePullPolicy: "Never", command: $ARGS.positional,
+        volumeMounts: [{name: "store", mountPath: "/wrath/store", readOnly: true}, {name: "web", mountPath: "/etc/web"}]
+      }],
+      volumes: [{name: "store", hostPath: {path: "/wrath/store"}}, {name: "web", configMap: {name: "web"}}]
+    }
+  }' --args -- "$@" | kubectl apply -f -
+done
+kubectl expose pod web --port 80 --target-port 8080
+''', stdout_contains = "service/web exposed" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig logs ask | grep -w OK" },
+  # With one control plane gone, the others go on, and nodes reach them where they reached it.
+  { on = "cp3", run = "systemctl stop kubernetes.service && ! systemctl is-active etcd kube-apiserver", stdout_contains = "inactive\ninactive" },
+  { on = "w1", run = "for i in 1 2 3 4 5 6; do kubectl --kubeconfig /var/lib/kubelet/kubeconfig --request-timeout 10s get node w1 --no-headers || exit 1; done; echo reached", stdout_contains = "reached" },
+  { until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep 'ready, 2 of 3 control planes up'" },
+  # Installed again, it has nothing of what it was, and joins as it did at first. Files from a start
+  # that failed, or someone having asked for a cluster here, don't make it begin one of its own.
+  { on = "cp3", run = "rm -rf /var/lib/etcd/* /var/lib/private/etcd/* /var/lib/kubernetes/* && mkdir -p /var/lib/etcd/member/snap && touch /var/lib/kubernetes/bootstrap && systemctl start kubernetes.service && until [ $(wrath kube status | grep -cw votes) = 3 ]; do sleep 1; done; echo back", stdout_contains = "back" },
+  # One that won't be back is forgotten by name.
+  { on = "cp3", run = "systemctl stop kubernetes.service; echo gone", stdout_contains = "gone" },
+  { run = "for name in '' --all cp1; do wrath kube forget \"$name\" 2>/dev/null; echo $?; done; kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | wc -l", stdout_contains = "2\n2\n2\n4" },
+  { run = "wrath kube forget cp3 && wrath kube status | grep -c cp3", exit = 1, stdout_contains = "0" },
+  # With too few left for the cluster to go on, a new one can't be made beside it by mistake. One
+  # that's left can still save what it has, and bring the cluster back from that.
+  { on = "cp2", run = "systemctl stop kubernetes.service && rm -r /var/lib/etcd/member && systemctl start kubernetes.service && wrath kube bootstrap 2>&1; echo exit=$?", stdout_contains = "another control plane has the cluster" },
+  { run = "wrath kube snapshot left 2>/dev/null && systemctl stop kubernetes.service && rm -r /var/lib/etcd/member && wrath kube bootstrap --from left", stdout_contains = "the API answers" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 2 ]" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 3 ]" },
+  { run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get configmap web --no-headers; ls /var/lib/kubernetes", stdout_contains = "web" },
+  # What bootstrap left behind would have it make another cluster the next time it has no data.
+  { run = "test -e /var/lib/kubernetes/bootstrap || echo no marker", stdout_contains = "no marker" },
+  { on = "w1", run = "systemctl --failed --no-legend; test -z \"$(systemctl --failed --no-legend)\" && echo none failed", stdout_contains = "none failed" },
+]
+timeout_secs = 900

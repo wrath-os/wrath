@@ -1,0 +1,6 @@
+error: `cp4` isn't in `control_planes`, which says at what address others reach it
+ --> fixtures/bad-configs/kubernetes-not-a-control-plane/system.toml:9:17
+  |
+9 | control_plane = true
+  |                 ^^^^ `services.kubernetes.control_plane` is set here
+  = reported by modules/kubernetes.star
