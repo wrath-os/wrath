@@ -13,5 +13,8 @@ steps = [
   { reboot = true },
   # The pool is found on its disks, imported and mounted without being asked.
   { run = "systemctl is-active zfs-import-scan.service zfs-mount.service; cat /tank/data/file; zfs list -H -o name tank/data", stdout_contains = "active\nactive\nkept\ntank/data" },
+  # A disk fails while the machine runs: ZED hears it, and the event reaches the place configured
+  # for it. A whole pool at boot sends nothing.
+  { run = "test ! -e /var/lib/disk-event.json && echo quiet; zpool offline -f tank /dev/vdc; for i in $(seq 30); do test -s /var/lib/disk-event.json && break; sleep 1; done; zpool list -H -o health tank; jq -r .event /var/lib/disk-event.json", stdout_contains = "quiet\nDEGRADED\ndisk_failed" },
 ]
 timeout_secs = 900

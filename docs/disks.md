@@ -114,7 +114,9 @@ pools = ["rpool"]                     # scrubbed monthly and trimmed weekly
 
 `wrath install` makes the pool, compressed with zstd, and its datasets. Encryption is LUKS
 under the pool, so the TPM, recovery keys and unlocking over SSH work as they do for btrfs. A
-mirror with a dead disk still boots, from the other, and `zpool status` says which is gone.
+mirror with a dead disk still boots, from the other, and `zpool status` says which is gone. A
+disk that fails while the machine runs, or is gone when it boots, is also a `disk_failed` event,
+which [`notify`](setting-up.md#what-a-good-boot-takes) sends wherever you said.
 
 ZFS's kernel module is built for the system's kernel along with it. When a kernel update comes
 along that ZFS doesn't build for yet, the plan fails before anything changes and the machine

@@ -18,3 +18,9 @@ subvolumes.home = { mount = "/home" }
 
 [zfs]
 pools = ["rpool"]
+
+# Where a failed disk is told, so the scenario can see it was.
+[notify.to.log]
+kind = "command"
+command = ["tee", "/var/lib/disk-event.json"]
+events = ["disk_failed"]

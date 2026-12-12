@@ -377,7 +377,8 @@ Some services can be a check by themselves, such as `services.ssh.boot_health = 
 makes a boot good only once SSH runs. `services.tailscale` and each `services.nginx` instance
 take it too.
 
-To be told when a generation didn't boot, or an automatic upgrade failed:
+To be told when a generation didn't boot, an automatic upgrade failed, or a disk of a ZFS pool
+failed or went missing (`boot_failed`, `upgrade_failed` and `disk_failed`):
 
 ```toml
 [notify.to.ops]
