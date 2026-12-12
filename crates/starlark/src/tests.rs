@@ -596,9 +596,10 @@ fn homes_of(evaluation: &Evaluation, module: &str) -> String {
     out
 }
 
-const HOME_MODULES: [&str; 8] = [
+const HOME_MODULES: [&str; 9] = [
     "files",
     "git",
+    "identity",
     "jujutsu",
     "secrets",
     "session",
