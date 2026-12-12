@@ -503,6 +503,18 @@ fn lay_out(
                 .arg(format!("/dev/disk/by-partlabel/{}", partition.label)))?;
         }
     }
+    if matches!(field(unlock, "fido2"), Value::Bool(true)) {
+        for partition in partitions.iter().filter(|p| p.encrypt) {
+            println!(
+                "letting the security key unlock {}: touch it when it blinks",
+                partition.label
+            );
+            run(Command::new("systemd-cryptenroll")
+                .arg(format!("--unlock-key-file={}", key.display()))
+                .arg("--fido2-device=auto")
+                .arg(format!("/dev/disk/by-partlabel/{}", partition.label)))?;
+        }
+    }
     for spanning in list(storage, "spanning") {
         let members = strings(field(spanning, "members"));
         let name = text(spanning, "name");

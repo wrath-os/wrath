@@ -30,8 +30,9 @@ description works on machines with different hardware. `wrath install` matches t
 disks to it, and refuses to guess when more than one would fit.
 
 [Disks and encryption](disks.md) has the rest: choosing between btrfs, ZFS, ext4 and xfs,
-mirroring two disks, swap, unlocking with the TPM, a PIN or over SSH, recovery keys and Secure
-Boot. Decide on those before installing, since changing the layout later means installing again.
+mirroring two disks, swap, unlocking with the TPM, a PIN, a security key or over SSH, recovery
+keys and Secure Boot. Decide on those before installing, since changing the layout later means
+installing again.
 
 ## From a configuration repository
 

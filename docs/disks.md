@@ -148,6 +148,27 @@ pin = true
 
 `wrath install` asks for the PIN, and `sudo wrath unlock enroll` changes it.
 
+### Security keys
+
+A FIDO2 security key, such as a YubiKey, can unlock the disks instead of the TPM. The key goes
+with you, so a machine left behind stays locked:
+
+```toml
+[unlock]
+fido2 = true
+```
+
+`wrath install` enrolls the key plugged in, and asks you to touch it, once for each encrypted
+partition. At boot, plug it in and touch it when asked, with its PIN first if it has one. Without
+the key, the passphrase works as before. To add a spare key later, plug it in and enroll it with
+the passphrase, for each encrypted partition:
+
+```sh
+sudo systemd-cryptenroll --fido2-device=auto /dev/disk/by-partlabel/main0-system
+```
+
+A disk unlocks with the TPM or a security key, so set `tpm2` or `fido2`, not both.
+
 ### Recovery keys
 
 Install also makes a recovery key for each encrypted disk. It unlocks the disk wherever the

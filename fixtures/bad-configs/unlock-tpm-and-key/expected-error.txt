@@ -1,0 +1,6 @@
+error: a disk unlocks with the TPM or a security key, not both; the passphrase works with either
+  --> fixtures/bad-configs/unlock-tpm-and-key/system.toml:15:9
+   |
+15 | fido2 = true
+   |         ^^^^ `unlock.fido2` is set here
+   = reported by modules/disks.star

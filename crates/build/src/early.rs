@@ -64,6 +64,7 @@ pub fn disks(storage: &Value) -> Disks {
     }
     let unlock = &storage["unlock"];
     let tpm = unlock["tpm2"].as_bool().unwrap_or(false);
+    let fido2 = unlock["fido2"].as_bool().unwrap_or(false);
     let keys: Vec<String> = items(&unlock["ssh"], "authorized_keys")
         .iter()
         .filter_map(Value::as_str)
@@ -92,6 +93,10 @@ pub fn disks(storage: &Value) -> Disks {
             }
             if tpm {
                 options.push("tpm2-device=auto");
+            }
+            // A security key, waited for and then touched, with the passphrase when it's not there.
+            if fido2 {
+                options.push("fido2-device=auto");
             }
             let label = field(label);
             format!(
@@ -324,6 +329,13 @@ mod tests {
             disks(&tpm)
                 .crypttab
                 .ends_with(" none luks,discard,tpm2-device=auto\n")
+        );
+        let mut key = storage();
+        key["unlock"]["fido2"] = json!(true);
+        assert!(
+            disks(&key)
+                .crypttab
+                .ends_with(" none luks,discard,fido2-device=auto\n")
         );
     }
 
