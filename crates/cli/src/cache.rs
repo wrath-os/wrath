@@ -107,7 +107,14 @@ pub fn run(
                 (None, None)
             };
             let cache = Location::parse(&cache);
-            let pushed = wrath_build::cache::push(&Lab::new(work), &cache, &key, only.as_ref())?;
+            let withheld = wrath_build::graph::withheld(&crate::places::grapes()?)?;
+            let pushed = wrath_build::cache::push_withholding(
+                &Lab::new(work),
+                &cache,
+                &key,
+                only.as_ref(),
+                &withheld,
+            )?;
             if let Some((source, (built, rules))) = &wrath
                 && wrath_build::cache::push_wrath(&cache, &key, source, built, rules)?
             {
@@ -137,6 +144,14 @@ pub fn run(
                     crate::counted(pushed.private.len(), "build"),
                     pushed.private.join(", ")
                 ));
+            }
+            if !pushed.withheld.is_empty() {
+                println!(
+                    "left out {} whose makers don't let a cache hand them on, which machines \
+                     fetch from them: {}",
+                    crate::counted(pushed.withheld.len(), "build"),
+                    pushed.withheld.join(", ")
+                );
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -3295,6 +3295,21 @@ pub fn every_key(repository: &Path, work: &Path) -> Result<BTreeSet<String>, Str
     Ok(found_keys(&every_recipe(repository, work)?))
 }
 
+/// The packages whose recipes say a cache mustn't hand them on.
+pub fn withheld(repository: &Path) -> Result<BTreeSet<String>, String> {
+    let mut ids = BTreeSet::new();
+    for file in chain::recipe_files(repository)? {
+        let packages = chain::load(repository, &file)?;
+        ids.extend(
+            packages
+                .into_iter()
+                .filter(|p| !p.redistribute)
+                .map(|p| p.id),
+        );
+    }
+    Ok(ids)
+}
+
 /// The key of every package the system `model` describes builds that's built here or in a cache,
 /// as [`every_key`] has them for grapes: the toolchain, its packages and the builds it asks for.
 pub fn configured_keys(

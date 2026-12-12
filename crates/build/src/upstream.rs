@@ -244,6 +244,9 @@ pub struct Report {
     pub error: Option<String>,
     /// A newer release the recipe holds below, and why.
     pub held: Option<(String, String)>,
+    /// Where the recipe downloads from, when that's gone and no cache can stand in, as for a
+    /// package its maker doesn't let a cache hand on.
+    pub gone: Option<String>,
 }
 
 impl Report {
@@ -287,6 +290,11 @@ fn report(recipe: &chain::Package, fetch: Fetch<'_>) -> Report {
     let id = recipe.id.clone();
     let version = recipe.version.clone().unwrap_or_default();
     let url = recipe.source_url();
+    // A package no cache carries is only as good as its download, which vendors take down.
+    let gone = url
+        .clone()
+        .filter(|_| !recipe.redistribute)
+        .filter(|url| !still_there(url, fetch));
     // Recipes are loaded with their version in their URLs; checks want it back as `{version}`.
     let check = url
         .as_deref()
@@ -299,6 +307,7 @@ fn report(recipe: &chain::Package, fetch: Fetch<'_>) -> Report {
             latest: None,
             error: Some("nothing to check its source with".to_owned()),
             held: None,
+            gone,
         };
     };
     let ((latest, held), error) = match releases(&check, fetch) {
@@ -312,7 +321,26 @@ fn report(recipe: &chain::Package, fetch: Fetch<'_>) -> Report {
         latest,
         error,
         held,
+        gone,
     }
+}
+
+/// Whether `url` still downloads, asking for its first byte only.
+fn still_there(url: &str, fetch: Fetch<'_>) -> bool {
+    fetch(&[
+        "curl",
+        "-q",
+        "--fail",
+        "--location",
+        "--silent",
+        "--show-error",
+        "--range",
+        "0-0",
+        "--output",
+        "/dev/null",
+        url,
+    ])
+    .is_ok()
 }
 
 /// The newest of `found` a recipe can move to, below its hold if it has one, and the newer
@@ -485,6 +513,7 @@ mod tests {
             latest: latest.map(str::to_owned),
             error: None,
             held: None,
+            gone: None,
         };
         assert!(report(Some("4.10")).is_outdated());
         assert!(!report(Some("4.9")).is_outdated());
@@ -521,5 +550,26 @@ mod hold_tests {
             held_below(&found, "1.56.4", &recipe("")),
             (Some("1.58.1".to_owned()), None)
         );
+    }
+
+    #[test]
+    fn a_download_no_cache_stands_in_for_is_checked_and_said_when_gone() {
+        let sources = r#"sources = [{ url = "https://vendor.example/app-1.0.deb" }]"#;
+        let gone = |argv: &[&str]| -> Result<String, String> {
+            match argv.contains(&"--range") {
+                true => Err("curl: (22) The requested URL returned error: 404".to_owned()),
+                false => Ok(String::new()),
+            }
+        };
+        let withheld = recipe(&format!("redistribute = false\n{sources}"));
+        let report = super::report(&withheld, &gone);
+        assert_eq!(
+            report.gone.as_deref(),
+            Some("https://vendor.example/app-1.0.deb")
+        );
+        // A package a cache carries isn't asked after: the cache has it.
+        assert_eq!(super::report(&recipe(sources), &gone).gone, None);
+        let there = |_: &[&str]| -> Result<String, String> { Ok(String::new()) };
+        assert_eq!(super::report(&withheld, &there).gone, None);
     }
 }

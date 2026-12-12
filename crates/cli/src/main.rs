@@ -1793,7 +1793,8 @@ fn lint(packages: &[String], redundant: bool) -> Result<ExitCode, String> {
     Ok(ExitCode::FAILURE)
 }
 
-/// Prints the recipes upstream has released something newer of, and those it couldn't check.
+/// Prints the recipes upstream has released something newer of, and those it couldn't check, and
+/// fails when a download no cache stands in for is gone.
 fn outdated(all: bool) -> Result<ExitCode, String> {
     let reports = wrath_build::upstream::outdated(&places::grapes()?, &wrath_build::upstream::run)?;
     let width = reports.iter().map(|r| r.id.len()).max().unwrap_or(0);
@@ -1838,7 +1839,22 @@ fn outdated(all: bool) -> Result<ExitCode, String> {
             format!(": {}", unchecked.join(", "))
         }
     );
-    Ok(ExitCode::SUCCESS)
+    // What no cache stands in for fails to build anywhere new until its recipe moves on.
+    let gone: Vec<(&wrath_build::upstream::Report, &str)> = reports
+        .iter()
+        .filter_map(|report| Some((report, report.gone.as_deref()?)))
+        .collect();
+    for (report, url) in &gone {
+        crate::style::warning(&format!(
+            "{} {}: its download is gone, and no cache carries it: {url}",
+            report.id, report.version
+        ));
+    }
+    Ok(if gone.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// The file that makes a directory a suite of acceptance scenarios, grouped by milestone.

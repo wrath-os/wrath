@@ -333,6 +333,10 @@ pub(crate) struct Package {
     /// say as `{arch_name}` and scripts read as `$WRATH_ARCH_NAME`. Without it, our own name.
     #[serde(default)]
     arch_names: BTreeMap<String, String>,
+    /// Whether its licence lets a cache hand it on. Without that, as for a program its maker
+    /// only lets people download from them, each machine fetches and builds it itself.
+    #[serde(default = "yes")]
+    pub(crate) redistribute: bool,
     /// The release series it stays on, such as `3.` for GTK 3, which update checks keep to.
     #[serde(default)]
     pub(crate) track: Option<String>,
@@ -1641,6 +1645,7 @@ impl Sources {
             ),
             &format!("downloading {url}"),
         )
+        .map_err(gone)
         .and_then(|()| untrusted::take(&partial, uid))
         .inspect_err(|_| drop(remove(&work)))?;
         if is_web_page(&partial)? {
@@ -1673,6 +1678,20 @@ impl Sources {
         remove(&work)?;
         Ok((path, hash))
     }
+}
+
+/// A failed download's error, saying what to do when the file is gone from where the recipe
+/// says, as a vendor's old releases are once a newer one is out.
+fn gone(error: String) -> String {
+    let missing = ["returned error: 404", "returned error: 410"];
+    if !missing.iter().any(|code| error.contains(code)) {
+        return error;
+    }
+    format!(
+        "{error}\n  the file is gone from there, as a maker's old releases are once a newer one \
+         is out; a newer grapes may have a recipe for what they offer now (`wrath update grapes`), \
+         and `wrath dev outdated` shows which recipes' downloads are gone"
+    )
 }
 
 /// Whether the file at `path` starts as an HTML page does, which a forge hands out with a
@@ -2745,9 +2764,10 @@ fn recipe_parts(
         indexes: _,
         // What its dependents' builds see, in their keys as what it expands to there.
         search_paths: _,
-        // What people read about it.
+        // What people read about it, and whether a cache may hand it on.
         description: _,
         homepage: _,
+        redistribute: _,
         // For update checks, the tests and how long a build may be quiet: none changes what's
         // built.
         track: _,

@@ -70,6 +70,7 @@ The rest are for when a package needs them:
 | `options` | What a build of it can set, read by its script as `$OPTION_<name>` (see [packages](packages.md)) |
 | `track`, `hold` | The release series `wrath dev outdated` keeps to, and a version it stays below and why |
 | `silent_for` | How long the build may print nothing before it's stopped, such as `"3h"` |
+| `redistribute` | `false` for a program whose maker only lets people download it from them, such as Spotify: caches leave it out, each machine fetches it from the maker, and `wrath dev outdated` says when that download is gone |
 
 A table named after a style, `[package.autotools]` here, picks the style and gives it options.
 Without one, the files in the source pick it (a `meson.build` means meson, a `Cargo.toml` cargo,

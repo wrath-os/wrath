@@ -1385,6 +1385,22 @@ pub struct Pushed {
     /// Builds left out because they carry a configuration, as a system does, which a cache would
     /// hand to anyone.
     pub private: Vec<String>,
+    /// Builds left out because their recipes say a cache mustn't hand them on.
+    pub withheld: Vec<String>,
+}
+
+/// Whether the build under `key`, its hash and then the package's name and version, is of one
+/// of the packages `withheld` names.
+fn is_withheld(key: &str, withheld: &BTreeSet<String>) -> bool {
+    let name = key.split_once('-').map_or("", |(_, name)| name);
+    withheld.iter().any(|id| {
+        name.strip_prefix(id.as_str()).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    })
 }
 
 /// Whether the store path at `path` carries the configuration it was made from.
@@ -1400,6 +1416,17 @@ pub fn push(
     cache: &Location,
     signer: &SigningKeyFile,
     only: Option<&BTreeSet<String>>,
+) -> Result<Pushed, String> {
+    push_withholding(lab, cache, signer, only, &BTreeSet::new())
+}
+
+/// [`push`], leaving out the builds of the packages `withheld` names.
+pub fn push_withholding(
+    lab: &Lab,
+    cache: &Location,
+    signer: &SigningKeyFile,
+    only: Option<&BTreeSet<String>>,
+    withheld: &BTreeSet<String>,
 ) -> Result<Pushed, String> {
     let dir = cache.dir()?;
     let current = &crate::fixup::rules()[..16];
@@ -1418,6 +1445,10 @@ pub fn push(
         };
         let wanted = only.is_none_or(|keys| keys.contains(key));
         if !wanted || (rules != current && rules != "built") {
+            continue;
+        }
+        if is_withheld(key, withheld) {
+            pushed.withheld.push(key.to_owned());
             continue;
         }
         let record = fs::read_to_string(entry.path()).map_err(with_path(&entry.path()))?;
@@ -1888,6 +1919,41 @@ mod tests {
     fn a_key_that_isnt_a_name_and_hex_is_refused() {
         for text in ["nohex", ":00", "a b:00", "k:zz", "k:0011"] {
             assert!(TrustedKey::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_push_leaves_out_what_its_recipe_says_a_cache_mustnt_hand_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        let withheld = BTreeSet::from(["hello".to_owned()]);
+        let pushed = push_withholding(&built, &cache, &key, None, &withheld).unwrap();
+        assert_eq!((pushed.traces, pushed.archives), (0, 0));
+        assert_eq!(pushed.withheld, [KEY]);
+        // Only that package: one whose name merely starts the same goes up.
+        let others = BTreeSet::from(["hell".to_owned(), "hello-world".to_owned()]);
+        let pushed = push_withholding(&built, &cache, &key, None, &others).unwrap();
+        assert_eq!((pushed.traces, pushed.archives), (1, 1));
+    }
+
+    #[test]
+    fn a_withheld_package_is_found_by_its_name_whatever_its_version() {
+        let withheld = BTreeSet::from(["spotify".to_owned()]);
+        let hash = "a".repeat(40);
+        for (name, held) in [
+            ("spotify-1.3.12.2781.g1dd5c2566d12", true),
+            ("spotify-1.2.0", true),
+            ("spotify", true),
+            ("spotify-tui-0.25", false),
+            ("spotifyd-0.4", false),
+        ] {
+            assert_eq!(
+                is_withheld(&format!("{hash}-{name}"), &withheld),
+                held,
+                "{name}"
+            );
         }
     }
 
