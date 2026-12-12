@@ -4,10 +4,11 @@
 //! The protocol, `wrath/agent/1`, is JSON lines. The caller sends a request, `{"verb": ...}` with
 //! the verb's fields, and reads back lines of output, `{"out": ...}` and `{"err": ...}`, and data,
 //! `{"data": ...}`, until `{"exit": N}`, with an `error` when the agent itself refused or failed.
-//! While it follows an operation it says `{"alive": true}` now and then, which callers skip.
+//! While what it runs is quiet it says `{"alive": true}` now and then, which callers skip.
 //! Requests follow one another until the caller closes the stream. `send` is followed by the
 //! archive in chunks, each a line with its length and then that many bytes, and a `0` line last.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -67,6 +68,10 @@ fn grant(verb: &str) -> &str {
         verb
     }
 }
+
+/// How often the agent says it's there while what it runs is quiet, well within what a caller
+/// takes for a lost stream.
+const ALIVE_EVERY: Duration = Duration::from_secs(3);
 
 /// How often following an operation looks at its record.
 const OPERATION_POLL: Duration = Duration::from_millis(100);
@@ -370,9 +375,15 @@ impl Agent {
         out: &mut Out,
     ) -> (i32, Option<String>) {
         let verb = request["verb"].as_str().unwrap_or_default();
+        let named = match self.with_command_named(request) {
+            Ok(named) => named,
+            Err(error) => return (2, Some(error)),
+        };
+        let request = &named;
         // Each of the commands modules add is allowed by its own name.
         let asked = match verb {
             "command" => format!("command:{}", request["name"].as_str().unwrap_or_default()),
+            "operation" => self.started_as(request),
             _ => verb.to_owned(),
         };
         if verb != "hello" {
@@ -716,15 +727,52 @@ impl Agent {
         Ok(())
     }
 
+    /// `request` with the command its `words` start with as its `name`, and the words after it as
+    /// its `args`: a caller that hasn't seen which commands the machine has can't tell where the
+    /// name ends. Words no command starts with are all its name, which is then refused or not found
+    /// like any other.
+    fn with_command_named(&self, request: &Value) -> Result<Value, String> {
+        let mut request = request.clone();
+        if request["verb"] == "command" && request["words"].is_array() {
+            let words = strings(&request["words"]);
+            let listed = self.commands()?;
+            match crate::commands::find(&listed, &words) {
+                Some((name, _, args)) => {
+                    request["name"] = json!(name);
+                    request["args"] = json!(args);
+                }
+                None => request["name"] = json!(words.join(" ")),
+            }
+        }
+        Ok(request)
+    }
+
+    /// What following the operation `request` names takes: being allowed what it does.
+    fn started_as(&self, request: &Value) -> String {
+        let id = request["id"].as_str().filter(|id| operation::is_id(id));
+        let record = id.and_then(|id| operation::read(&self.root, id));
+        let record = record.unwrap_or_default();
+        match (record["verb"].as_str(), record["name"].as_str()) {
+            (Some("command"), Some(name)) => format!("command:{name}"),
+            (Some(verb), _) => verb.to_owned(),
+            (None, _) => "operation".to_owned(),
+        }
+    }
+
+    /// The commands the running system's modules add.
+    fn commands(&self) -> Result<BTreeMap<String, crate::commands::Listed>, String> {
+        let system = self.path("/run/system");
+        let system = fs::canonicalize(&system).map_err(|e| format!("{}: {e}", system.display()))?;
+        crate::commands::listed(&system)
+    }
+
     /// The command line that runs the command a module adds that `request` names, with its `args`,
     /// which never go through a shell, and whether the module says it runs as an operation.
     fn module_command(&self, request: &Value) -> Result<(Command, bool), String> {
         let name = request["name"]
             .as_str()
             .ok_or("`command` takes a command's `name`")?;
-        let system = self.path("/run/system");
-        let system = fs::canonicalize(&system).map_err(|e| format!("{}: {e}", system.display()))?;
-        let listed = crate::commands::listed(&system)?;
+        let listed = self.commands()?;
         let listed = listed
             .get(name)
             .ok_or_else(|| format!("there's no command `{name}` here"))?;
@@ -1178,14 +1226,17 @@ impl Out {
         };
         let stdout = pass(Box::new(child.stdout.take().expect("piped")), "out");
         let stderr = pass(Box::new(child.stderr.take().expect("piped")), "err");
-        if while_heard {
-            while matches!(child.try_wait(), Ok(None)) {
-                if self.gone.load(Ordering::Relaxed) {
-                    let _ = child.kill();
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut heard = Instant::now();
+        while matches!(child.try_wait(), Ok(None)) {
+            if while_heard && self.is_gone() {
+                let _ = child.kill();
+                break;
             }
+            if heard.elapsed() > ALIVE_EVERY {
+                self.send(json!({ "alive": true }));
+                heard = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
         let _ = stdout.join();
         let _ = stderr.join();
@@ -1894,7 +1945,10 @@ pub(crate) mod tests {
         .unwrap();
         allow(
             root.path(),
-            json!([{ "from": "tag:ci", "verbs": ["command:disks enroll", "status"] }]),
+            json!([
+                { "from": "tag:ci", "verbs": ["command:disks enroll", "status"] },
+                { "from": "tag:ops", "verbs": ["command:disks wipe"] },
+            ]),
         );
         let mut ci = connect(root.path(), Opened::Starmole, laptop(&["ci"], &[]));
         let wrath = root.path().join("run/system/bin/wrath");
@@ -1908,6 +1962,25 @@ pub(crate) mod tests {
         assert_eq!(ended.exit, 3, "the command's own exit");
         let ran = format!("{} disks enroll --now a b; reboot", wrath.display());
         assert!(said.contains(&Said::Out(ran)), "{said:?}");
+        // A caller that doesn't know where the name ends sends the words as they were typed, and
+        // is allowed by the command they turn out to name.
+        let words = |words: &[&str]| json!({ "verb": "command", "words": words });
+        let (as_typed, ended) = call(&mut ci, words(&["disks", "enroll", "--now", "a b; reboot"]));
+        assert_eq!((as_typed.len(), ended.exit), (said.len(), 3));
+        assert!(
+            said.iter().all(|line| as_typed.contains(line)),
+            "{as_typed:?}"
+        );
+        let (_, ended) = call(&mut ci, words(&["disks", "wipe"]));
+        assert!(ended.error.unwrap().contains("command:disks wipe"));
+        // What there is and isn't is only for those who may run it.
+        let (_, ended) = call(&mut ci, words(&["disks", "gone"]));
+        assert!(
+            ended
+                .error
+                .unwrap()
+                .contains("may not `command:disks gone`")
+        );
         let (_, ended) = call(&mut ci, ask("disks enroll", json!("--now")));
         assert_eq!(
             ended.error.as_deref(),
@@ -1924,17 +1997,34 @@ pub(crate) mod tests {
         let (said, _) = call(&mut ci, json!({ "verb": "hello" }));
         assert!(format!("{said:?}").contains("\"command\""), "{said:?}");
 
+        // Whoever may run one that's an operation may follow it again, and nobody else.
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&["ops"], &[]));
+        let mut wipe = ask("disks wipe", Value::Null);
+        wipe["id"] = json!("wipe1");
+        assert_eq!(call(&mut ops, wipe).1.exit, 3);
+        let again = json!({ "verb": "operation", "id": "wipe1" });
+        assert_eq!(call(&mut ops, again.clone()).1.error, None);
+        let (_, ended) = call(&mut ci, again);
+        assert!(
+            ended
+                .error
+                .unwrap()
+                .contains("may not `command:disks wipe`")
+        );
+
         let mut admin = connect(root.path(), Opened::Root, None);
         let (said, ended) = call(&mut admin, ask("disks wipe", Value::Null));
         let Some(Said::Data(record)) = said.last() else {
             panic!("an operation ends with its record: {said:?}");
         };
         assert_eq!((record["verb"].as_str(), ended.exit), (Some("command"), 3));
-        let (_, ended) = call(&mut admin, ask("disks gone", Value::Null));
-        assert_eq!(
-            ended.error.as_deref(),
-            Some("there's no command `disks gone` here")
-        );
+        for gone in [ask("disks gone", Value::Null), words(&["disks", "gone"])] {
+            let (_, ended) = call(&mut admin, gone);
+            assert_eq!(
+                ended.error.as_deref(),
+                Some("there's no command `disks gone` here")
+            );
+        }
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub fn started(id: &str, verb: &str, caller: &str, details: &Value) -> Value {
         "started": crate::switching::now_utc(),
         "state": "running",
     });
-    for key in ["how", "system", "generation"] {
+    for key in ["how", "system", "generation", "name"] {
         if !details[key].is_null() {
             record[key] = details[key].clone();
         }

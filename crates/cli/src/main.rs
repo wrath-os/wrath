@@ -120,6 +120,10 @@ struct Cli {
     /// Ask no cache for anything: build what isn't here, and plan without saying what a cache has
     #[arg(long, global = true, conflicts_with = "caches")]
     offline: bool,
+    /// Run a command a module adds on another machine, reached through starmole or `ssh NAME`,
+    /// such as `wrath --host web-1 backup now`
+    #[arg(long = "host", id = "on", value_name = "NAME")]
+    on: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -589,6 +593,13 @@ fn run() -> ExitCode {
             style::error(&message);
             ExitCode::FAILURE
         });
+    }
+    if cli.on.is_some() && !matches!(cli.command, Command::External(_)) {
+        style::error(
+            "`--host` before a command is for those modules add; `plan`, `apply` and `try` take \
+             their own, as in `wrath apply --host NAME`",
+        );
+        return ExitCode::FAILURE;
     }
     ROLE.set(cli.role.clone()).expect("the role is set once");
     let wanted = match (cli.home_config, cli.system_config) {
@@ -1181,7 +1192,12 @@ fn run() -> ExitCode {
             config().and_then(|config| secret::run(command, &config, &modules))
         }
         Command::Unlock { command } => unlock::run(command),
-        Command::External(args) => commands::run(&args),
+        Command::External(args) => match &cli.on {
+            Some(host) => host::Remote::new(host)
+                .and_then(|remote| remote.command(&args))
+                .map(|()| ExitCode::SUCCESS),
+            None => commands::run(&args),
+        },
         Command::Cache { command } => {
             // A builder for a configuration pushes what it builds too, such as wrath at its pin.
             let current = matches!(

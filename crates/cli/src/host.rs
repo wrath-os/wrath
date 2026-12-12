@@ -160,8 +160,9 @@ impl Remote {
         let Some(starmole) = &self.starmole else {
             return Err(lost);
         };
+        let doing = if verb == "command" { "ran" } else { "switched" };
         eprintln!(
-            "lost {}'s agent while it switched; following the switch once it's back",
+            "lost {}'s agent while it {doing}; following it once it's back",
             self.name
         );
         let deadline = Instant::now() + REACHED_AGAIN;
@@ -173,12 +174,21 @@ impl Remote {
             *agent.borrow_mut() = reached;
             let follow = json!({ "verb": "operation", "id": id, "skip": seen.get() });
             match call(&follow) {
+                // Only those that take a while are operations, which can be followed again.
+                Ok(Ended {
+                    error: Some(why), ..
+                }) if verb == "command" => {
+                    return Err(format!(
+                        "lost {}'s agent while it ran, so it may have finished or not: {why}",
+                        self.name
+                    ));
+                }
                 Ok(ended) => return self.ended(&verb, ended),
                 Err(again) => lost = again,
             }
         }
         Err(format!(
-            "lost {}'s agent while it switched, and couldn't reach it again: {lost}",
+            "lost {}'s agent while it {doing}, and couldn't reach it again: {lost}",
             self.name
         ))
     }
@@ -439,11 +449,29 @@ impl Remote {
                 self.call(agent, &request).map(drop)
             };
         }
+        self.wrath_over_ssh(args)
+    }
+
+    /// Runs the running system's `wrath` with `args`, quoted for a shell, as root over SSH.
+    fn wrath_over_ssh(&self, args: &str) -> Result<(), String> {
         if self.run_as_root(&format!("/run/system/bin/wrath {args}"))? {
             Ok(())
         } else {
             Err(format!("`wrath {args}` on {} failed", self.name))
         }
+    }
+
+    /// Runs a command a module adds on the machine: `words` are its name and then its arguments,
+    /// which the machine, who knows its commands, tells apart.
+    pub fn command(&self, words: &[String]) -> Result<(), String> {
+        if let Some(agent) = &self.agent {
+            return self.operate(agent, json!({ "verb": "command", "words": words }));
+        }
+        // What it prints may be going to a file, where a terminal's password prompt doesn't belong.
+        if !std::io::stdout().is_terminal() {
+            self.hold_root()?;
+        }
+        self.wrath_over_ssh(&shell_words(words))
     }
 
     /// Keeps a root shell open on the machine for what's run as root from now on, so sudo asks
@@ -798,11 +826,18 @@ fn switch_steps(sent: Option<&str>, system: &StorePath, how: Switch) -> String {
 
 /// `steps` as one command that runs them as root, through sudo unless `root` already.
 fn as_root(steps: &str, root: bool) -> String {
-    if root {
-        format!("sh -c '{steps}'")
-    } else {
-        format!("sudo sh -c '{steps}'")
-    }
+    let sudo = if root { "" } else { "sudo " };
+    format!("{sudo}sh -c {}", in_quotes(steps))
+}
+
+/// `words` as a shell reads each back as it is.
+fn shell_words(words: &[String]) -> String {
+    let words: Vec<String> = words.iter().map(|word| in_quotes(word)).collect();
+    words.join(" ")
+}
+
+fn in_quotes(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// The directory `send` made on the machine, from what it printed.
@@ -1053,6 +1088,29 @@ mod tests {
             as_root(&switch_steps(None, &system, Switch::Try(60)), false),
             "sudo sh -c '/wrath/store/abc/bin/wrath try --yes --for 60s /wrath/store/abc'"
         );
+    }
+
+    #[test]
+    fn a_modules_command_reaches_the_machine_word_for_word() {
+        let (_root, remote) = reached(0);
+        let refused = remote.command(&["kube".into(), "status".into()]);
+        assert_eq!(
+            refused,
+            Err("w-01@here: there's no command `kube status` here".into())
+        );
+
+        // Over SSH, where two shells read it on the way: the one ssh starts, and root's.
+        let dir = tempfile::tempdir().unwrap();
+        let steps = format!(
+            "printf '%s,' {} > {}/said",
+            shell_words(&["a b".into(), "it's; $HOME".into()]),
+            dir.path().display()
+        );
+        let root_shell = as_root(&steps, true);
+        let ran = Command::new("sh").arg("-c").arg(root_shell).status();
+        assert!(ran.unwrap().success());
+        let said = fs::read_to_string(dir.path().join("said")).unwrap();
+        assert_eq!(said, "a b,it's; $HOME,");
     }
 
     #[test]

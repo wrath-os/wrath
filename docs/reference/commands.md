@@ -269,6 +269,14 @@ wrath secret edit [OPTIONS] <NAME>
 - `--from <FILE>`: Replace it with this file, such as `~/.ssh/id_ed25519`, or `-` for stdin, instead of opening it
 - `--identity <IDENTITY>`: A private key that decrypts the secrets [default: ~/.ssh/id_ed25519]
 
+## `wrath secret generate`
+
+Make the secrets nobody has to pick, such as a cluster's keys, that aren't made yet, as the modules that use them say how
+
+```text
+wrath secret generate [OPTIONS]
+```
+
 ## `wrath secret rekey`
 
 Encrypt every secret, and every machine's keys, again to the current recipients, such as after adding a machine
