@@ -92,6 +92,22 @@ pub fn kept(
     Ok((kept, held))
 }
 
+/// The trees `uid` stored through the agent that their records still hold: a stored tree's
+/// record is named after it.
+pub fn stored_trees(root: &Path, uid: u32) -> Vec<StorePath> {
+    let dir = root.join(ROOTS).join(uid.to_string());
+    let files = fs::read_dir(dir).into_iter().flatten().flatten();
+    files
+        .filter_map(|file| {
+            let path = file.path();
+            let name = path.file_stem()?.to_str()?.to_owned();
+            let record = read(&path)?;
+            (record.paths.len() == 1 && record.paths[0].hash() == name)
+                .then(|| record.paths[0].clone())
+        })
+        .collect()
+}
+
 /// One set someone asked for.
 #[derive(Debug, Default, PartialEq)]
 struct Record {

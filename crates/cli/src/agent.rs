@@ -28,6 +28,14 @@ mod reads;
 pub const PROTOCOL: &str = "wrath/agent/1";
 /// The version of starmole's identity line this wrath reads.
 const IDENTITY_VERSION: u64 = 1;
+/// The longest request line the agent reads: room for a home's files as text, and no more, so
+/// a caller can't run it out of memory.
+const REQUEST_MAX: u64 = 64 << 20;
+/// The longest identity line starmole sends, or chunk header `send` reads.
+const LINE_MAX: u64 = 64 << 10;
+/// How much a person may have in trees they stored that are still kept, so the store's disk
+/// can't be filled through the agent.
+const STORED_MAX: u64 = 1_000_000_000;
 
 /// Where the configuration says who may do what through the agent, `[agent] allow`.
 const ALLOW_FILE: &str = "etc/wrath/agent.json";
@@ -315,8 +323,7 @@ pub fn serve(
         },
         Opened::Starmole => {
             let mut line = String::new();
-            input
-                .read_line(&mut line)
+            read_line_capped(&mut input, &mut line, LINE_MAX)
                 .map_err(|e| format!("reading who calls: {e}"))?;
             Caller::from_identity(line.trim_end())?
         }
@@ -337,7 +344,7 @@ pub fn serve(
     let mut line = String::new();
     loop {
         line.clear();
-        match input.read_line(&mut line) {
+        match read_line_capped(&mut input, &mut line, REQUEST_MAX) {
             Ok(0) => return Ok(()),
             Ok(_) => {}
             Err(e) => return Err(format!("reading a request: {e}")),
@@ -836,6 +843,11 @@ impl Agent {
             .ok_or("`store` gives the `objects` its files hold")?;
         let keep = keep_link(request)?.map(Path::new);
         let _turn = self.turn(uid)?;
+        let stored = crate::roots::stored_trees(&self.root, uid)
+            .iter()
+            .map(|tree| wrath_build::collect::size(&self.path(&tree.inside())))
+            .sum();
+        within_budget(stored, STORED_MAX)?;
         let work = self.path("/wrath/work");
         let path = wrath_build::graph::store_tree(&work, kind, &request["entries"], objects)?;
         crate::roots::record(
@@ -872,6 +884,31 @@ impl Agent {
         }
         Ok(command)
     }
+}
+
+/// Refuses storing more for someone who has `stored` bytes in trees already, over `max`.
+fn within_budget(stored: u64, max: u64) -> Result<(), String> {
+    if stored <= max {
+        return Ok(());
+    }
+    Err(format!(
+        "you have {} in trees stored here, and the most is {}; trees no link of yours keeps go \
+         once the machine cleans what's gone unused",
+        wrath_build::progress::size(stored),
+        wrath_build::progress::size(max),
+    ))
+}
+
+/// Reads a line into `line` like [`BufRead::read_line`], refusing one longer than `max` bytes.
+fn read_line_capped(input: &mut impl BufRead, line: &mut String, max: u64) -> io::Result<usize> {
+    let read = input.by_ref().take(max + 1).read_line(line)?;
+    if read as u64 > max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("a line longer than {max} bytes"),
+        ));
+    }
+    Ok(read)
 }
 
 /// `unit` when it's a unit's name, which nothing on a command line can take for anything else.
@@ -997,7 +1034,7 @@ impl<R: BufRead> Read for Chunks<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.left == 0 && !self.ended {
             let mut line = String::new();
-            self.input.read_line(&mut line)?;
+            read_line_capped(&mut self.input, &mut line, LINE_MAX)?;
             self.left = line.trim().parse().map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, format!("not a chunk: {line:?}"))
             })?;
@@ -2321,6 +2358,11 @@ pub(crate) mod tests {
         let record: Value = serde_json::from_str(&fs::read_to_string(record).unwrap()).unwrap();
         assert_eq!(record["paths"], json!([path.hash()]));
         assert_eq!(record["links"], json!([keep]));
+        // It counts toward what they may store.
+        assert_eq!(
+            crate::roots::stored_trees(root.path(), 1000),
+            std::slice::from_ref(&path)
+        );
 
         // Someone the configuration doesn't allow, or a machine, can't.
         fs::create_dir(dir.path().join("svc")).unwrap();
@@ -2339,6 +2381,26 @@ pub(crate) mod tests {
             "objects": objects });
         let (_, ended) = call(&mut laptop, request);
         assert!(ended.error.unwrap().contains("for people on this machine"));
+    }
+
+    #[test]
+    fn a_person_who_has_stored_their_share_of_trees_stores_no_more() {
+        assert_eq!(within_budget(10, 10), Ok(()));
+        let refused = within_budget(11_000_000_000, 1_000_000_000).unwrap_err();
+        assert!(
+            refused.starts_with("you have 11 GB in trees stored here, and the most is 1.0 GB"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_line_longer_than_the_agent_reads_is_refused() {
+        let mut line = String::new();
+        let mut input = BufReader::new(&b"short\nmuch too long\n"[..]);
+        assert_eq!(read_line_capped(&mut input, &mut line, 8).unwrap(), 6);
+        line.clear();
+        let error = read_line_capped(&mut input, &mut line, 8).unwrap_err();
+        assert_eq!(error.to_string(), "a line longer than 8 bytes");
     }
 
     #[test]
