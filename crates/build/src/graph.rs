@@ -1424,6 +1424,8 @@ fn lower<'a>(
                 ("lib/gio/modules", "lib/gio/modules"),
                 // CUPS' filters, backends and drivers, which its ServerBin names.
                 ("lib/cups", "lib/cups"),
+                // Video drivers, such as Mesa's for VA-API, which libva looks for there.
+                ("lib/dri", "lib/dri"),
             ],
             packages,
         )?,
@@ -4459,6 +4461,22 @@ mod tests {
         assert_eq!(
             fs::read_link(root.join("lib/gio/modules/libdconfsettings.so")).unwrap(),
             Path::new(&format!("{systemd}/lib/gio/modules/libdconfsettings.so"))
+        );
+    }
+
+    #[test]
+    fn libva_finds_the_video_drivers_packages_ship_in_the_systems_lib_dri() {
+        let (_dir, lab, packages) = setup();
+        let drivers = lab.on_host(&packages["systemd"].path).join("lib/dri");
+        fs::create_dir_all(&drivers).unwrap();
+        fs::write(drivers.join("radeonsi_drv_video.so"), "").unwrap();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let outcome = realised(&lab, &mut db, &packages, &model(80, false));
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        let systemd = packages["systemd"].path.inside();
+        assert_eq!(
+            fs::read_link(root.join("lib/dri/radeonsi_drv_video.so")).unwrap(),
+            Path::new(&format!("{systemd}/lib/dri/radeonsi_drv_video.so"))
         );
     }
 
