@@ -256,7 +256,7 @@ capslock = "overload(control, esc)"
 [services.avahi]
 enable = true
 
-# Printing to printers that take PDF or IPP Everywhere, over the network or USB.
+# Printing to driverless printers, which speak IPP Everywhere, over the network or USB.
 [services.printing]
 enable = true
 
@@ -271,8 +271,12 @@ enable = true
 
 Printing turns on avahi by itself. Add a printer with
 `sudo lpadmin -p office -E -v ipp://printer.local/ipp/print -m everywhere`, or from the web page
-at `http://localhost:631`. A printer that only takes raster formats, as some cheaper ones do,
-doesn't print yet.
+at `http://localhost:631`. Print dialogs list the printers nearby without adding them.
+
+A printer that takes PDF gets the job as it is. One that only takes raster images, PWG or Apple
+raster, as many cheaper ones do, gets each page drawn for it first, by the print filters that
+come with printing. Either way there's no driver to install. Printers too old to speak IPP
+Everywhere, which need a driver of their own, don't print yet.
 
 ## The firewall
 

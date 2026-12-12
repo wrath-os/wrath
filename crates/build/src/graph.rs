@@ -226,9 +226,10 @@ fn text<'a>(
 /// Directories whose entries are linked whole, directories included: each compiled locale is one.
 const WHOLE_ENTRIES: &[&str] = &["lib/locale"];
 
-/// Directories merged from every package, file by file at any depth, as `share` is: what programs
-/// look for under `XDG_DATA_DIRS`, such as fonts, icons and portals.
-const MERGED_TREES: &[&str] = &["share"];
+/// Directories merged from every package, file by file at any depth: `share`, what programs look
+/// for under `XDG_DATA_DIRS`, such as fonts, icons and portals, and `lib/cups`, CUPS' filters and
+/// backends by kind, from CUPS and the packages that add to it.
+const MERGED_TREES: &[&str] = &["share", "lib/cups"];
 
 /// What a merged `share` leaves out: translations and manuals, which programs find in their own
 /// package, and what only builds use.
@@ -1421,6 +1422,8 @@ fn lower<'a>(
                 ("lib/locale", "lib/locale"),
                 // GLib's modules, such as dconf's settings, which GIO_EXTRA_MODULES names.
                 ("lib/gio/modules", "lib/gio/modules"),
+                // CUPS' filters, backends and drivers, which its ServerBin names.
+                ("lib/cups", "lib/cups"),
             ],
             packages,
         )?,
@@ -4430,6 +4433,24 @@ mod tests {
         assert_eq!(
             fs::read_link(root.join("lib/gio/modules/libdconfsettings.so")).unwrap(),
             Path::new(&format!("{systemd}/lib/gio/modules/libdconfsettings.so"))
+        );
+    }
+
+    #[test]
+    fn cups_finds_the_filters_and_backends_packages_ship_in_the_systems_lib_cups() {
+        let (_dir, lab, packages) = setup();
+        let filters = lab
+            .on_host(&packages["systemd"].path)
+            .join("lib/cups/filter");
+        fs::create_dir_all(&filters).unwrap();
+        fs::write(filters.join("pdftopdf"), "").unwrap();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let outcome = realised(&lab, &mut db, &packages, &model(80, false));
+        let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+        let systemd = packages["systemd"].path.inside();
+        assert_eq!(
+            fs::read_link(root.join("lib/cups/filter/pdftopdf")).unwrap(),
+            Path::new(&format!("{systemd}/lib/cups/filter/pdftopdf"))
         );
     }
 
