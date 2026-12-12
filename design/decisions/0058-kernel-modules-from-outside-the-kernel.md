@@ -1,6 +1,6 @@
 # 0058: Kernel modules from outside the kernel
 
-Status: proposed, 2026-12-12; built.
+Status: accepted, 2026-12-12; built.
 
 ## Context
 
@@ -77,11 +77,12 @@ the set has to be in the set to be signed, which 0054 already says.
 - One more step in a system's build, only when it names modules.
 - Each module recipe pins its own version, which has to support the pinned kernel. A kernel
   bump waits on the modules a machine names, and the plan says which one.
-- ZFS is licensed under the CDDL. Building it locally is fine; distributing a kernel and ZFS
-  together is a question distributions answer differently. Until it's decided, the public cache
-  doesn't carry `zfs-kmod`, and machines that use it build it.
+- ZFS is licensed under the CDDL. The public cache carries `zfs-kmod` as a package of its own,
+  built for the cache's kernels in its CI and signed like every other build. It reaches only
+  machines that turn ZFS on, so the kernel and the module are never one artifact anyone gets by
+  default.
 
 ## Open
 
-- Whether the public cache carries CDDL modules built for its kernels.
-- A recipe field saying a package isn't redistributed, which the cache's CI would honor.
+- A recipe field saying a package isn't redistributed, which the cache's CI would honor, for a
+  module whose licence forbids it.
