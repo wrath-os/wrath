@@ -35,6 +35,39 @@ too:
 devices = { count = 2, kind = "nvme", at_least = "500G" }
 ```
 
+### ZFS
+
+A filesystem can be a ZFS pool instead, named after it, with datasets where btrfs has
+subvolumes. Here the root is on a mirror across two encrypted disks:
+
+```toml
+[disks.main]
+devices.count = 2
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot", on = "first" }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.rpool]
+format = "zfs"
+raid = "raid1"                        # a mirror; leave it out to spread over the disks
+on = ["main.system"]
+subvolumes.root = { mount = "/" }
+subvolumes.home = { mount = "/home" }
+
+[zfs]
+pools = ["rpool"]                     # scrubbed monthly and trimmed weekly
+```
+
+`wrath install` makes the pool, compressed with zstd, and its datasets. Encryption is LUKS
+under the pool, so the TPM, recovery keys and unlocking over SSH work as they do for btrfs. A
+mirror with a dead disk still boots, from the other, and `zpool status` says which is gone.
+
+ZFS's kernel module is built for the system's kernel along with it. When a kernel update comes
+along that ZFS doesn't build for yet, the plan fails before anything changes and the machine
+keeps the kernel it has. Pools that aren't on the machine's own disks, such as one made by hand
+later, are found and imported at boot as long as `[zfs] enable = true` is set.
+
+The installer needs ZFS too: build it from a configuration with `[zfs] enable = true`.
+
 `encrypt = true` means LUKS, with a passphrase you type at boot. Add this to have the TPM unlock
 it instead:
 
