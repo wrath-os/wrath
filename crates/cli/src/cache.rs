@@ -130,6 +130,14 @@ pub fn run(
                     pushed.disagreeing.join(", ")
                 ));
             }
+            if !pushed.private.is_empty() {
+                crate::style::warning(&format!(
+                    "left out {} carrying a configuration, as systems do, \
+                     which a cache would give anyone: {}",
+                    crate::counted(pushed.private.len(), "build"),
+                    pushed.private.join(", ")
+                ));
+            }
             Ok(ExitCode::SUCCESS)
         }
         CacheCommand::Clean {

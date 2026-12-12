@@ -1382,6 +1382,14 @@ pub struct Pushed {
     pub seeds: usize,
     /// Traces the cache had already, from this signer, saying something else.
     pub disagreeing: Vec<String>,
+    /// Builds left out because they carry a configuration, as a system does, which a cache would
+    /// hand to anyone.
+    pub private: Vec<String>,
+}
+
+/// Whether the store path at `path` carries the configuration it was made from.
+fn carries_configuration(path: &Path) -> bool {
+    path.join(crate::graph::CONFIGURATION).is_dir()
 }
 
 /// Pushes to the directory `cache` every build `lab` keeps under the current fix-up rules whose
@@ -1423,6 +1431,13 @@ pub fn push(
         };
         let in_store = |path: &&str| lab.on_host(&StorePath::from_hash(path)).is_dir();
         if paths.is_empty() || !paths.iter().all(in_store) {
+            continue;
+        }
+        if paths
+            .iter()
+            .any(|path| carries_configuration(&lab.on_host(&StorePath::from_hash(path))))
+        {
+            pushed.private.push(key.to_owned());
             continue;
         }
         let mut archived = BTreeMap::new();
@@ -1874,6 +1889,26 @@ mod tests {
         for text in ["nohex", ":00", "a b:00", "k:zz", "k:0011"] {
             assert!(TrustedKey::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_build_carrying_its_configuration_stays_out_of_a_push() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let built = lab_with(&dir.path().join("built"), PATH);
+        let config = built
+            .work
+            .join("store")
+            .join(PATH)
+            .join("config/system.toml");
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(&config, "[users.ada]\n").unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o400)).unwrap();
+        let cache = Location::Dir(dir.path().join("cache"));
+        let key = SigningKeyFile::generate("home").unwrap();
+        let pushed = push(&built, &cache, &key, None).unwrap();
+        assert_eq!((pushed.traces, pushed.archives), (0, 0));
+        assert_eq!(pushed.private, [KEY]);
     }
 
     #[test]
