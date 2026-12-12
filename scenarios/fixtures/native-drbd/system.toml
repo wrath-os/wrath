@@ -1,0 +1,6 @@
+[system]
+hostname = "replica"
+
+[services.drbd]
+enable = true
+resources.data = { device = "/dev/drbd0", disk = "/dev/vdb", nodes.replica = { id = 0, address = "10.0.2.15" } }

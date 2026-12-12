@@ -1,0 +1,16 @@
+title = "DRBD's module is built for the system's kernel, and a resource comes up as a disk"
+notes = "One machine, so nothing is replicated: the scenario checks the module, the tools and the resource's units."
+
+[vm]
+config = "scenarios/fixtures/native-drbd"
+store = "wrath"
+blank_disks = ["1G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  # The module is the one built for the running kernel.
+  { run = "lsmod | grep -c '^drbd '; modinfo -F vermagic drbd | cut -d' ' -f1; cat /proc/drbd | head -1 | cut -d' ' -f1-2", stdout_contains = "1\n7.3.4\nversion: 9.3.5" },
+  # Metadata written once by hand, then the resource's unit brings it up, and as primary it
+  # takes writes.
+  { run = "drbdadm create-md --force data >/dev/null 2>&1; systemctl start drbd@data.target; systemctl is-active drbd@data.service; drbdadm primary --force data && echo kept | dd of=/dev/drbd0 conv=fsync status=none && head -c 4 /dev/drbd0; echo; drbdadm status data | head -1", stdout_contains = "active\nkept\ndata role:Primary" },
+]
+timeout_secs = 900

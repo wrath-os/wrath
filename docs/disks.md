@@ -125,6 +125,28 @@ later, are found and imported at boot as long as `[zfs] enable = true` is set.
 
 The installer needs ZFS too: build it from a configuration with `[zfs] enable = true`.
 
+### Disks replicated to other machines
+
+DRBD keeps a disk the same on two or more machines, block by block, over the network. Each
+machine describes the same resource, with every node in it:
+
+```toml
+[services.drbd]
+enable = true
+
+[services.drbd.resources.data]
+device = "/dev/drbd0"     # what you use, as any disk
+disk = "/dev/sdb"         # the disk under it on this machine
+nodes.db-1 = { id = 0, address = "10.0.0.11" }
+nodes.db-2 = { id = 1, address = "10.0.0.12" }
+```
+
+Write its metadata once on each machine with `drbdadm create-md data`, the way a pool is made by
+hand. From then on the resource comes up at boot. Make one machine primary with
+`drbdadm primary data` and put a filesystem on `/dev/drbd0` there; the others keep a copy. Like
+ZFS, DRBD's module is built for the system's kernel, and a kernel it doesn't build for is never
+applied.
+
 ## Encryption
 
 `encrypt = true` means LUKS, with a passphrase you type at boot. Add this to have the TPM unlock
