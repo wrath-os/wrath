@@ -158,6 +158,8 @@ enable = true
 Root and every user can run containers with podman, rootless for users. `podman run alpine` looks
 for `alpine` on Docker Hub, and `search_registries` lists others to look in.
 
+For containers spread over several machines, they can form a [Kubernetes](kubernetes.md) cluster.
+
 ## Services
 
 A few services come up often enough to have a module:
