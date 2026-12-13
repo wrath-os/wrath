@@ -1,14 +1,15 @@
 //! The agent's block front: what the machine runs, as a page for the starmole console. starmole
 //! opens a stream for each viewer and says which machine is looking, as for the starmole front.
 //! Then requests come as HTTP, and each page is what that machine may see through the agent's
-//! own `[agent] allow`. It only reads.
+//! own `[agent] allow`. Its buttons send the agent's own requests to `/do`, which answers them as
+//! any other front does, with the agent's lines as the response.
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Agent, Caller, read_config};
+use super::{Agent, Caller, LINE_MAX, Out, operation, read_config, read_line_capped};
 
 /// Where the console asks whether a service is a block.
 const MANIFEST: &str = "/.well-known/starmole/block";
@@ -16,12 +17,25 @@ const MANIFEST: &str = "/.well-known/starmole/block";
 /// The most request headers read, so a caller can't keep the agent reading.
 const MAX_HEADERS: usize = 64;
 
+/// The longest body read: a request for `/do` is short.
+const MAX_BODY: u64 = 4096;
+
+/// What the page has buttons for, and all `/do` takes.
+const CONTROLS: &[&str] = &["follow", "rollback", "reboot"];
+
+/// The header the page sends with what it asks for. Another site's page can't send it without the
+/// browser asking first, which gets a refusal, so it can't press the buttons for a viewer.
+const OURS: &str = "x-wrath";
+
 /// Serves pages on `input` and `output` until the caller closes the stream. The machine is at
 /// `root`, `/` but in tests.
-pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Result<(), String> {
+pub fn serve(
+    root: &Path,
+    mut input: impl BufRead,
+    mut output: impl Write + Send + 'static,
+) -> Result<(), String> {
     let mut line = String::new();
-    input
-        .read_line(&mut line)
+    read_line_capped(&mut input, &mut line, LINE_MAX)
         .map_err(|e| format!("reading who calls: {e}"))?;
     let caller = Caller::from_identity(line.trim_end())?;
     let (rules, building) = read_config(root)?;
@@ -31,20 +45,52 @@ pub fn serve(root: &Path, mut input: impl BufRead, mut output: impl Write) -> Re
         rules,
         building,
     };
-    while let Some((method, path)) = request(&mut input)? {
-        let (status, kind, body) = agent.page(&method, &path);
+    while let Some(request) = request(&mut input)? {
+        let (status, kind, body) = match (request.method.as_str(), request.path.as_str()) {
+            ("POST", "/do") => match asked(&request) {
+                // Its lines come until it ends, and the stream with it.
+                Ok(asked) => return agent.act(&asked, output),
+                Err((status, why)) => (status, "text/plain", why.into()),
+            },
+            ("GET", path) => agent.page(path),
+            _ => (
+                "405 Method Not Allowed",
+                "text/plain",
+                "only `/do` takes anything but `GET`".into(),
+            ),
+        };
         respond(&mut output, status, kind, &body).map_err(|e| format!("answering: {e}"))?;
     }
     Ok(())
 }
 
-/// The next request's method and path, its headers read and any body skipped, or `None` when
-/// the stream ended.
-fn request(input: &mut impl BufRead) -> Result<Option<(String, String)>, String> {
+/// An HTTP request, as much of it as the page needs.
+#[derive(Default)]
+struct Request {
+    method: String,
+    path: String,
+    /// Whether it has the header only the page sends.
+    ours: bool,
+    body: Vec<u8>,
+}
+
+/// What a request to `/do` asks the agent for, or the status and reason that refuse it.
+fn asked(request: &Request) -> Result<Value, (&'static str, &'static str)> {
+    if !request.ours {
+        return Err(("403 Forbidden", "this only comes from the page itself"));
+    }
+    serde_json::from_slice::<Value>(&request.body)
+        .ok()
+        .filter(|asked| CONTROLS.iter().any(|verb| asked["verb"] == *verb))
+        .ok_or(("400 Bad Request", "the page doesn't do that"))
+}
+
+/// The next request, or `None` when the stream ended.
+fn request(input: &mut impl BufRead) -> Result<Option<Request>, String> {
     let mut line = String::new();
     loop {
         line.clear();
-        match input.read_line(&mut line) {
+        match read_line_capped(input, &mut line, LINE_MAX) {
             Ok(0) => return Ok(None),
             Ok(_) if line.trim().is_empty() => continue,
             Ok(_) => break,
@@ -55,25 +101,32 @@ fn request(input: &mut impl BufRead) -> Result<Option<(String, String)>, String>
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
         return Err(format!("not an HTTP request: {}", line.trim_end()));
     };
-    let path = target.split(['?', '#']).next().unwrap_or("/").to_owned();
-    let method = method.to_owned();
+    let mut request = Request {
+        method: method.to_owned(),
+        path: target.split(['?', '#']).next().unwrap_or("/").to_owned(),
+        ..Request::default()
+    };
     let mut length = 0;
     for _ in 0..MAX_HEADERS {
         line.clear();
-        input
-            .read_line(&mut line)
+        read_line_capped(input, &mut line, LINE_MAX)
             .map_err(|e| format!("reading headers: {e}"))?;
         let header = line.trim_end();
         if header.is_empty() {
-            io::copy(&mut Read::take(&mut *input, length), &mut io::sink())
+            if length > MAX_BODY {
+                return Err(format!("a body longer than {MAX_BODY} bytes"));
+            }
+            input
+                .take(length)
+                .read_to_end(&mut request.body)
                 .map_err(|e| format!("reading a body: {e}"))?;
-            return Ok(Some((method, path)));
+            return Ok(Some(request));
         }
-        if let Some((name, value)) = header.split_once(':')
-            && name.eq_ignore_ascii_case("content-length")
-        {
+        let (name, value) = header.split_once(':').unwrap_or((header, ""));
+        if name.eq_ignore_ascii_case("content-length") {
             length = value.trim().parse().map_err(|_| "a bad Content-Length")?;
         }
+        request.ours |= name.eq_ignore_ascii_case(OURS);
     }
     Err(format!("more than {MAX_HEADERS} headers"))
 }
@@ -91,15 +144,23 @@ fn respond(output: &mut impl Write, status: &str, kind: &str, body: &str) -> io:
 const HTML: &str = "text/html; charset=utf-8";
 
 impl Agent {
-    /// The status line, content type and body for a request.
-    fn page(&self, method: &str, path: &str) -> (&'static str, &'static str, String) {
-        if method != "GET" {
-            return (
-                "405 Method Not Allowed",
-                "text/plain",
-                "this block only reads".into(),
-            );
-        }
+    /// Answers what a button asked for, as any front would, with the agent's lines as the body.
+    /// They're closed by the end of the stream, since nobody knows yet how many there are.
+    fn act(&self, asked: &Value, mut output: impl Write + Send + 'static) -> Result<(), String> {
+        output
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\n\
+                  Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+            )
+            .map_err(|e| format!("answering: {e}"))?;
+        let mut out = Out::new(output);
+        let (exit, error) = self.answer(asked, &mut io::empty(), &mut out);
+        out.done(exit, error);
+        Ok(())
+    }
+
+    /// The status line, content type and body for a path.
+    fn page(&self, path: &str) -> (&'static str, &'static str, String) {
         match path {
             MANIFEST => ("200 OK", "application/json", self.manifest().to_string()),
             "/" => ("200 OK", HTML, framed(&self.overview())),
@@ -135,15 +196,22 @@ impl Agent {
     }
 
     fn manifest(&self) -> Value {
-        let (state, message) = match self.read_json("status", &["status"]) {
-            Ok(status) => health(&status),
-            Err(refused) => ("Unknown", refused),
+        let status = self.read_json("status", &["status"]);
+        let (state, message) = match &status {
+            Ok(status) => health(status),
+            Err(refused) => ("Unknown", refused.clone()),
         };
-        json!({
-            "title": "wrath",
-            "status": [{ "type": "Healthy", "status": state, "message": message }],
-            "ui": "/",
-        })
+        let mut chips = vec![json!({ "type": "Healthy", "status": state, "message": message })];
+        // Whether it keeps up with the configuration it follows, as its last upgrade went.
+        let upgrade = status
+            .map(|mut status| status["upgrade"].take())
+            .unwrap_or_default();
+        if let Some(kind) = upgrade["kind"].as_str() {
+            let state = if kind == "done" { "True" } else { "False" };
+            let message = &upgrade["message"];
+            chips.push(json!({ "type": "Current", "status": state, "message": message }));
+        }
+        json!({ "title": "wrath", "status": chips, "ui": "/" })
     }
 
     /// The page: what runs now, which the page asks for again every so often, then what
@@ -155,14 +223,25 @@ impl Agent {
         } else {
             ""
         };
-        let may = self.allowed_verbs();
         format!(
             "<h1>wrath</h1><div id=\"now\">{}</div>{catching_up}\
-             <p class=\"dim\">Through the agent, {} may: {}</p>{LIVE_SCRIPT}",
+             <p>{} {}</p><pre id=\"log\" hidden></pre>\
+             <p class=\"dim\">Through the agent, {} may: {}</p>",
             self.now(),
+            self.button("Catch up now", &json!({ "verb": "follow" })),
+            self.button("Reboot", &json!({ "verb": "reboot" })),
             escape(&self.caller.describe()),
-            escape(&may.join(", ")),
+            escape(&self.allowed_verbs().join(", ")),
         )
+    }
+
+    /// A button that asks the agent for `request`, for a caller who may.
+    fn button(&self, label: &str, request: &Value) -> String {
+        if !self.allows(request["verb"].as_str().unwrap_or_default()) {
+            return String::new();
+        }
+        let request = escape(&request.to_string());
+        format!("<button data-ask=\"{request}\">{label}</button>")
     }
 
     /// What runs and the recent generations, as a piece of the page.
@@ -190,6 +269,14 @@ impl Agent {
         if status["boots_next"] != status["generation"] {
             row("Boots next", generation(&status["boots_next"]));
         }
+        for op in operation::under_way(&self.root) {
+            let text = |key: &str| op[key].as_str().unwrap_or_default().to_owned();
+            let since = day(&text("started"));
+            row(
+                "Under way",
+                format!("{}, by {}, since {since}", text("verb"), text("caller")),
+            );
+        }
         row("Last upgrade", upgrade(&status["upgrade"], running));
         row("Being tried", fields(&status["trying_boot"]));
         row("Boot failed", fields(&status["boot_failed"]));
@@ -199,13 +286,15 @@ impl Agent {
             .rev()
             .take(RECENT)
             .map(|g| {
-                let current = if g["current"] == true {
-                    " (current)"
+                let (current, switch) = if g["current"] == true {
+                    (" (current)", String::new())
                 } else {
-                    ""
+                    let request = json!({ "verb": "rollback", "generation": g["number"] });
+                    ("", self.button("Switch to it", &request))
                 };
                 format!(
-                    "<tr><td>{}{current}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    "<tr><td>{}{current}</td><td>{}</td><td>{}</td><td>{}</td>\
+                     <td>{switch}</td></tr>",
                     g["number"],
                     escape(&day(g["created"].as_str().unwrap_or_default())),
                     escape(&short_rev(&g["from"])),
@@ -235,21 +324,6 @@ const PLAN: &str = "plan";
 
 /// The most changes the page lists.
 const PLAN_CHANGES: usize = 40;
-
-/// Loads the plan, then asks again for what runs every 15 seconds and for the plan every
-/// minute, which mostly comes from its cache. A piece the page doesn't have isn't asked for,
-/// and a failed ask leaves the piece as it was.
-const LIVE_SCRIPT: &str = "<script>
-async function into(id) {
-  const piece = document.getElementById(id);
-  if (!piece) return;
-  const response = await fetch(id, { cache: 'no-store' }).catch(() => null);
-  if (response?.ok) piece.innerHTML = await response.text();
-}
-into('plan');
-setInterval(() => into('now'), 15000);
-setInterval(() => into('plan'), 60000);
-</script>";
 
 /// A plan as the page shows it: whether there's anything to catch up with, when it takes effect,
 /// and each change.
@@ -282,14 +356,9 @@ fn plan_html(plan: &Value) -> String {
         0 => String::new(),
         rest => format!("<p class=\"dim\">and {rest} more</p>"),
     };
-    let noun = if changes.len() == 1 {
-        "change"
-    } else {
-        "changes"
-    };
     format!(
-        "<p>{} {noun}{tier}.</p><table>{rows}</table>{more}",
-        changes.len()
+        "<p>{}{tier}.</p><table>{rows}</table>{more}",
+        crate::counted(changes.len(), "change")
     )
 }
 
@@ -402,8 +471,11 @@ fn escape(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// `body` as a page that keeps to the console's frame contract: it says it's ready, takes the
-/// theme and reports its height.
+/// What keeps the page current, sends what its buttons ask for, and keeps to the console's frame
+/// contract.
+const SCRIPT: &str = include_str!("block.js");
+
+/// `body` as the page.
 fn framed(body: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\">\
@@ -411,50 +483,49 @@ fn framed(body: &str) -> String {
          body{{margin:0;padding:20px;font:15px/1.5 system-ui,sans-serif;background:#FFFBF1;\
          color:#0F3D44}}body.dark{{background:#0F3D44;color:#F6EBD2}}\
          table{{border-collapse:collapse}}th,td{{text-align:left;padding:4px 16px 4px 0;\
-         vertical-align:top}}th{{font-weight:600}}.dim{{opacity:.65}}</style></head><body>\
-         <main>{body}</main>{FRAME_SCRIPT}</body></html>"
+         vertical-align:top}}th{{font-weight:600}}.dim{{opacity:.65}}\
+         button{{font:inherit;color:inherit;background:none;border:1px solid;border-radius:4px;\
+         padding:1px 10px;cursor:pointer}}button:disabled{{opacity:.5;cursor:default}}\
+         pre{{max-height:24em;overflow:auto;white-space:pre-wrap}}</style></head><body>\
+         <main>{body}</main><script>{SCRIPT}</script></body></html>"
     )
 }
-
-const FRAME_SCRIPT: &str = "<script>
-const shell = window.parent;
-let origin = null;
-function send(msg) { if (origin) shell.postMessage({ starmole: 1, ...msg }, origin); }
-function size() { send({ type: 'size', height: document.documentElement.scrollHeight }); }
-addEventListener('message', (e) => {
-  if (e.source !== shell || !e.data || e.data.starmole !== 1) return;
-  if (e.data.type === 'init') {
-    origin = e.origin;
-    document.body.classList.toggle('dark', e.data.context.theme === 'dark');
-    size();
-  } else if (e.data.type === 'theme' && e.origin === origin) {
-    document.body.classList.toggle('dark', e.data.theme === 'dark');
-  }
-});
-new ResizeObserver(size).observe(document.body);
-shell.postMessage({ starmole: 1, type: 'ready' }, '*');
-</script>";
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::reads::PLAN_CACHE;
+    use crate::agent::tests::{allow, machine};
+    use std::io::Seek;
+
+    /// What `serve` says to `input`, and how it ended.
+    fn served(root: &Path, input: &str) -> (Result<(), String>, String) {
+        let mut output = tempfile::tempfile().unwrap();
+        let ended = serve(root, input.as_bytes(), output.try_clone().unwrap());
+        let mut said = String::new();
+        output.rewind().unwrap();
+        output.read_to_string(&mut said).unwrap();
+        (ended, said)
+    }
 
     fn ask(root: &Path, identity: &str, requests: &str) -> String {
-        let input = format!("{identity}\n{requests}");
-        let mut output = Vec::new();
-        serve(root, input.as_bytes(), &mut output).unwrap();
-        String::from_utf8(output).unwrap()
+        let (ended, said) = served(root, &format!("{identity}\n{requests}"));
+        ended.unwrap();
+        said
+    }
+
+    /// Presses a button, as the page does.
+    fn press(root: &Path, request: &Value) -> String {
+        let body = request.to_string();
+        let length = body.len();
+        let post =
+            format!("POST /do HTTP/1.1\r\nX-Wrath: 1\r\nContent-Length: {length}\r\n\r\n{body}");
+        ask(root, MAC, &post)
     }
 
     fn allowing(rules: &str) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("etc/wrath")).unwrap();
-        std::fs::write(
-            root.path().join(super::super::ALLOW_FILE),
-            format!("{{\"allow\": {rules}}}"),
-        )
-        .unwrap();
+        allow(root.path(), serde_json::from_str(rules).unwrap());
         root
     }
 
@@ -487,6 +558,51 @@ mod tests {
         );
         assert!(answer.contains("\"title\":\"wrath\""), "{answer}");
         assert!(answer.contains("\"status\":\"Unknown\""), "{answer}");
+    }
+
+    #[test]
+    fn a_button_does_what_its_viewer_may_and_shows_what_the_agent_says() {
+        let root = machine();
+        allow(
+            root.path(),
+            json!([{ "from": "name:mac", "verbs": ["status", "follow"] }]),
+        );
+        let page = ask(root.path(), MAC, "GET / HTTP/1.1\r\n\r\n");
+        assert!(page.contains("Catch up now</button>"), "{page}");
+        assert!(!page.contains("Reboot</button>"), "{page}");
+
+        let request = json!({ "verb": "follow", "id": "op1" });
+        let said = press(root.path(), &request);
+        assert!(said.contains("apply --automatic\"}"), "{said}");
+        assert!(said.contains("\"verb\":\"follow\""), "{said}");
+        assert!(said.ends_with("{\"exit\":3}\n"), "{said}");
+        // Asked again, as after a lost stream, it follows the one there is.
+        press(root.path(), &request);
+        let runs = std::fs::read_to_string(root.path().join("systemd-run.log")).unwrap();
+        assert_eq!(runs.matches("--unit=").count(), 1, "{runs}");
+
+        let said = press(root.path(), &json!({ "verb": "rollback", "generation": 1 }));
+        assert!(said.contains("may not `rollback` here"), "{said}");
+        assert!(said.ends_with("\"exit\":1}\n"), "{said}");
+    }
+
+    #[test]
+    fn only_the_page_asks_and_only_for_what_it_has_buttons_for() {
+        let root = machine();
+        allow(root.path(), json!([{ "from": "name:mac", "verbs": ["*"] }]));
+        let said = press(
+            root.path(),
+            &json!({ "verb": "apply", "system": "x", "how": "now" }),
+        );
+        assert!(said.starts_with("HTTP/1.1 400 "), "{said}");
+        let another = "POST /do HTTP/1.1\r\nContent-Length: 17\r\n\r\n{\"verb\":\"reboot\"}";
+        let said = ask(root.path(), MAC, another);
+        assert!(said.starts_with("HTTP/1.1 403 "), "{said}");
+        assert!(!root.path().join("systemd-run.log").exists());
+
+        let long = "POST /do HTTP/1.1\r\nContent-Length: 5000\r\n\r\n";
+        let (ended, _) = served(root.path(), &format!("{MAC}\n{long}"));
+        assert_eq!(ended.unwrap_err(), "a body longer than 4096 bytes");
     }
 
     #[test]
@@ -599,15 +715,8 @@ mod tests {
     #[test]
     fn a_caller_without_an_identity_line_gets_nothing() {
         let root = allowing("[]");
-        let mut output = Vec::new();
-        assert!(
-            serve(
-                root.path(),
-                "GET / HTTP/1.1\r\n\r\n".as_bytes(),
-                &mut output
-            )
-            .is_err()
-        );
-        assert!(output.is_empty());
+        let (ended, said) = served(root.path(), "GET / HTTP/1.1\r\n\r\n");
+        assert!(ended.is_err());
+        assert!(said.is_empty());
     }
 }

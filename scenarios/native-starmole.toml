@@ -35,5 +35,12 @@ steps = [
   { run = '''printf '{"verb":"units","unit":"broken.service"}\n' | timeout 30 starmole open --stdio server/wrath''', stdout_contains = "Active: failed" },
   { run = '''printf '{"verb":"dmesg","lines":5}\n' | timeout 30 starmole open --stdio server/wrath | tail -n 1''', stdout_contains = '{"exit":0}' },
   { run = '''printf '{"verb":"bundle"}\n' | timeout 120 starmole open --stdio server/wrath | grep -o '"failed":\[{"active":"failed"[^]]*broken.service' ''', stdout_contains = "broken.service" },
+  # The console's page, as the console asks for it: what it shows, a button pressed for the laptop,
+  # and one no page of wrath's sent. Going back restarts starmole, which the switch outlives.
+  { run = '''printf 'GET / HTTP/1.1\r\n\r\n' | timeout 30 starmole open --stdio server/wrath-ui | grep -o 'Switch to it</button>' | head -n 1''', stdout_contains = "Switch to it" },
+  { run = '''printf 'POST /do HTTP/1.1\r\nContent-Length: 19\r\n\r\n{"verb":"rollback"}' | timeout 30 starmole open --stdio server/wrath-ui''', stdout_contains = "403 Forbidden" },
+  { run = '''printf 'POST /do HTTP/1.1\r\nX-Wrath: 1\r\nContent-Length: 31\r\n\r\n{"verb":"rollback","id":"back"}' | timeout 60 starmole open --stdio server/wrath-ui | head -n 1''', stdout_contains = "200 OK" },
+  { on = "server", run = "for i in $(seq 120); do grep -q '\"state\":\"running\"' /wrath/operations/back.json || break; sleep 1; done; cat /wrath/operations/back.json", stdout_contains = "\"state\":\"succeeded\"" },
+  { on = "server", run = "cat /etc/hello 2>&1; systemctl show -p Environment starmole", stdout_contains = "Environment=\n" },
 ]
 timeout_secs = 900

@@ -65,6 +65,28 @@ pub fn running(record: &Value) -> bool {
     record["state"] == "running"
 }
 
+/// Whether systemd has the unit of operation `id`. A machine that went down leaves a record that
+/// says the operation is running, whose unit went with that boot.
+pub fn has_unit(root: &Path, id: &str) -> bool {
+    root.join("run/systemd/transient").join(unit(id)).exists()
+}
+
+/// The records of the operations running now.
+pub fn under_way(root: &Path) -> Vec<Value> {
+    let entries = fs::read_dir(root.join(DIR.trim_start_matches('/')));
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.path();
+            let id = file.file_stem()?.to_str()?;
+            let record = read(root, id)?;
+            (running(&record) && has_unit(root, id)).then_some(record)
+        })
+        .collect()
+}
+
 /// Writes `record` in one step, so a reader never sees half of it.
 pub fn write(root: &Path, record: &Value) -> Result<(), String> {
     let id = record["id"].as_str().unwrap_or_default();
@@ -126,6 +148,23 @@ mod tests {
             assert!(!is_id(wrong), "{wrong}");
         }
         assert_eq!(unit("01JF"), "wrath-op-01JF.service");
+    }
+
+    #[test]
+    fn what_is_under_way_leaves_out_what_a_machine_going_down_cut_off() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(under_way(root.path()).is_empty());
+        let units = root.path().join("run/systemd/transient");
+        fs::create_dir_all(&units).unwrap();
+        for id in ["now", "cut-off"] {
+            write(root.path(), &started(id, "follow", "laptop", &json!({}))).unwrap();
+        }
+        fs::write(units.join(unit("now")), "").unwrap();
+        let ids: Vec<Value> = under_way(root.path())
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect();
+        assert_eq!(ids, ["now"]);
     }
 
     #[test]

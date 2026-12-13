@@ -76,6 +76,10 @@ const ALIVE_EVERY: Duration = Duration::from_secs(3);
 /// How often following an operation looks at its record.
 const OPERATION_POLL: Duration = Duration::from_millis(100);
 
+/// How many looks in a row find an operation that says it runs without a unit before it's taken
+/// for one that ended with the machine going down.
+const UNIT_POLLS: u32 = 30;
+
 /// The build records that come with sent store paths, kept beside the store.
 const RECORDS: &[&str] = &[
     "fixed",
@@ -710,6 +714,8 @@ impl Agent {
         let mut run = self.systemd("systemd-run");
         run.args(["--quiet", "--collect", "--service-type=exec"])
             .arg(format!("--unit={}", operation::unit(id)))
+            // What it builds waits for what the machine is for.
+            .args(["--property=CPUWeight=20", "--property=IOWeight=20"])
             .arg(format!("--setenv={}={caller}", crate::switching::CALLER))
             .arg(format!(
                 "--property=ExecStopPost={} agent --ended {id}",
@@ -817,6 +823,7 @@ impl Agent {
             }
         });
         let mut polls = 0_u32;
+        let mut without_unit = 0;
         let record = loop {
             // A line now and then says the stream is alive while the operation is quiet.
             polls += 1;
@@ -824,7 +831,17 @@ impl Agent {
                 out.send(json!({ "alive": true }));
             }
             match operation::read(&self.root, id) {
-                Some(record) if operation::running(&record) && !out.is_gone() => {}
+                Some(record) if operation::running(&record) && !out.is_gone() => {
+                    without_unit = if operation::has_unit(&self.root, id) {
+                        0
+                    } else {
+                        without_unit + 1
+                    };
+                    // Longer than starting a unit takes: there won't be one.
+                    if without_unit > UNIT_POLLS {
+                        break json!({ "state": "cut off" });
+                    }
+                }
                 Some(record) => break record,
                 None => break json!({ "id": id, "state": "unknown" }),
             }
@@ -835,6 +852,11 @@ impl Agent {
         let _ = child.kill();
         let _ = child.wait();
         let _ = passing.join();
+        if record["state"] == "cut off" {
+            return Err(format!(
+                "operation {id} was cut off: the machine went down while it ran"
+            ));
+        }
         let exit = record["exit"]
             .as_i64()
             .and_then(|exit| i32::try_from(exit).ok());
@@ -1479,7 +1501,7 @@ pub(crate) mod tests {
 
     /// A machine at a temporary root whose running wrath prints its arguments and a line on
     /// stderr, and exits with 3.
-    fn machine() -> tempfile::TempDir {
+    pub(super) fn machine() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let system = root
             .path()
@@ -1563,7 +1585,7 @@ pub(crate) mod tests {
         }))
     }
 
-    fn allow(root: &Path, rules: Value) {
+    pub(super) fn allow(root: &Path, rules: Value) {
         fs::create_dir_all(root.join("etc/wrath")).unwrap();
         fs::write(root.join(ALLOW_FILE), json!({ "allow": rules }).to_string()).unwrap();
     }
@@ -1901,7 +1923,8 @@ pub(crate) mod tests {
             ran,
             format!(
                 "--quiet --collect --service-type=exec --unit=wrath-op-retry-1.service \
-                 --setenv=WRATH_CALLER=root --property=ExecStopPost={wrath} agent --ended retry-1 \
+                 --property=CPUWeight=20 --property=IOWeight=20 --setenv=WRATH_CALLER=root \
+                 --property=ExecStopPost={wrath} agent --ended retry-1 \
                  -- {wrath} keep\n",
                 wrath = wrath.display()
             )
@@ -2071,6 +2094,16 @@ pub(crate) mod tests {
             let (_, ended) = call(&mut client, json!({ "verb": "operation", "id": id }));
             assert_eq!(ended.error.as_deref(), Some(error));
         }
+        // One the machine went down under says it runs, and nothing does.
+        let record = operation::started("cut", "keep", "laptop", &Value::Null);
+        operation::write(root.path(), &record).unwrap();
+        let (_, ended) = call(&mut client, json!({ "verb": "keep", "id": "cut" }));
+        assert!(
+            ended
+                .error
+                .unwrap()
+                .contains("the machine went down while it ran")
+        );
         let (_, ended) = call(&mut client, json!({ "verb": "keep", "id": "a b" }));
         assert!(ended.error.unwrap().contains("letters, digits and dashes"));
     }

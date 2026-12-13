@@ -131,9 +131,13 @@ page and kept for ten minutes while the machine runs what it was planned against
 alone doesn't cover that, since working out a plan has the machine fetch and evaluate its
 configuration. The page asks again for what
 runs every 15 seconds (`/now`) and for the plan every minute. It lists the verbs the viewer may
-use. It only reads: anything but `GET` is refused. Writing comes later and goes through the
-same rules, so the viewer's own machine is what's authorized, never a user the page is told
-about.
+use. Its buttons catch up, switch to
+another generation and reboot, each shown to a viewer who may. A press sends the agent's own
+request as a `POST` to `/do`, which takes those three verbs, answers with the agent's own lines and
+goes through the same rules, so the viewer's own machine is what's authorized, never a user the
+page is told about. The page picks the operation's `id`, so when a switch restarts starmole it
+asks again and follows the one that runs. `/do` wants a header that another site's page can't
+send, beside what the console's gateway already refuses.
 
 A fleet view comes from the coordinator's own block, and from the console showing every
 machine's page together; each machine still decides what its viewer sees.
