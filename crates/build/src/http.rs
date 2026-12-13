@@ -13,6 +13,10 @@ use crate::whole;
 /// far away; one that's off or asleep never does, and every command would wait this long for it.
 const CONNECT_TIME: Duration = Duration::from_secs(5);
 
+/// How long looking up a server's address may take: enough for a second name server to answer when
+/// the first doesn't. The system's own limit can be a minute.
+const RESOLVE_TIME: Duration = Duration::from_secs(10);
+
 /// One agent for the command, so requests to the same host reuse its connections. Each request
 /// gets a time limit of its own, as long as what it fetches needs.
 fn agent() -> &'static ureq::Agent {
@@ -20,6 +24,7 @@ fn agent() -> &'static ureq::Agent {
     AGENT.get_or_init(|| {
         ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_resolve(Some(RESOLVE_TIME))
             .timeout_connect(Some(CONNECT_TIME))
             .timeout_recv_response(Some(Duration::from_secs(30)))
             .build()
@@ -395,6 +400,11 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn finding_an_address_has_a_limit_of_its_own() {
+        assert_eq!(agent().config().timeouts().resolve, Some(RESOLVE_TIME));
     }
 
     #[test]
