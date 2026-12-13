@@ -3680,7 +3680,8 @@ fn put_back_raw_output(lab: &Lab, out: &StorePath) -> Result<(), String> {
 
 /// Removes what builds made, kept to be fixed up again, once nothing fixed up from it is in the
 /// store any more, with the records of it; with `all`, what packages still in the store were made
-/// from too, which a change of rules then builds again. Returns how many went.
+/// from too, which a change of rules then builds again. Records of what a system in the store was
+/// built with stay, as keys are worked out from them. Returns how many went.
 pub fn forget_raw_outputs(lab: &Lab, all: bool) -> Result<usize, String> {
     let fixed = lab.work.join("fixed");
     let mut records: Vec<(String, String)> = Vec::new();
@@ -3721,6 +3722,7 @@ pub fn forget_raw_outputs(lab: &Lab, all: bool) -> Result<usize, String> {
             seen.insert(out.to_owned());
         }
     }
+    let of_systems = crate::records::of_systems(lab)?;
     let mut forgotten = 0;
     for out in &seen {
         let used = kept.contains(out);
@@ -3740,7 +3742,10 @@ pub fn forget_raw_outputs(lab: &Lab, all: bool) -> Result<usize, String> {
             continue;
         }
         let prefix = format!("{out}-");
-        for (name, _) in records.iter().filter(|(name, _)| name.starts_with(&prefix)) {
+        for (name, _) in records
+            .iter()
+            .filter(|(name, _)| name.starts_with(&prefix) && !of_systems.contains(name))
+        {
             let record = fixed.join(name);
             fs::remove_file(&record).map_err(with_path(&record))?;
         }
@@ -6816,6 +6821,28 @@ mod raw_output_tests {
         assert_eq!(forget_raw_outputs(&lab, true).unwrap(), 1);
         assert!(!raw_output(&lab, &kept).exists());
         assert!(crate::fixup::fixed_record(&lab, &kept, true).exists());
+    }
+
+    #[test]
+    fn the_records_of_what_a_system_was_built_with_stay_as_long_as_the_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path().join("work"));
+        let system = StorePath::derive("system", &[b"one"]).named("system");
+        fs::create_dir_all(lab.on_host(&system)).unwrap();
+        // A compiler, which no machine has in its store.
+        let tool = StorePath::derive("build", &[b"tool"]).named("gcc-15");
+        let record = crate::fixup::fixed_record(&lab, &tool, true);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, "out=0000000000000000000000000000000000000000").unwrap();
+        let key = [(tool.hash(), Vec::new())];
+        crate::records::keep(&lab, &system, key, &Default::default()).unwrap();
+
+        forget_raw_outputs(&lab, false).unwrap();
+        assert!(record.exists());
+
+        fs::remove_dir(lab.on_host(&system)).unwrap();
+        forget_raw_outputs(&lab, false).unwrap();
+        assert!(!record.exists());
     }
 }
 

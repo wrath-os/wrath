@@ -162,6 +162,26 @@ pub fn of(
     Ok(found)
 }
 
+/// The names of the `fixed/` records that the builds of systems still in the store have.
+pub(crate) fn of_systems(lab: &Lab) -> Result<BTreeSet<String>, String> {
+    let dir = lab.work.join(BUILDS);
+    let mut found = BTreeSet::new();
+    for entry in fs::read_dir(&dir).into_iter().flatten() {
+        let entry = entry.map_err(with_path(&dir))?;
+        let system = StorePath::from_hash(&entry.file_name().to_string_lossy());
+        if !lab.on_host(&system).exists() {
+            continue;
+        }
+        let list = fs::read_to_string(entry.path()).map_err(with_path(&entry.path()))?;
+        found.extend(
+            list.lines()
+                .filter_map(|record| record.strip_prefix(FIXED)?.strip_prefix('/'))
+                .map(str::to_owned),
+        );
+    }
+    Ok(found)
+}
+
 /// The files an action's output, `made`, names: each file's object, by its hash.
 fn objects(made: &str) -> Vec<String> {
     let Ok(serde_json::Value::Object(entries)) = serde_json::from_str(made) else {
