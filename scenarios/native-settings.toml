@@ -5,6 +5,8 @@ config = "scenarios/fixtures/native-settings"
 store = "wrath"
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
+  # What sudo starts has nothing that says where locales are.
+  { run = "env -i LC_ALL=en_US.UTF-8 /run/system/bin/locale charmap; env -i /run/system/bin/locale -a | grep -i en_US; echo LOCPATH=$LOCPATH", stdout_contains = "UTF-8\nen_US.UTF-8\nLOCPATH=\n" },
   { run = "echo $LANG; locale charmap; grep -c zram0 /proc/swaps; systemctl show -p Result --value systemd-vconsole-setup; grep KEYMAP /etc/vconsole.conf", stdout_contains = "en_US.UTF-8\nUTF-8\n1\nsuccess\nKEYMAP=sv-latin1" },
 ]
 timeout_secs = 900
