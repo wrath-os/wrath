@@ -1,0 +1,127 @@
+title = "a cluster comes back by itself from lost power, a split network, a full disk and wrong clocks"
+notes = "The four VMs of native-cluster-upgrade, whose nodes restart what changed and don't reboot unless the power goes. The cluster's keys were made for tests only."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-upgrade-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-cluster-upgrade-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cluster-upgrade-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cluster-upgrade-w1" },
+]
+steps = [
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 4 ]" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  { run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+echo ready
+''', stdout_contains = "ready" },
+  { on = "cp2", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+echo ready
+''', stdout_contains = "ready" },
+  { on = "cp3", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+echo ready
+''', stdout_contains = "ready" },
+  { on = "w1", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+echo ready
+''', stdout_contains = "ready" },
+  { run = '''
+cat > /srv/put <<'PUT'
+#!/bin/sh
+# put NAME: writes something to the cluster, through this machine's own API.
+kubectl --kubeconfig /run/kubernetes/admin.kubeconfig --request-timeout=10s create configmap "$1" && echo "$1" >> /srv/written
+PUT
+chmod +x /srv/put && /srv/put before
+''', stdout_contains = "created" },
+  # The power goes just as a control plane has its turn, before it runs anything new.
+  { on = "cp2", run = '''
+cat > /srv/power <<'POWER'
+#!/bin/sh
+# power CONDITION: the power goes, without a word to anything, as soon as CONDITION is so.
+until sh -c "$1"; do sleep 0.2; done
+echo b > /proc/sysrq-trigger
+POWER
+cat > /srv/turn <<'TURN'
+#!/bin/sh
+# turn JQ: whether the turn to upgrade is so.
+kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -e "$1" >/dev/null
+TURN
+chmod +x /srv/power /srv/turn
+sed -i 's/^workloads = true/&\nkubelet = { maxPods = 99 }/' /srv/m/box/system.toml
+cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "/srv/turn '.data.node == \"cp2\"'" && systemctl start --no-block wrath-upgrade.service && echo started
+''', stdout_contains = "started" },
+  { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },
+  { until = "wrath kube health" },
+  # And once more, as soon as it runs the new system.
+  { on = "cp2", run = '''
+cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "[ \"\$(jq .maxPods /etc/kubernetes/kubelet.json)\" = 99 ]" && systemctl start --no-block wrath-upgrade.service && echo started
+''', stdout_contains = "started" },
+  { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },
+  { until = "wrath kube health" },
+  # Whichever system it came back with, trying again gets it there.
+  { on = "cp2", until = '''
+[ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 99 ] || { systemctl start wrath-upgrade.service; false; }
+''' },
+  { until = "wrath kube health" },
+  # Now as soon as the cluster has which system it's to come back with, and it's yet to switch.
+  { on = "cp2", run = '''
+sed -i 's/maxPods = 99/maxPods = 98/' /srv/m/box/system.toml
+cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "/srv/turn '.data.node == \"cp2\" and .data.system != null'" && systemctl start --no-block wrath-upgrade.service && echo started
+''', stdout_contains = "started" },
+  { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },
+  { on = "cp2", run = "jq .maxPods /etc/kubernetes/kubelet.json; readlink /run/system; /srv/turn '.data.system != null' && echo noted; echo looked", stdout_contains = "looked" },
+  { on = "cp2", until = '''
+[ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 98 ] || { systemctl start wrath-upgrade.service; false; }
+''' },
+  { until = "wrath kube health" },
+  # The moment before that is too short to hit: the cluster has the system, which isn't on the
+  # machine yet, and no pods go there. It never switched, so the others don't wait for it.
+  { on = "cp2", run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+cp /proc/sys/kernel/random/boot_id /srv/was && sync && kubectl cordon cp2 &&
+kubectl -n kube-system patch configmap wrath-upgrade --type merge -p '{"data": {"node": "cp2", "since": "just now", "cordoned": "yes", "system": "/wrath/store/0000000000000000000000000000000000000000-system"}}' &&
+systemd-run --quiet --on-active=2 /srv/power true && echo going
+''', stdout_contains = "going" },
+  { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },
+  { until = "wrath kube health" },
+  # One control plane is cut off, and the rest go on. It doesn't answer for the cluster alone.
+  { on = "cp3", run = "ip link set eth0 down && sleep 20 && ! kubectl --kubeconfig /run/kubernetes/admin.kubeconfig --server=https://127.0.0.1:6443 --request-timeout=10s create configmap alone 2>/dev/null && echo refused", stdout_contains = "refused" },
+  { until = "/srv/put split" },
+  { run = "wrath kube health", exit = 1, stdout_contains = "etcd isn't healthy on cp3" },
+  # With two of three gone, nothing can change, and nothing is lost.
+  { on = "cp2", run = "ip link set eth0 down && echo cut", stdout_contains = "cut" },
+  { run = "sleep 20; ! /srv/put minority 2>/dev/null && echo refused", stdout_contains = "refused" },
+  { on = "cp2", run = "ip link set eth0 up && echo back", stdout_contains = "back" },
+  { on = "cp3", run = "ip link set eth0 up && echo back", stdout_contains = "back" },
+  { until = "wrath kube health" },
+  # A control plane's disk fills up. The rest go on, and it's back once there's space.
+  { on = "cp3", run = "dd if=/dev/zero of=/var/lib/filler bs=1M 2>/dev/null; dd if=/dev/zero of=/var/lib/filler2 bs=4k 2>/dev/null; df --output=avail /var/lib/etcd | tail -1", stdout_contains = "0" },
+  { run = "for n in $(seq 60); do /srv/put full-$n >/dev/null || exit 1; done; echo wrote", stdout_contains = "wrote" },
+  { on = "cp3", run = "rm /var/lib/filler /var/lib/filler2 && echo freed", stdout_contains = "freed" },
+  { until = "wrath kube health" },
+  # A clock two days behind, with which nobody's certificates have begun, and then the right one.
+  { on = "cp3", run = "date -s '-2 days' >/dev/null && systemctl restart etcd.service --no-block && echo behind", stdout_contains = "behind" },
+  { run = "sleep 30; /srv/put clock", stdout_contains = "created" },
+  { on = "cp3", run = "date -s '+2 days' >/dev/null && echo right", stdout_contains = "right" },
+  { until = "wrath kube health" },
+  # All machines were off for more than a year, so every certificate has ended.
+  { on = "w1", run = "date -s '+400 days' >/dev/null && systemctl restart kubernetes.service --no-block && echo later", stdout_contains = "later" },
+  { on = "cp3", run = "date -s '+400 days' >/dev/null && systemctl restart kubernetes.service --no-block && echo later", stdout_contains = "later" },
+  { on = "cp2", run = "date -s '+400 days' >/dev/null && systemctl restart kubernetes.service --no-block && echo later", stdout_contains = "later" },
+  { run = "date -s '+400 days' >/dev/null && systemctl restart kubernetes.service --no-block && echo later", stdout_contains = "later" },
+  { until = "wrath kube health" },
+  # All that was written is there, and what was refused isn't.
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+wrong=
+for name in $(cat /srv/written); do kubectl get configmap "$name" >/dev/null || wrong="$wrong lost:$name"; done
+for name in alone minority; do ! kubectl get configmap "$name" 2>/dev/null || wrong="$wrong there:$name"; done
+echo "$(wc -l < /srv/written) written, wrong:${wrong:- none}"
+''', stdout_contains = "63 written, wrong: none" },
+]
+timeout_secs = 2400
