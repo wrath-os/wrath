@@ -1598,7 +1598,7 @@ impl Sources {
             return Err(format!("{url} has hash {hash}, and {known} is pinned"));
         }
         let path = dir.join(&hash);
-        fs::rename(&partial, &path).map_err(with_path(&path))?;
+        store::move_whole(&partial, &path).map_err(with_path(&path))?;
         remove(&work)?;
         Ok((path, hash))
     }
@@ -1680,7 +1680,7 @@ impl Sources {
             return Err(format!("{url} has hash {hash}, and {known} {what}"));
         }
         let path = dir.join(&hash);
-        fs::rename(&partial, &path).map_err(with_path(&path))?;
+        store::move_whole(&partial, &path).map_err(with_path(&path))?;
         remove(&work)?;
         Ok((path, hash))
     }
@@ -2283,13 +2283,10 @@ fn top_files(archive: &Path) -> Result<Vec<String>, String> {
         }
     }
     let text: String = names.iter().map(|name| format!("{name}\n")).collect();
-    let partial = kept.with_extension(format!("partial{}", std::process::id()));
     if let Some(dir) = kept.parent() {
         fs::create_dir_all(dir).map_err(with_path(dir))?;
     }
-    fs::write(&partial, &text)
-        .and_then(|()| fs::rename(&partial, &kept))
-        .map_err(with_path(&kept))?;
+    crate::records::replace(&kept, &text).map_err(with_path(&kept))?;
     Ok(names.into_iter().collect())
 }
 
@@ -2471,10 +2468,8 @@ fn read_in(archive: &Path, relative: &str) -> Result<String, String> {
         Some(text) => (&kept, text.as_str()),
         None => (&missing, ""),
     };
-    let partial = path.with_extension(format!("partial{}", std::process::id()));
     fs::create_dir_all(&dir)
-        .and_then(|()| fs::write(&partial, text))
-        .and_then(|()| fs::rename(&partial, path))
+        .and_then(|()| crate::records::replace(path, text))
         .map_err(with_path(path))?;
     found.ok_or_else(lacks)
 }
@@ -3162,11 +3157,13 @@ pub(crate) fn begin(
     if collected(&out, rules, &fixed) {
         return Ok(Begun::Missing(BTreeSet::new()));
     }
+    // A moved package's record names its outputs, so an empty one was cut short as the power went.
+    let recorded = || fs::metadata(&fixed).is_ok_and(|record| !moved || record.len() > 0);
     // Read once the key is ours: a build that waited finds what the other one made.
-    if !again && !fixed.exists() && !discard_unfinished(lab, &out, lock.is_some())? {
+    if !again && !recorded() && !discard_unfinished(lab, &out, lock.is_some())? {
         return Ok(Begun::Missing(closure));
     }
-    if !again && (fixed.exists() || crate::cache::fetch(lab, &out, rules, &fixed)?) {
+    if !again && (recorded() || crate::cache::fetch(lab, &out, rules, &fixed)?) {
         if moved {
             let address = fs::read_to_string(&fixed).map_err(with_path(&fixed))?;
             remember_outputs(built, package, &address);
@@ -3654,7 +3651,7 @@ fn keep_raw_output(lab: &Lab, out: &StorePath) -> Result<(), String> {
             .arg("."),
         &format!("keeping what {} built", out.hash()),
     )?;
-    fs::rename(&partial, &raw).map_err(with_path(&raw))
+    store::move_whole(&partial, &raw).map_err(with_path(&raw))
 }
 
 /// Puts what the build at `out` made back at its path, as [`keep_raw_output`] kept it.
@@ -3901,12 +3898,10 @@ pub fn references_of(lab: &Lab, path: &StorePath) -> Result<Vec<StorePath>, Stri
     let found = others(lab, path, scanned.keys().map(String::as_str));
     let text: String = found.iter().map(|hash| format!("{hash}\n")).collect();
     // A record that can't be written is only a scan to do again next time.
-    let temporary = record.with_extension(format!("tmp{}", std::process::id()));
     if let Some(parent) = record.parent()
         && fs::create_dir_all(parent).is_ok()
-        && fs::write(&temporary, text).is_ok()
     {
-        let _ = fs::rename(&temporary, &record);
+        let _ = crate::records::replace(&record, &text);
     }
     Ok(found
         .iter()

@@ -45,11 +45,12 @@ const OBJECTS: &str = "e2e/objects";
 /// not in it, so tools rebuilt the same don't change the system.
 const BUILDS: &str = "builds";
 
-/// Writes `text` to `path` by way of a file beside it, so no reader sees it half written.
+/// Writes `text` to `path` by way of a file beside it, so no reader sees it half written, and
+/// neither does one after the power went.
 pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     let partial = path.with_extension(format!("tmp{}", std::process::id()));
     fs::write(&partial, text)?;
-    fs::rename(&partial, path)
+    crate::store::move_whole(&partial, path)
 }
 
 /// Keeps what the build with `key` was worked out from beside the store. A store that can't be

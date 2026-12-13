@@ -708,7 +708,8 @@ fn build_shared(
     };
     outputs
         .iter()
-        .try_for_each(|output| crate::store::settle_times(&lab.on_host(output)))
+        .try_for_each(|output| crate::store::settle_times(&lab.on_host(output)))?;
+    crate::store::on_disk(&lab.work)
 }
 
 /// That every package someone named, `wanted`, has a recipe among `ids`, before anything builds.
@@ -832,6 +833,7 @@ pub(crate) fn build_and_finish(
 ) -> Result<(), String> {
     if let Some(prepared) = chain::build_one(lab, repository, package, seed, sources, built)? {
         fixup::run(lab, package, &prepared, built, package.fixed_up())?;
+        crate::store::on_disk(&lab.work)?;
         chain::remove(&prepared.build_dir)?;
     }
     for path in built.run_outputs(&package.id) {

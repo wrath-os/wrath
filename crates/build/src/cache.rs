@@ -1041,7 +1041,11 @@ fn fetch_by_name(
                         .iter()
                         .map(|r| format!("{r}\n"))
                         .collect();
-                    write_whole(&crate::chain::references_record(lab, path), refs.as_bytes())?;
+                    let record = crate::chain::references_record(lab, path);
+                    if let Some(parent) = record.parent() {
+                        fs::create_dir_all(parent).map_err(with_path(parent))?;
+                    }
+                    crate::records::replace(&record, &refs).map_err(with_path(&record))?;
                     count_fetched(info.archived.size);
                     return Ok(());
                 }
@@ -1346,6 +1350,7 @@ fn unpack(
     let moved = unpacked_now
         .map_err(|e| format!("unpacking {path}: {e}"))
         .and_then(|()| crate::settle::settle_modes(&unpacked))
+        .and_then(|()| crate::store::on_disk(&unpacked))
         .and_then(|()| fs::rename(&unpacked, &target).map_err(with_path(&target)));
     match moved {
         Ok(()) => Ok(()),

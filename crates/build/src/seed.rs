@@ -136,7 +136,7 @@ fn tarball(lab: &Lab, sha256: &str, url: Option<&str>) -> Result<PathBuf, String
                 None => MISSING.to_owned(),
             });
         }
-        fs::rename(&partial, &path).map_err(with_path(&path))?;
+        crate::store::move_whole(&partial, &path).map_err(with_path(&path))?;
     }
     let actual = sha256_of(&path)?;
     if actual != sha256 {
@@ -238,6 +238,7 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
         let text = fs::read_to_string(&log).unwrap_or_default();
         return Err(format!("preparing the seed {:?}:\n{text}", outcome.status));
     }
+    crate::store::on_disk(&dir)?;
     fs::write(&ready, "").map_err(with_path(&ready))?;
     crate::progress::clear();
     Ok(seed)

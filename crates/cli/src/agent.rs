@@ -629,6 +629,7 @@ impl Agent {
             .unpack(staged.path())
             .map_err(|e| format!("unpacking what was sent: {e}"))?;
         check_addresses(staged.path())?;
+        wrath_build::store::on_disk(staged.path())?;
         let store = self.path(STORE_DIR);
         move_new(&staged.path().join("store"), &store, is_entry)?;
         for kind in RECORDS {

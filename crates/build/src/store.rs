@@ -141,6 +141,22 @@ impl Lab {
     }
 }
 
+/// Waits until what was written to the filesystem `path` is on is on its disk. A file renamed
+/// before that can be there, empty or cut short, after the power goes, so what's in the store under
+/// its own path has to be on the disk first: from then on it's taken to be whole.
+pub fn on_disk(path: &Path) -> Result<(), String> {
+    std::fs::File::open(path)
+        .and_then(|file| Ok(rustix::fs::syncfs(file)?))
+        .map_err(with_path(path))
+}
+
+/// Moves the file `partial` to `path` once what's in it is on the disk, as [`on_disk`] has it for a
+/// whole tree, so a file there is whole even after the power went.
+pub(crate) fn move_whole(partial: &Path, path: &Path) -> std::io::Result<()> {
+    std::fs::File::open(partial)?.sync_all()?;
+    std::fs::rename(partial, path)
+}
+
 /// The time every file in the store has, whenever it was built: `SOURCE_DATE_EPOCH`'s, so what's
 /// copied, archived or put in an image from the store is the same on any builder.
 pub const STORE_TIME: i64 = 1;

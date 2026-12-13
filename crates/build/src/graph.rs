@@ -2199,6 +2199,7 @@ fn kernel_modules(lab: &Lab, packages: &Packages, extra: &[&str]) -> Result<Stor
     let path = StorePath::from_hash(&hex(&hasher.finalize())[..40]);
     let stored = lab.on_host(&path);
     if !stored.exists() {
+        crate::store::on_disk(&tree)?;
         fs::rename(&tree, &stored).map_err(with_path(&stored))?;
     }
     chain::remove(&dir)?;
@@ -2714,6 +2715,7 @@ fn materialize(
             Entry::Link { target } => symlink(target, &file).map_err(with_path(&file))?,
         }
     }
+    crate::store::on_disk(&temporary)?;
     fs::rename(&temporary, &destination).map_err(with_path(&destination))?;
     Ok(true)
 }

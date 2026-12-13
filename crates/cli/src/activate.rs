@@ -43,6 +43,10 @@ const ACCOUNTS: [&str; 5] = ["passwd", "group", "shadow", "subuid", "subgid"];
 
 /// Switches the machine at `root`, normally `/`, to `system`. Needs root.
 pub fn activate(system: &Path, mode: Mode, root: &Path) -> Result<(), String> {
+    if matches!(mode, Mode::Boot | Mode::Switch | Mode::Install) {
+        // Boot entries are on another filesystem, and can't be there before what they start.
+        wrath_build::store::on_disk(&root.join("wrath/store"))?;
+    }
     if matches!(mode, Mode::Boot | Mode::Switch) {
         warn_of_new_measurements(root, system);
     }

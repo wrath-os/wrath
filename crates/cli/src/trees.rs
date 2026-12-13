@@ -331,6 +331,7 @@ fn keep(tree: &Path) -> Result<(PathBuf, String), String> {
     let cache = cache();
     let kept = cache.join(&hash);
     if !kept.exists() {
+        wrath_build::store::on_disk(tree)?;
         fs::rename(tree, &kept).map_err(at(&kept))?;
     }
     if let Some(work) = tree.parent()

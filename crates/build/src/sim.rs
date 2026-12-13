@@ -338,6 +338,18 @@ fn a_seed_runs_the_same_twice() {
     assert_ne!(outputs(7), outputs(8));
 }
 
+#[test]
+fn a_record_cut_short_as_the_power_went_has_its_package_built_again() {
+    let mut rng = Rng::new(1);
+    let mut world = World::new(&mut rng, 5);
+    let (made, _) = world.settle(None);
+    world.build(&made);
+    let key = world.plan().built.temporary["p4"].clone();
+    fs::write(crate::fixup::fixed_record(&world.lab, &key, true), "").unwrap();
+    assert_eq!(world.build(&made), BTreeSet::from(["p4".to_owned()]));
+    assert_eq!(world.found(), made);
+}
+
 /// How long a plan takes over `size` packages with everything built, where every key is worked
 /// out from the recipes and the store.
 fn plan_time(size: usize) -> Duration {
