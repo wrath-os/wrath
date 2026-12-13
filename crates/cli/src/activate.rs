@@ -91,6 +91,16 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
     if !esp.join("loader").is_dir() {
         return Ok(());
     }
+    // The kernel makes a damaged file system read-only, and it stays so until it's checked.
+    if rustix::fs::statvfs(&esp)
+        .is_ok_and(|fs| fs.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY))
+    {
+        return Err(format!(
+            "{} is read-only, which the kernel makes a damaged file system; restart the machine, \
+             which checks and repairs it, and try again",
+            esp.display()
+        ));
+    }
     let (generations, current) = generations(root)?;
     let kernels = esp.join("EFI/wrath");
     let entries = esp.join("loader/entries");
