@@ -6,6 +6,7 @@ config = "scenarios/fixtures/native-conformance-cp1"
 store = "wrath"
 wait_for = ["agent", "unit:multi-user.target"]
 internet = true
+disk = "24G"
 peers = [
   { name = "cp2", config = "scenarios/fixtures/native-conformance-cp2" },
   { name = "cp3", config = "scenarios/fixtures/native-conformance-cp3" },

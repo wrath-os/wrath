@@ -49,6 +49,9 @@ pub struct VmSpec {
     /// Whether it and its peers each get one more NIC, the last, with DHCP and a way out. Only for
     /// what can't be had beforehand: such a scenario depends on what others serve.
     pub internet: bool,
+    /// How large its disk and its peers' are, such as `20G`, for one that needs more room than
+    /// its image leaves.
+    pub disk: Option<String>,
 }
 
 /// Another VM in a scenario. They and the first each get a NIC on a network that has nothing
@@ -160,6 +163,7 @@ struct RawVmSpec {
     peers: Vec<Peer>,
     #[serde(default)]
     internet: bool,
+    disk: Option<String>,
 }
 
 impl TryFrom<RawVmSpec> for VmSpec {
@@ -202,6 +206,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
             timeout_secs: raw.timeout_secs,
             peers: raw.peers,
             internet: raw.internet,
+            disk: raw.disk,
         })
     }
 }
@@ -566,6 +571,7 @@ impl VmRun<'_> {
                 timeout_secs: self.spec.timeout_secs,
                 peers: Vec::new(),
                 internet: self.spec.internet,
+                disk: self.spec.disk.clone(),
             };
             let vm = OwnedVm {
                 spec,
@@ -636,6 +642,7 @@ impl VmRun<'_> {
             .args(["create", "-q", "-f", "qcow2", "-F", "raw", "-b"])
             .arg(self.image)
             .arg(self.dir.join("disk.qcow2"))
+            .args(&self.spec.disk)
             .status()
             .map_err(|e| format!("could not run qemu-img: {e}"))?;
         if !status.success() {
