@@ -46,6 +46,9 @@ pub struct VmSpec {
     pub timeout_secs: u64,
     /// Other VMs, booted beside this one on a network of their own.
     pub peers: Vec<Peer>,
+    /// Whether it and its peers each get one more NIC, the last, with DHCP and a way out. Only for
+    /// what can't be had beforehand: such a scenario depends on what others serve.
+    pub internet: bool,
 }
 
 /// Another VM in a scenario. They and the first each get a NIC on a network that has nothing
@@ -155,6 +158,8 @@ struct RawVmSpec {
     timeout_secs: u64,
     #[serde(default)]
     peers: Vec<Peer>,
+    #[serde(default)]
+    internet: bool,
 }
 
 impl TryFrom<RawVmSpec> for VmSpec {
@@ -196,6 +201,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
             builder: raw.builder,
             timeout_secs: raw.timeout_secs,
             peers: raw.peers,
+            internet: raw.internet,
         })
     }
 }
@@ -559,6 +565,7 @@ impl VmRun<'_> {
                 builder: false,
                 timeout_secs: self.spec.timeout_secs,
                 peers: Vec::new(),
+                internet: self.spec.internet,
             };
             let vm = OwnedVm {
                 spec,
@@ -785,6 +792,17 @@ impl VmRun<'_> {
             );
         }
         argv.extend_from_slice(lan);
+        if self.spec.internet {
+            argv.extend(
+                [
+                    "-netdev",
+                    "user,id=out",
+                    "-device",
+                    "virtio-net-pci,netdev=out,addr=0x11",
+                ]
+                .map(str::to_owned),
+            );
+        }
         Ok(QemuArgs { argv, cid })
     }
 
