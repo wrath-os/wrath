@@ -37,12 +37,21 @@ into('plan');
 setInterval(() => into('now'), 15000);
 setInterval(() => into('plan'), 60000);
 
+// Adds a line, keeping the newest few thousand, and stays at the end for whoever is there.
+const LINES = 5000;
+function say(log, line) {
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.append(line + '\n');
+  while (log.childNodes.length > LINES) log.firstChild.remove();
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+
 // Sends the agent one request and shows what it says back, in its own lines. Returns how it
 // ended, null when the stream was lost first, or undefined when nothing answered.
-async function ask(request, log) {
+async function ask(request, log, signal) {
   const body = JSON.stringify(request);
   const headers = { 'x-wrath': '1' };
-  const response = await fetch('do', { method: 'POST', headers, body }).catch(() => null);
+  const response = await fetch('do', { method: 'POST', headers, body, signal }).catch(() => null);
   if (!response || response.status >= 500) return undefined;
   if (!response.ok) return { exit: 1, error: await response.text() };
   log.textContent = '';
@@ -56,7 +65,7 @@ async function ask(request, log) {
       const line = JSON.parse(text);
       if ('exit' in line) return line;
       const said = line.out ?? line.err;
-      if (said !== undefined) log.append(said + '\n');
+      if (said !== undefined) say(log, said);
     }
   }
 }
@@ -91,6 +100,25 @@ async function act(request) {
   into('plan');
 }
 
+// Shows the journal, and goes on as it's written when it's this boot's. Asking for another stops
+// the one before.
+let reading = null;
+document.getElementById('logs')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  reading?.abort();
+  const { signal } = (reading = new AbortController());
+  const { unit, boot } = Object.fromEntries(new FormData(e.target));
+  const request = { verb: 'logs', boot: Number(boot), follow: boot === '0' };
+  if (unit.trim()) request.unit = unit.trim();
+  const journal = document.getElementById('journal');
+  journal.hidden = false;
+  journal.textContent = '';
+  const ended = await ask(request, journal, signal);
+  if (signal.aborted) return;
+  if (ended?.error) say(journal, ended.error);
+  else if (!ended) say(journal, 'The machine stopped answering. Press Show to ask again.');
+});
+
 // What changes the machine takes a second press.
 function disarm() {
   if (!armed) return;
@@ -99,7 +127,7 @@ function disarm() {
   armed = null;
 }
 addEventListener('click', (e) => {
-  const button = e.target.closest('button');
+  const button = e.target.closest('button[data-ask]');
   const again = button && armed?.button === button;
   disarm();
   if (again) {

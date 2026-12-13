@@ -25,8 +25,8 @@ const MAX_BODY: u64 = 4096;
 /// The most kinds of status shown on the card, since the console takes only so many.
 const MAX_KINDS: usize = 8;
 
-/// What the page has buttons for, and all `/do` takes.
-const CONTROLS: &[&str] = &["follow", "rollback", "reboot"];
+/// What the page has buttons for and what it reads as it comes, and all `/do` takes.
+const CONTROLS: &[&str] = &["follow", "rollback", "reboot", "logs"];
 
 /// The header the page sends with what it asks for. Another site's page can't send it without the
 /// browser asking first, which gets a refusal, so it can't press the buttons for a viewer.
@@ -260,13 +260,44 @@ impl Agent {
         };
         format!(
             "<h1>wrath</h1><div id=\"now\">{}</div>{catching_up}\
-             <p>{} {}</p><pre id=\"log\" hidden></pre>\
+             <p>{} {}</p><pre id=\"log\" hidden></pre>{}\
              <p class=\"dim\">Through the agent, {} may: {}</p>",
             self.now(),
             self.button("Catch up now", &json!({ "verb": "follow" })),
             self.button("Reboot", &json!({ "verb": "reboot" })),
+            self.log_form(),
             escape(&self.caller.describe()),
             escape(&self.allowed_verbs().join(", ")),
+        )
+    }
+
+    /// Where a caller allowed `logs` picks a unit and a boot to read the journal of. One allowed
+    /// `units` too gets the machine's services to pick from.
+    fn log_form(&self) -> String {
+        if !self.allows("logs") {
+            return String::new();
+        }
+        let listed = if self.allows("units") {
+            self.unit_list(&["--all", "--type=service"])
+                .unwrap_or_default()
+        } else {
+            Value::Null
+        };
+        let units: String = listed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|unit| unit["unit"].as_str())
+            .map(|unit| format!("<option value=\"{}\">", escape(unit)))
+            .collect();
+        format!(
+            "<h2>Logs</h2><form id=\"logs\">\
+             <input name=\"unit\" list=\"units\" placeholder=\"every unit\" aria-label=\"Unit\" \
+             autocapitalize=\"off\" autocomplete=\"off\" spellcheck=\"false\">\
+             <datalist id=\"units\">{units}</datalist> \
+             <select name=\"boot\" aria-label=\"Boot\"><option value=\"0\">this boot</option>\
+             <option value=\"-1\">the boot before</option></select> <button>Show</button></form>\
+             <pre id=\"journal\" hidden></pre>"
         )
     }
 
@@ -526,8 +557,9 @@ fn framed(body: &str) -> String {
          color:#0F3D44}}body.dark{{background:#0F3D44;color:#F6EBD2}}\
          table{{border-collapse:collapse}}th,td{{text-align:left;padding:4px 16px 4px 0;\
          vertical-align:top}}th{{font-weight:600}}.dim{{opacity:.65}}\
-         button{{font:inherit;color:inherit;background:none;border:1px solid;border-radius:4px;\
-         padding:1px 10px;cursor:pointer}}button:disabled{{opacity:.5;cursor:default}}\
+         button,input,select{{font:inherit;color:inherit;background:none;border:1px solid;\
+         border-radius:4px;padding:1px 10px}}option{{color:#0F3D44}}button{{cursor:pointer}}\
+         button:disabled{{opacity:.5;cursor:default}}\
          pre{{max-height:24em;overflow:auto;white-space:pre-wrap}}</style></head><body>\
          <main>{body}</main><script>{SCRIPT}</script></body></html>"
     )
@@ -666,6 +698,30 @@ mod tests {
         let said = press(root.path(), &json!({ "verb": "rollback", "generation": 1 }));
         assert!(said.contains("may not `rollback` here"), "{said}");
         assert!(said.ends_with("\"exit\":1}\n"), "{said}");
+    }
+
+    #[test]
+    fn a_viewer_who_may_reads_a_units_logs() {
+        let root = machine();
+        let page = |verbs: Value| {
+            allow(root.path(), json!([{ "from": "name:mac", "verbs": verbs }]));
+            ask(root.path(), MAC, "GET / HTTP/1.1\r\n\r\n")
+        };
+        let request = json!({ "verb": "logs", "unit": "broken.service", "boot": -1 });
+        assert!(!page(json!(["status"])).contains("<form"));
+        let said = press(root.path(), &request);
+        assert!(said.contains("may not `logs` here"), "{said}");
+
+        let said = page(json!(["status", "logs"]));
+        assert!(said.contains("<form id=\"logs\">"), "{said}");
+        assert!(!said.contains("broken.service"), "{said}");
+        let said = page(json!(["status", "logs", "units"]));
+        assert!(said.contains("<option value=\"broken.service\">"), "{said}");
+        // What the pretend `journalctl` has for the last thing it's asked.
+        std::fs::write(root.path().join("journal---lines=200"), "it broke\n").unwrap();
+        let said = press(root.path(), &request);
+        assert!(said.contains("{\"out\":\"it broke\"}"), "{said}");
+        assert!(said.ends_with("{\"exit\":0}\n"), "{said}");
     }
 
     #[test]

@@ -190,7 +190,9 @@ such as `reaching framework over SSH: it doesn't offer you the wrath agent`, and
 The starmole console shows each machine you reach this way: what it runs, whether it keeps up with
 its configuration, and, where `allow` gives your machine `units` and `plan`, which of its services
 failed and what catching up would change. With `follow`, `push` or `reboot`, the page has buttons
-to catch up, switch to another generation and reboot, and shows what they do as they do it.
+to catch up, switch to another generation and reboot, and shows what they do as they do it. With
+`logs`, it shows the journal of a unit or of everything, as it's written or from the boot before.
+It reads them from the machine, which keeps them, so it has to be up.
 
 ## What's missing
 
