@@ -211,7 +211,29 @@ impl Agent {
             let message = &upgrade["message"];
             chips.push(json!({ "type": "Current", "status": state, "message": message }));
         }
+        if let Some(failed) = self.failed_units() {
+            let (state, message) = if failed.is_empty() {
+                ("True", "none failed".into())
+            } else {
+                ("False", format!("failed: {}", failed.join(", ")))
+            };
+            chips.push(json!({ "type": "Services", "status": state, "message": message }));
+        }
         json!({ "title": "wrath", "status": chips, "ui": "/" })
+    }
+
+    /// The units that failed, for a caller allowed `units`, when systemd says.
+    fn failed_units(&self) -> Option<Vec<String>> {
+        if !self.allows("units") {
+            return None;
+        }
+        let listed = self.unit_list(&["--failed"]).ok()?;
+        let units = listed.as_array()?.iter();
+        Some(
+            units
+                .filter_map(|unit| unit["unit"].as_str().map(str::to_owned))
+                .collect(),
+        )
     }
 
     /// The page: what runs now, which the page asks for again every so often, then what
@@ -278,6 +300,7 @@ impl Agent {
             );
         }
         row("Last upgrade", upgrade(&status["upgrade"], running));
+        row("Failed", self.failed_units().unwrap_or_default().join(", "));
         row("Being tried", fields(&status["trying_boot"]));
         row("Boot failed", fields(&status["boot_failed"]));
 
@@ -558,6 +581,26 @@ mod tests {
         );
         assert!(answer.contains("\"title\":\"wrath\""), "{answer}");
         assert!(answer.contains("\"status\":\"Unknown\""), "{answer}");
+    }
+
+    #[test]
+    fn the_console_says_which_services_failed_to_a_viewer_who_may_see_units() {
+        let root = machine();
+        let chips = |verbs: Value| {
+            allow(root.path(), json!([{ "from": "name:mac", "verbs": verbs }]));
+            ask(
+                root.path(),
+                MAC,
+                &format!("GET {MANIFEST} HTTP/1.1\r\n\r\n"),
+            )
+        };
+        let said = chips(json!(["status", "units"]));
+        assert!(
+            said.contains("\"message\":\"failed: broken.service\""),
+            "{said}"
+        );
+        let said = chips(json!(["status"]));
+        assert!(!said.contains("broken.service"), "{said}");
     }
 
     #[test]

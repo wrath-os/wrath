@@ -187,10 +187,10 @@ Name callers by `tag:`, `group:` or `node:`, which stay the same when a machine 
 another one gets the same name. `name:` works too. When starmole can't be used, wrath says why,
 such as `reaching framework over SSH: it doesn't offer you the wrath agent`, and uses SSH.
 
-The starmole console shows each machine you reach this way: what
-it runs, whether it keeps up with its configuration, and what catching up would change. Where
-`allow` gives your machine `follow`, `push` or `reboot`, the page has buttons to catch up, switch to
-another generation and reboot, and shows what they do as they do it.
+The starmole console shows each machine you reach this way: what it runs, whether it keeps up with
+its configuration, and, where `allow` gives your machine `units` and `plan`, which of its services
+failed and what catching up would change. With `follow`, `push` or `reboot`, the page has buttons
+to catch up, switch to another generation and reboot, and shows what they do as they do it.
 
 ## What's missing
 

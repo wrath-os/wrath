@@ -99,7 +99,7 @@ impl Agent {
     }
 
     /// The units `systemctl list-units` lists with `args`, as data.
-    fn unit_list(&self, args: &[&str]) -> Result<Value, String> {
+    pub(super) fn unit_list(&self, args: &[&str]) -> Result<Value, String> {
         let mut command = self.systemd("systemctl");
         command
             .args(["list-units", "--no-pager", "--output=json"])
