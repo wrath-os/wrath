@@ -2682,8 +2682,8 @@ pub(crate) fn build_toolchain_onto(
         if let Some(prepared) =
             build_one(lab, repository, package, &seed, &mut sources, &mut built)?
         {
-            remove(&prepared.build_dir)?;
             crate::fixup::run(lab, package, &prepared, &mut built, false)?;
+            remove(&prepared.build_dir)?;
         }
     }
     Ok(built)
@@ -3152,6 +3152,9 @@ pub(crate) fn begin(
         return Ok(Begun::Missing(BTreeSet::new()));
     }
     // Read once the key is ours: a build that waited finds what the other one made.
+    if !again && !fixed.exists() && !discard_unfinished(lab, &out, lock.is_some())? {
+        return Ok(Begun::Missing(closure));
+    }
     if !again && (fixed.exists() || crate::cache::fetch(lab, &out, rules, &fixed)?) {
         if moved {
             let address = fs::read_to_string(&fixed).map_err(with_path(&fixed))?;
@@ -3208,7 +3211,7 @@ pub(crate) fn begin(
     } else {
         fetch_all(sources, lab, package)?
     };
-    let build_dir = lab.work.join("build").join(out.hash());
+    let build_dir = build_dir_of(lab, &out);
     fresh(&build_dir)?;
     fresh(&lab.on_host(&out))?;
     // A build under the same path may make different files, which refer to other paths.
@@ -3787,12 +3790,44 @@ pub(crate) fn end(
     })
 }
 
+/// Where `out` is built. It's there before any of `out` is, and goes once `out` has its record of
+/// being built.
+fn build_dir_of(lab: &Lab, out: &StorePath) -> PathBuf {
+    lab.work.join("build").join(out.hash())
+}
+
+/// Removes what a build of `out` that was cut short left, for an `out` with no record of being
+/// built: part of it would pass for what a cache says it has. `locked` says the caller has its
+/// lock. Without it, returns false when another build is making it, and leaves that alone.
+fn discard_unfinished(lab: &Lab, out: &StorePath, locked: bool) -> Result<bool, String> {
+    let build_dir = build_dir_of(lab, out);
+    if !build_dir.exists() {
+        return Ok(true);
+    }
+    let lock = if locked {
+        None
+    } else {
+        fs::File::open(lock_file(lab, out)).ok()
+    };
+    if lock.as_ref().is_some_and(|lock| lock.try_lock().is_err()) {
+        return Ok(false);
+    }
+    // The build directory goes last, since it's what says the rest isn't finished.
+    remove(&lab.on_host(out))?;
+    remove(&build_dir)?;
+    Ok(true)
+}
+
+fn lock_file(lab: &Lab, out: &StorePath) -> PathBuf {
+    lab.work.join("locks").join(out.hash())
+}
+
 /// The lock on building `out`, waiting for another build of it to finish first. Two builds of one
 /// key would share a build directory and a temporary path, and wreck each other.
 fn build_lock(lab: &Lab, out: &StorePath, id: &str) -> Result<fs::File, String> {
     let dir = lab.work.join("locks");
     fs::create_dir_all(&dir).map_err(with_path(&dir))?;
-    let path = dir.join(out.hash());
+    let path = lock_file(lab, out);
     let lock = fs::File::create(&path).map_err(with_path(&path))?;
     if lock.try_lock().is_err() {
         eprintln!("  wait   {id}, which another build is building");
@@ -6355,6 +6390,40 @@ mod layout_tests {
             assert!(found.contains(id), "{found:?}");
         }
         assert!(!found.contains("bash"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod unfinished_tests {
+    use super::*;
+
+    #[test]
+    fn what_a_build_cut_short_left_goes_unless_one_is_making_it_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path().join("work"));
+        let out = StorePath::from_hash("61b22f85d9efbd6d1ddec06ff66802c2a49a45e2-bison-3.8.2");
+        let output = lab.on_host(&out);
+        fs::create_dir_all(&output).unwrap();
+
+        // With no build directory, it's a whole output, such as one fetched by its name.
+        assert!(discard_unfinished(&lab, &out, true).unwrap());
+        assert!(output.exists());
+
+        let build_dir = build_dir_of(&lab, &out);
+        fs::create_dir_all(&build_dir).unwrap();
+        let building = build_lock(&lab, &out, "bison").unwrap();
+        assert!(!discard_unfinished(&lab, &out, false).unwrap());
+        assert!(output.exists() && build_dir.exists());
+
+        drop(building);
+        assert!(discard_unfinished(&lab, &out, false).unwrap());
+        assert!(!output.exists() && !build_dir.exists());
+
+        fs::create_dir_all(&output).unwrap();
+        fs::create_dir_all(&build_dir).unwrap();
+        let _ours = build_lock(&lab, &out, "bison").unwrap();
+        assert!(discard_unfinished(&lab, &out, true).unwrap());
+        assert!(!output.exists() && !build_dir.exists());
     }
 }
 

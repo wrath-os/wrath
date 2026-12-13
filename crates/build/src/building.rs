@@ -829,8 +829,8 @@ pub(crate) fn build_and_finish(
     built: &mut Built,
 ) -> Result<(), String> {
     if let Some(prepared) = chain::build_one(lab, repository, package, seed, sources, built)? {
-        chain::remove(&prepared.build_dir)?;
         fixup::run(lab, package, &prepared, built, package.fixed_up())?;
+        chain::remove(&prepared.build_dir)?;
     }
     for path in built.run_outputs(&package.id) {
         chain::runtime_closure(lab, &path)?;
