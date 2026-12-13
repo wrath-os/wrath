@@ -1,0 +1,20 @@
+# Control planes that would upgrade and restart whenever each gets to it. The secrets were made for
+# tests only.
+[system]
+hostname = "cp2"
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[networking]
+dhcp = true
+
+[services.kubernetes]
+enable = true
+cluster = "prod"
+node_networks = ["10.0.0.0/24"]
+control_planes = { cp1 = "10.0.0.1", cp2 = "10.0.0.2", cp3 = "10.0.0.3" }
+endpoint = "k8s.example.com"
+tunnel = "wireguard"
+
+[updates]
+from = "github:you/machines"
+automatic = "daily"

@@ -1,0 +1,6 @@
+error: control planes that upgrade on their own can all restart at once, which stops the cluster; leave it out for them, or set `updates.switch = "boot"` and reboot one at a time
+  --> fixtures/bad-configs/control-planes-upgrade-at-once/system.toml:20:13
+   |
+20 | automatic = "daily"
+   |             ^^^^^^^ `updates.automatic` is set here
+   = reported by modules/kubernetes.star

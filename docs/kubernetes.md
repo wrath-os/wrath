@@ -127,10 +127,26 @@ A control plane you reinstall needs neither: it finds that it has nothing, drops
 remember of it and joins again. Certificates are replaced a month before they end, and encrypting
 Secrets where they're stored is always on.
 
-Snapshots go in `/var/lib/kubernetes/snapshots`, for your [backups](desktops-and-servers.md#backups)
-to take from there. The cluster needs one when more control planes are gone than it can lose, or
-when someone deleted what they shouldn't have. If a control plane is left, take one there first: it
-needs no others for that. Then stop what's left of the cluster on every control plane:
+Control planes also save the cluster's state by themselves, once a day, and keep the last seven.
+`wrath status` and the console say when that fails. They're in `/var/lib/kubernetes/snapshots`
+with the ones you make, which stay until you remove them. Copy them off the machine too:
+
+```toml
+[services.kubernetes.snapshots]
+when = "00/6:00"   # every six hours
+keep = 28
+
+[services.restic.backups.kubernetes]
+repository = "s3:https://hel1.your-objectstorage.com/cluster"
+paths = ["/var/lib/kubernetes/snapshots"]
+password = { secret = "restic-password" }
+environment = { secret = "restic-bucket" }
+```
+
+[Backups](desktops-and-servers.md#backups) says more about those secrets. The cluster needs a
+snapshot when more control planes are gone than it can lose, or when someone deleted what they
+shouldn't have. If a control plane is left, take one there first: it needs no others for that.
+Then stop what's left of the cluster on every control plane:
 
 ```sh
 systemctl stop kubernetes && rm -r /var/lib/etcd/member
@@ -150,6 +166,9 @@ What was made since the snapshot is gone. Secrets in it are encrypted with a key
 `kubernetes-control-plane`, so keep that secret as long as the snapshots.
 
 Upgrade one control plane at a time, and check `kube status` before the next, then the workers.
+With more than one control plane, wrath refuses `updates.automatic` for them, as they could all
+restart at once. `updates.switch = "boot"` is fine: each has its new system ready, and changes to it
+when you reboot it.
 Pods go on while the node's own programs restart. A reboot stops them, so move them away first
 with `kubectl drain`.
 

@@ -17,6 +17,26 @@ steps = [
   { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 4 ]" },
   { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
   { on = "cp2", run = "wrath kube bootstrap 2>&1; echo exit=$?", stdout_contains = "in a cluster already" },
+  # The timer keeps seven of the snapshots it made, and the ones someone made.
+  { run = '''
+cd /var/lib/kubernetes && mkdir -p snapshots
+for day in 1 2 3 4 5 6 7 8; do touch snapshots/scheduled-2020-01-0${day}T000000Z.db; done
+touch snapshots/mine.db
+systemctl start kubernetes-snapshot.service
+ls snapshots | grep -c scheduled-; ls snapshots | grep -e mine -e 01-02 -e 01-03
+find snapshots -name 'scheduled-*' -size +0 | wc -l
+systemctl is-active kubernetes-snapshot.timer
+''', stdout_contains = "7\nmine.db\nscheduled-2020-01-03T000000Z.db\n1\nactive" },
+  # One that fails shows in how the node says it is.
+  { run = '''
+unit=/run/systemd/system/kubernetes-snapshot.service.d
+mkdir -p $unit
+printf '[Service]\nRestartSec=1\nExecStart=\nExecStart=/run/system/bin/false\n' > $unit/fail.conf
+systemctl daemon-reload
+systemctl start --no-block kubernetes-snapshot.service; echo started
+''', stdout_contains = "started" },
+  { until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep \"ready, 3 of 3 control planes up, but saving the cluster's state failed\"" },
+  { run = "rm -r /run/systemd/system/kubernetes-snapshot.service.d && systemctl daemon-reload && systemctl reset-failed kubernetes-snapshot.service && systemctl start kubernetes-snapshot.service && echo saved", stdout_contains = "saved" },
   # The worker has nothing that would let it be more.
   { on = "w1", run = "ls /run/wrath/secrets; ls /run/kubernetes", stdout_contains = "kubernetes-node\nca.crt\njoin.kubeconfig\nnode.env" },
   # A pod on one machine asks for a service by name, whose pod is on another.
