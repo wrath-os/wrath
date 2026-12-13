@@ -1,0 +1,6 @@
+error: every system has `root` already; declare a user of your own, in the `wheel` group to become root with `sudo`
+ --> fixtures/bad-configs/user-root/system.toml:5:19
+  |
+5 | authorized_keys = ["ssh-ed25519 AAAA"]
+  |                   ^^^^^^^^^^^^^^^^^^^^ `users.root` is set here
+  = reported by modules/accounts.star

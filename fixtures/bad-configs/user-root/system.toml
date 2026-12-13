@@ -1,0 +1,5 @@
+[system]
+hostname = "box"
+
+[users.root]
+authorized_keys = ["ssh-ed25519 AAAA"]
