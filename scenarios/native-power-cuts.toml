@@ -1,0 +1,227 @@
+title = "whatever the power cuts short, what's in the store and the records after is what's always there"
+notes = "Builds, downloads and switches, each cut at a random moment by a reset that writes nothing first, on file systems set to lose as much as they may. Put a bigger number in /srv/rounds in the first step to run it for longer."
+
+[vm]
+config = "scenarios/fixtures/native-power-cuts"
+store = "wrath"
+cache = true
+blank_disks = ["24G"]
+disk = "16G"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = '''
+set -e
+mkdir -p /srv/a /srv/m
+echo 12 > /srv/rounds
+for box in a m; do
+  cp -r /run/wrath-share/configs/native-power-cuts /srv/$box/box
+  cat /run/wrath-share/cache.toml >> /srv/$box/box/system.toml
+done
+sed -i 's/^packages = .*/packages = ["e2fsprogs", "jq", "many-files", "more-files"]/' /srv/a/box/system.toml
+# What it switches to has the tests' agent too, which says how this went.
+cat >> /srv/m/box/system.toml <<'AGENT'
+
+[units."test-agent.service"]
+Unit.X-RestartIfChanged = "false"
+Service = { ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"
+AGENT
+# Two packages to build, one with the other: a program, a library with headers, and many files that
+# name where they are. Their source is here, as there's nowhere to fetch one from.
+cp -rL /run/system/grapes /srv/grapes && chmod -R u+w /srv/grapes
+# The seed comes from the cache here, as its own address can't be reached.
+sed -i 's/ .*//' /srv/grapes/seed.pin
+mkdir -p /srv/grapes/recipes/ma/many-files /srv/grapes/recipes/mo/more-files
+echo 'int many(int n) { return n + 1; }' > /srv/grapes/recipes/ma/many-files/many.c
+echo 'int many(int); int main(void) { return many(-1); }' > /srv/grapes/recipes/mo/more-files/more.c
+cat > /srv/grapes/recipes/ma/many-files.toml <<'RECIPE'
+[[package]]
+id = "many-files"
+version = "1"
+description = "A library and many files, to cut the power at"
+scope = "runtime"
+sources = [{ url = "tree:recipes/ma/many-files", include = ["many.c"] }]
+script = """
+mkdir -p $DEST$PREFIX/lib $DEST$PREFIX/include $DEST$PREFIX/share/many $DEST$PREFIX/share/man/man3
+cc -shared -fPIC -O2 -o $DEST$PREFIX/lib/libmany.so many.c
+echo 'int many(int);' > $DEST$PREFIX/include/many.h
+echo '.TH many 3' > $DEST$PREFIX/share/man/man3/many.3
+for n in $(seq 1500); do echo "$n is at $PREFIX/share/many/$n" > $DEST$PREFIX/share/many/$n; done
+sleep 3
+"""
+RECIPE
+cat > /srv/grapes/recipes/mo/more-files.toml <<'RECIPE'
+[[package]]
+id = "more-files"
+version = "1"
+description = "A program with that library, to cut the power at"
+scope = "runtime"
+deps = ["many-files"]
+sources = [{ url = "tree:recipes/mo/more-files", include = ["more.c"] }]
+script = """
+mkdir -p $DEST$PREFIX/bin $DEST$PREFIX/share/more
+cc -O2 -o $DEST$PREFIX/bin/more-files more.c -lmany
+for n in $(seq 1500); do echo "$n is at $PREFIX/share/more/$n" > $DEST$PREFIX/share/more/$n; done
+sleep 3
+"""
+RECIPE
+cat > /srv/cuts <<'CUTS'
+# Builds into a store of its own on /srv/t, then switches, as many times each as /srv/rounds says.
+# The power is cut at random in each, and what's there after is compared with what the same
+# commands made undisturbed.
+export PATH=/run/system/bin HOME=/root
+exec >> /srv/log 2>&1
+cd /srv
+say() { echo "$(cut -d' ' -f1 /proc/uptime) $*"; sync /srv/log; }
+keep() { echo "$2" > "/srv/$1.new" && sync "/srv/$1.new" && mv "/srv/$1.new" "/srv/$1" && sync /srv; }
+failed() { say "FAILED round $(cat /srv/round 2> /dev/null): $*"; keep finished failed; sync; exit 1; }
+grapes=/srv/grapes
+
+[ -e /srv/finished ] && exit 0
+mkdir -p /srv/t
+blkid -L cuts > /dev/null || mkfs.ext4 -q -L cuts /dev/vdb
+# Names reach the disk a second after they're made, and contents when they're asked for or after
+# half a minute, so what wasn't waited for is lost.
+mount -o commit=1,noauto_da_alloc /dev/vdb /srv/t || failed "mounting /srv/t"
+mount -o remount,commit=1,noauto_da_alloc / || failed "remounting /"
+
+# build CONFIG WORK: builds CONFIG into a store of its own in WORK, as a checkout of wrath has.
+build() {
+  mkdir -p "$2"
+  # Copied anew each time and waited for, as a cut can leave these empty too.
+  cp -r --remove-destination "$(dirname "$(readlink -f /run/system/bin/wrath)")/../share/wrath/." "$2" &&
+    chmod -R u+w "$2/crates" && sync -f "$2" &&
+    WRATH_ROOT=$2 wrath --source grapes=$grapes build --config "$1" > "/srv/t/${2##*/}.log" 2>&1
+}
+# change N: makes /srv/m/box a system this machine hasn't had, with more packages when N is even.
+change() {
+  sed -i '/^# from here/,$d' /srv/m/box/system.toml
+  printf '# from here\n[files."/etc/round"]\ntext = "round %s\\n"\n' "$1" >> /srv/m/box/system.toml
+  sed -i "s/^packages = .*/packages = [\"e2fsprogs\"$([ $(($1 % 2)) = 0 ] && echo ', "jq", "more-files"')]/" /srv/m/box/system.toml
+  sync
+}
+switch() { wrath --source grapes=$grapes apply --yes --config /srv/m/box > /srv/switch.log 2>&1; }
+
+# cut COMMAND: starts it, and the power goes at some moment within the time it took before.
+cut_short() {
+  local took=$1; shift
+  local after=$((RANDOM * RANDOM % (took * 11 / 10) + 200))
+  say "cut after $after ms of $took: $*"
+  keep coming-back yes
+  "$@" &
+  sleep "$((after / 1000)).$(printf %03d $((after % 1000)))"
+  echo b > /proc/sysrq-trigger
+  sleep 60
+  failed "the power stayed on"
+}
+
+# names: what the undisturbed build left, its store and its records. They're kept on /, as a cut
+# can take some of them from /srv/t, which would leave less to compare.
+names() {
+  local dir name
+  for dir in store fixed refs listings; do
+    for name in $(ls -A "/srv/t/whole/build/work/$dir"); do
+      case $dir/$name in store/*.*partial* | store/.*) continue ;; esac
+      echo "$dir/$name"
+    done
+  done
+}
+
+# same WORK: what the undisturbed one has, WORK has too, the same.
+same() {
+  local name n=0
+  for name in $(cat /srv/names); do
+    diff -r --no-dereference "/srv/t/whole/build/work/$name" "$1/$name" > /srv/t/diff 2>&1 ||
+      { head -5 /srv/t/diff; return 1; }
+    n=$((n + 1))
+  done
+  say "$n the same"
+}
+
+round=$(cat /srv/round 2>/dev/null || echo 0)
+rounds=$(cat /srv/rounds)
+
+if [ "$round" = 0 ]; then
+  rm -rf /srv/t/whole /srv/t/now
+  start=$(date +%s%3N)
+  build /srv/a/box /srv/t/whole || { tail -20 /srv/t/whole.log; failed "the undisturbed build"; }
+  keep took $(($(date +%s%3N) - start))
+  say "undisturbed: $(cat /srv/took) ms"
+  keep names "$(names)"
+  for dir in store fixed refs listings; do
+    grep -q "^$dir/" /srv/names || failed "the undisturbed build left nothing in $dir"
+  done
+  # Once more without a cut: the comparison holds when nothing goes wrong.
+  build /srv/a/box /srv/t/now || { tail -20 /srv/t/now.log; failed "the second build"; }
+  same /srv/t/now/build/work || failed "two undisturbed builds differ"
+  rm -rf /srv/t/now; sync
+  round=1; keep round 1
+fi
+
+while [ "$round" -le "$rounds" ]; do
+  if [ -e /srv/coming-back ]; then
+    rm /srv/coming-back; sync /srv
+    # One time in three the power goes again before it's done.
+    [ $((RANDOM % 3)) = 0 ] && cut_short "$(cat /srv/took)" build /srv/a/box /srv/t/now
+    build /srv/a/box /srv/t/now || { tail -20 /srv/t/now.log; failed "building after the cut"; }
+    same /srv/t/now/build/work || failed "what's there after the cut isn't what's always there"
+    rm -rf /srv/t/now; sync
+    round=$((round + 1)); keep round "$round"
+  else
+    cut_short "$(cat /srv/took)" build /srv/a/box /srv/t/now
+  fi
+done
+
+# The first switch downloads what the later ones have, so the second says how long one takes.
+if [ ! -e /srv/took-switch ]; then
+  for n in 1000 1001; do
+    change "$n"
+    start=$(date +%s%3N)
+    switch || { tail -20 /srv/switch.log; failed "the undisturbed switch"; }
+  done
+  keep took-switch $(($(date +%s%3N) - start))
+  keep switched "round $n"
+  say "undisturbed switch: $(cat /srv/took-switch) ms"
+fi
+
+while [ "$round" -le $((rounds * 2)) ]; do
+  if [ -e /srv/coming-back ]; then
+    rm /srv/coming-back; sync /srv
+    # /boot was in use when the power went, so it's checked before it's mounted.
+    ls /boot/loader > /dev/null || failed "/boot isn't there"
+    ! journalctl -k -b | grep -q 'FAT-fs.*Please run fsck' || failed "/boot wasn't checked"
+    # A lost boot entry would start an older system without a word.
+    grep -qxF -e "round $round" -e "$(cat /srv/switched)" /run/system-booted/etc/round ||
+      failed "it started neither the system it switched to nor the one before"
+    for link in /wrath/system/generations/*; do
+      [ -s "$(readlink -f "$link")/etc/wrath/model.json" ] || failed "$link leads to no system"
+    done
+    wrath --source grapes=$grapes status --config /srv/m/box > /dev/null || failed "status after the cut"
+    switch || { tail -20 /srv/switch.log; failed "switching after the cut"; }
+    grep -qx "round $round" /etc/round || failed "it didn't switch"
+    build /srv/m/box /srv/t/whole || failed "building the same system beside it"
+    system=$(basename "$(readlink -f /run/system)")
+    [ -e "/srv/t/whole/build/work/store/$system" ] || failed "$system isn't what's built beside it"
+    for path in $(ls /wrath/store); do
+      [ -e "/srv/t/whole/build/work/store/$path" ] || continue
+      diff -r --no-dereference "/srv/t/whole/build/work/store/$path" "/wrath/store/$path" > /srv/t/diff 2>&1 ||
+        { head -5 /srv/t/diff; failed "$path isn't what it was built as"; }
+    done
+    say "switched"
+    keep switched "round $round"
+    round=$((round + 1)); keep round "$round"
+  else
+    change "$round"
+    cut_short "$(cat /srv/took-switch)" switch
+  fi
+done
+keep finished passed
+say "finished"
+CUTS
+sync
+systemctl start --no-block cuts.service && echo started
+''', stdout_contains = "started" },
+  { until = "test -e /srv/finished" },
+  { run = "tail -n 12 /srv/log; grep -x passed /srv/finished" },
+]
+timeout_secs = 7200

@@ -1,0 +1,16 @@
+# A machine whose power goes again and again. At each boot it goes on with /srv/cuts, which the
+# scenario puts there.
+packages = ["e2fsprogs"]
+
+[system]
+hostname = "native-power-cuts"
+
+[networking]
+dhcp = true
+
+[units."cuts.service"]
+Unit.ConditionPathExists = "/srv/cuts"
+Unit.Wants = ["network-online.target"]
+Unit.After = ["network-online.target"]
+Service.ExecStart = "/run/system/bin/bash /srv/cuts"
+Install.WantedBy = ["multi-user.target"]
