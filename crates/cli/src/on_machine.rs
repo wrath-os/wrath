@@ -4,12 +4,14 @@
 //! Secrets and filled-in files live on ramfs and are replaced in one step. One that fails is left
 //! out with an error, and the others still happen, so a bad secret can't stop a machine booting.
 
-use std::fs::{self, OpenOptions};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
+
+use wrath_build::whole::draft;
 
 use crate::activate::replace_link;
 use crate::state::State;
@@ -177,11 +179,7 @@ fn decrypt(system: &Path, activation: &Value, dir: &Path) {
     for (name, secret) in for_any_machine {
         let file = dir.join(name);
         // Readable only by root from the start, before it has anything in it.
-        let output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&file);
+        let output = draft::create_private(&file);
         let decrypted = output.is_ok_and(|output| {
             let mut command = Command::new(age);
             command.arg("-d");
@@ -265,7 +263,7 @@ fn set_hostname() {
     let name = fs::read_to_string("/etc/hostname").unwrap_or_default();
     let name = name.trim();
     if !name.is_empty()
-        && let Err(e) = fs::write("/proc/sys/kernel/hostname", name)
+        && let Err(e) = draft::write("/proc/sys/kernel/hostname", name)
     {
         eprintln!("wrath: setting the hostname: {e}");
     }

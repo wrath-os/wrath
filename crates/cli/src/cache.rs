@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use wrath_build::cache::{Location, SigningKeyFile, TrustedKey};
 use wrath_build::store::Lab;
+use wrath_build::whole;
 use wrath_eval::DeclaredCache;
 
 #[derive(Debug, clap::Subcommand)]
@@ -263,7 +264,7 @@ fn build_as_a_machine(
         }
         if let Some(key) = keys.get(id) {
             let file = passed.join(key);
-            std::fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))?;
+            whole::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))?;
         }
     }
     fresh()
@@ -481,18 +482,9 @@ fn toml_string(text: &str) -> String {
 }
 
 fn write_private(file: &Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty());
     dir.map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(file)
-        })
-        .and_then(|mut opened| opened.write_all(text.as_bytes()))
+        .and_then(|()| whole::create(file, text, 0o600))
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 

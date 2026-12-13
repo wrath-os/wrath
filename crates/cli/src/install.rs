@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use wrath_build::whole;
 use wrath_eval::Value;
 use wrath_model::Model;
 
@@ -196,11 +196,7 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
     let name = how.name.or(hostname);
     let keys = machine_keys(how, name)?;
     // Readable only by root, as systemd-repart and cryptsetup require of a key file.
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&key)
+    whole::draft::create_private(&key)
         .and_then(|mut file| file.write_all(passphrase.as_bytes()))
         .map_err(|e| format!("cannot keep the passphrase: {e}"))?;
     let system = match how.prebuilt {
@@ -443,7 +439,7 @@ fn lay_out(
             let definitions = work.join(format!("{disk}{n}"));
             std::fs::create_dir_all(&definitions).map_err(|e| e.to_string())?;
             for (name, text) in repart_definitions(partitions, disk, n as i64) {
-                std::fs::write(definitions.join(name), text).map_err(|e| e.to_string())?;
+                whole::draft::write(definitions.join(name), text).map_err(|e| e.to_string())?;
             }
             println!("partitioning {}", device.display());
             run(Command::new("systemd-repart")
@@ -705,14 +701,7 @@ fn place_keys(target: &Path, keys: &[(&str, Vec<u8>)]) -> Result<(), String> {
         let key = target.join(file);
         let parent = key.parent().expect("keys are in a directory");
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&key)
-            .and_then(|mut written| written.write_all(secret))
-            .map_err(|e| format!("{}: {e}", key.display()))?;
+        whole::replace(&key, secret, 0o600).map_err(|e| format!("{}: {e}", key.display()))?;
         let public = Command::new("ssh-keygen")
             .args(["-y", "-f"])
             .arg(&key)
@@ -722,7 +711,7 @@ fn place_keys(target: &Path, keys: &[(&str, Vec<u8>)]) -> Result<(), String> {
             return Err(format!("{file} isn't an SSH key"));
         }
         let pub_file = key.with_extension("pub");
-        std::fs::write(&pub_file, public.stdout)
+        whole::write(&pub_file, public.stdout)
             .map_err(|e| format!("{}: {e}", pub_file.display()))?;
         println!("placed the machine's {}", key.display());
     }
@@ -739,15 +728,22 @@ fn initrd_ssh_key(target: &Path, system: &Path) -> Result<(), String> {
     }
     let parent = key.parent().expect("keys are in a directory");
     std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let failed = |e: std::io::Error| format!("{}: {e}", key.display());
+    let work = tempfile::tempdir_in(parent).map_err(failed)?;
+    let draft = work.path().join("key");
     let made = Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-C", "initrd", "-f"])
-        .arg(&key)
+        .arg(&draft)
         .status()
         .map_err(|e| format!("cannot run ssh-keygen: {e}"))?;
     if !made.success() {
         return Err(format!("ssh-keygen could not make {}", key.display()));
     }
-    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap_or_default();
+    let public = std::fs::read_to_string(draft.with_extension("pub")).unwrap_or_default();
+    // The key last, as one that's there is kept.
+    whole::file(&draft.with_extension("pub"), &key.with_extension("pub"))
+        .and_then(|()| whole::file(&draft, &key))
+        .map_err(failed)?;
     println!("made the initrd's SSH key: {}", public.trim());
     Ok(())
 }

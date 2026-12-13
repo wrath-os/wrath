@@ -697,19 +697,10 @@ fn build_shared(
             &mut fixup::Leaks::default(),
         )?;
     }
-    let outputs: Vec<StorePath> = {
-        let mut held = lock()?;
-        let (built, _) = &mut *held;
-        fixup::finish(lab, package, &prepared.out, built)?;
-        match built.outputs.get(&package.id) {
-            Some(outputs) => outputs.values().cloned().collect(),
-            None => vec![built.paths[&package.id].clone()],
-        }
-    };
-    outputs
-        .iter()
-        .try_for_each(|output| crate::store::settle_times(&lab.on_host(output)))?;
-    crate::store::on_disk(&lab.work)
+    let placed = fixup::place(lab, package, &prepared.out)?;
+    let mut held = lock()?;
+    let (built, _) = &mut *held;
+    fixup::record(lab, package, &prepared.out, placed, built)
 }
 
 /// That every package someone named, `wanted`, has a recipe among `ids`, before anything builds.
@@ -833,7 +824,6 @@ pub(crate) fn build_and_finish(
 ) -> Result<(), String> {
     if let Some(prepared) = chain::build_one(lab, repository, package, seed, sources, built)? {
         fixup::run(lab, package, &prepared, built, package.fixed_up())?;
-        crate::store::on_disk(&lab.work)?;
         chain::remove(&prepared.build_dir)?;
     }
     for path in built.run_outputs(&package.id) {

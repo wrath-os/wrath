@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use wrath_build::whole;
 
 use super::{Agent, Out, unit_name};
 
@@ -60,7 +61,7 @@ impl Agent {
         if let Some(dir) = cached.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        let _ = fs::write(&cached, plan.to_string());
+        let _ = whole::write(&cached, plan.to_string());
         Ok(plan)
     }
 

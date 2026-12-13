@@ -13,6 +13,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use wrath_build::store::{Lab, STORE_DIR, StorePath, is_entry};
+use wrath_build::whole;
 
 use crate::activate::{BOOTED, CURRENT, GENERATIONS, RUNNING, Unfinished, generations};
 
@@ -60,12 +61,7 @@ fn lock(root: &Path) -> Result<fs::File, String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = whole::draft::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if file.try_lock().is_err() {
         let held_by = fs::read_to_string(&path).unwrap_or_default();
         let held_by = held_by.trim();
@@ -299,10 +295,7 @@ pub fn keep_boot_trial() -> Result<u32, String> {
 /// Makes generation `number` the current one, in one step.
 fn make_current(root: &Path, number: u32) -> Result<(), String> {
     let current = root.join(CURRENT);
-    let next = current.with_extension("next");
-    let _ = fs::remove_file(&next);
-    symlink(format!("generations/{number}"), &next)
-        .and_then(|()| fs::rename(&next, &current))
+    whole::link(Path::new(&format!("generations/{number}")), &current)
         .map_err(|e| format!("{}: {e}", current.display()))
 }
 
@@ -612,6 +605,7 @@ fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(), String> {
         .iter()
         .filter(|path| !store.join(path.hash()).exists())
         .collect();
+    let partial = |path: &StorePath| store.join(format!(".partial-{}", path.hash()));
     // A count that moves on a terminal, and one line elsewhere, such as in a log.
     let terminal = std::io::stdout().is_terminal();
     let total = missing.len();
@@ -623,10 +617,21 @@ fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(), String> {
             print!("\rcopying the system: {} of {total} store paths", n + 1);
             let _ = std::io::stdout().flush();
         }
+        let partial = partial(path);
+        if partial.exists() {
+            fs::remove_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+        }
         run(Command::new("cp")
             .args(["-a", "--reflink=auto"])
             .arg(lab.on_host(path))
-            .arg(&store))?;
+            .arg(&partial))?;
+    }
+    // Named once they're all on the disk, so installing again after a power cut finds none of
+    // them half there.
+    whole::on_disk(&store).map_err(|e| format!("{}: {e}", store.display()))?;
+    for path in &missing {
+        let at = store.join(path.hash());
+        whole::draft::rename(partial(path), &at).map_err(|e| format!("{}: {e}", at.display()))?;
     }
     if terminal && total > 0 {
         println!();

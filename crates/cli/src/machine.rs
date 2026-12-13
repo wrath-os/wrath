@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use wrath_build::whole;
+
 /// Where a machine keeps the role and values it was given.
 pub(crate) const MACHINE_FILE: &str = "/var/lib/wrath/machine.toml";
 const MACHINES: &str = "machines.toml";
@@ -193,7 +195,7 @@ impl Record {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
-        std::fs::write(&self.file, self.given.to_toml())
+        whole::write(&self.file, self.given.to_toml())
             .map_err(|e| format!("{}: {e}", self.file.display()))
     }
 }

@@ -21,6 +21,7 @@ use crate::split;
 use crate::store::{self, Lab, StorePath, with_path};
 use crate::untrusted;
 use crate::view;
+use crate::whole;
 
 /// A part of every non-boot package's key, and its build's environment as `WRATH_ARM`, left from
 /// when packages were built several ways side by side. It says nothing the scope doesn't, but
@@ -915,7 +916,7 @@ pub(crate) fn fresh(path: &Path) -> Result<(), String> {
 /// Copies a source file into a build with the store's time. An unpacked archive's files keep the
 /// archive's times, so this gives a tool that records when its inputs were made the same answer.
 fn copy_settled(from: &Path, to: &Path) -> Result<(), String> {
-    fs::copy(from, to).map_err(with_path(from))?;
+    whole::draft::copy(from, to).map_err(with_path(from))?;
     let time = filetime::FileTime::from_unix_time(crate::store::STORE_TIME, 0);
     filetime::set_file_mtime(to, time).map_err(with_path(to))
 }
@@ -1040,7 +1041,7 @@ fn merge(from: &Path, to: &Path) -> Result<(), String> {
         Ok(_) => fs::remove_file(to).map_err(with_path(to))?,
         Err(_) => {}
     }
-    fs::rename(from, to).map_err(with_path(to))
+    whole::draft::rename(from, to).map_err(with_path(to))
 }
 
 /// `names` in `from`, packed into `to` the same way whenever their files are the same: sorted, with
@@ -1282,14 +1283,12 @@ fn read_lock(file: &Path) -> Result<BTreeMap<String, PackageLock>, String> {
     }
 }
 
-/// Writes a lock whole, beside it first, so nothing reading it at the same time sees part of it.
+/// Writes a lock whole, so nothing reading it at the same time sees part of it.
 fn write_lock(file: &Path, text: &str) -> Result<(), String> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(with_path(dir))?;
     }
-    let partial = file.with_extension(format!("partial{}", std::process::id()));
-    fs::write(&partial, text).map_err(with_path(&partial))?;
-    fs::rename(&partial, file).map_err(with_path(file))
+    whole::write(file, text).map_err(with_path(file))
 }
 
 /// `locks` as a lock's text: a table per package, its sources in the order of their URLs.
@@ -1501,7 +1500,7 @@ impl Sources {
         pack(&from, &include, &["target"], &partial, None)?;
         let hash = sha256_of(&partial)?;
         let path = dir.join(&hash);
-        fs::rename(&partial, &path).map_err(with_path(&path))?;
+        whole::file(&partial, &path).map_err(with_path(&path))?;
         Ok((path, hash))
     }
 
@@ -1598,7 +1597,7 @@ impl Sources {
             return Err(format!("{url} has hash {hash}, and {known} is pinned"));
         }
         let path = dir.join(&hash);
-        store::move_whole(&partial, &path).map_err(with_path(&path))?;
+        whole::file(&partial, &path).map_err(with_path(&path))?;
         remove(&work)?;
         Ok((path, hash))
     }
@@ -1680,7 +1679,7 @@ impl Sources {
             return Err(format!("{url} has hash {hash}, and {known} {what}"));
         }
         let path = dir.join(&hash);
-        store::move_whole(&partial, &path).map_err(with_path(&path))?;
+        whole::file(&partial, &path).map_err(with_path(&path))?;
         remove(&work)?;
         Ok((path, hash))
     }
@@ -2286,7 +2285,7 @@ fn top_files(archive: &Path) -> Result<Vec<String>, String> {
     if let Some(dir) = kept.parent() {
         fs::create_dir_all(dir).map_err(with_path(dir))?;
     }
-    crate::records::replace(&kept, &text).map_err(with_path(&kept))?;
+    whole::write(&kept, &text).map_err(with_path(&kept))?;
     Ok(names.into_iter().collect())
 }
 
@@ -2469,7 +2468,7 @@ fn read_in(archive: &Path, relative: &str) -> Result<String, String> {
         None => (&missing, ""),
     };
     fs::create_dir_all(&dir)
-        .and_then(|()| crate::records::replace(path, text))
+        .and_then(|()| whole::write(path, text))
         .map_err(with_path(path))?;
     found.ok_or_else(lacks)
 }
@@ -3626,7 +3625,7 @@ fn keep_found(build_dir: &Path, to: &Path) {
         if let Some(parent) = kept.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let _ = fs::copy(file, kept);
+        let _ = whole::draft::copy(file, kept);
     }
 }
 
@@ -3651,7 +3650,7 @@ fn keep_raw_output(lab: &Lab, out: &StorePath) -> Result<(), String> {
             .arg("."),
         &format!("keeping what {} built", out.hash()),
     )?;
-    store::move_whole(&partial, &raw).map_err(with_path(&raw))
+    whole::file(&partial, &raw).map_err(with_path(&raw))
 }
 
 /// Puts what the build at `out` made back at its path, as [`keep_raw_output`] kept it.
@@ -3789,7 +3788,7 @@ pub(crate) fn end(
         if let Some(dir) = done.parent() {
             fs::create_dir_all(dir).map_err(with_path(dir))?;
         }
-        fs::write(&done, "").map_err(with_path(&done))?;
+        whole::write(&done, "").map_err(with_path(&done))?;
     }
     Ok(Prepared {
         out,
@@ -3841,7 +3840,7 @@ fn build_lock(lab: &Lab, out: &StorePath, id: &str) -> Result<fs::File, String> 
     let dir = lab.work.join("locks");
     fs::create_dir_all(&dir).map_err(with_path(&dir))?;
     let path = lock_file(lab, out);
-    let lock = fs::File::create(&path).map_err(with_path(&path))?;
+    let lock = whole::draft::create(&path).map_err(with_path(&path))?;
     if lock.try_lock().is_err() {
         crate::progress::clear();
         eprintln!("  wait   {id}, which another build is building");
@@ -3901,7 +3900,7 @@ pub fn references_of(lab: &Lab, path: &StorePath) -> Result<Vec<StorePath>, Stri
     if let Some(parent) = record.parent()
         && fs::create_dir_all(parent).is_ok()
     {
-        let _ = crate::records::replace(&record, &text);
+        let _ = whole::write(&record, &text);
     }
     Ok(found
         .iter()

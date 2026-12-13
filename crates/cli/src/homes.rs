@@ -6,8 +6,10 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, lchown, symlink};
+use std::os::unix::fs::{lchown, symlink};
 use std::path::{Path, PathBuf};
+
+use wrath_build::whole;
 
 use crate::trees::at;
 
@@ -87,9 +89,8 @@ pub fn link(root: &Path, files: &Files<'_>, record: &Path) -> Result<Vec<String>
         .iter()
         .map(|relative| format!("{}\n", relative.display()))
         .collect();
-    fs::write(record, listed).map_err(at(record))?;
     // Root's alone to change, whatever umask it was written with, such as the first program's.
-    fs::set_permissions(record, fs::Permissions::from_mode(0o644)).map_err(at(record))?;
+    whole::replace(record, listed, 0o644).map_err(at(record))?;
     Ok(notes)
 }
 
@@ -225,6 +226,8 @@ fn ours(path: &Path, through: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     fn write(path: &Path, text: &str) {

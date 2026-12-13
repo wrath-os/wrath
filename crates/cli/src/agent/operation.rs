@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use wrath_build::whole;
 
 /// Where the records are, one `ID.json` each.
 pub const DIR: &str = "/wrath/operations";
@@ -93,17 +94,8 @@ pub fn write(root: &Path, record: &Value) -> Result<(), String> {
     let path = path(root, id);
     let dir = path.parent().expect("a record is in a directory");
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let written = tempfile::NamedTempFile::new_in(dir)
-        .and_then(|mut file| {
-            use std::io::Write;
-            writeln!(file, "{record}")?;
-            Ok(file)
-        })
-        .map_err(|e| format!("writing the record of operation {id}: {e}"))?;
-    written
-        .persist(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+    whole::replace(&path, format!("{record}\n"), 0o600)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Removes the record of operation `id`, which never started.

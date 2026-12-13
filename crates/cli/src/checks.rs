@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use wrath_build::whole;
 use wrath_eval::RuntimePart;
 use wrath_model::Model;
 
@@ -40,7 +41,7 @@ fn bad_config(case: &Path, modules: &Path, bless: bool) -> Result<bool, String> 
     };
     let expected_path = case.join(EXPECTED);
     if bless {
-        fs::write(&expected_path, &actual)
+        whole::draft::write(&expected_path, &actual)
             .map_err(|e| format!("{}: {e}", expected_path.display()))?;
         println!("BLESS {name}");
         return Ok(true);
@@ -89,7 +90,7 @@ fn renders(case: &Path, modules: &Path, bless: bool) -> Result<bool, String> {
             continue;
         };
         if bless {
-            fs::write(&path, actual).map_err(|e| format!("{}: {e}", path.display()))?;
+            whole::draft::write(&path, actual).map_err(|e| format!("{}: {e}", path.display()))?;
             continue;
         }
         let wanted = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

@@ -14,6 +14,10 @@
 //!
 //! What a module writes, which orders the modules, comes from its code (see `analysis`).
 
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests lose no power")
+)]
 // starlark-rust's derive macros (`ProvidesStaticType`, `starlark_value`) emit `unsafe impl`s.
 #![allow(unsafe_code)]
 

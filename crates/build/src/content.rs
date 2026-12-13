@@ -296,7 +296,8 @@ pub(crate) fn rewrite_names(root: &Path, own: &str, new: &str) -> Result<(), Str
             return Ok(());
         };
         let from = root.join(&name);
-        fs::rename(&from, root.join(name.replace(own, new))).map_err(with_path(&from))?;
+        crate::whole::draft::rename(&from, root.join(name.replace(own, new)))
+            .map_err(with_path(&from))?;
     }
 }
 
@@ -314,7 +315,13 @@ pub fn address(lab: &Lab, out: &StorePath) -> Result<StorePath, String> {
     }
     rewrite_contents(&root, out.hash(), address.hash())?;
     rewrite_names(&root, out.hash(), address.hash())?;
-    fs::rename(&root, &destination).map_err(with_path(&root))?;
+    // Before it has its name, after which nothing goes over it again.
+    crate::store::settle_times(&root)?;
+    match crate::whole::tree(&root, &destination) {
+        // Another package that came out the same was first.
+        Err(_) if destination.exists() => chain::remove(&root)?,
+        moved => moved.map_err(with_path(&root))?,
+    }
     Ok(address)
 }
 

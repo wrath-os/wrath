@@ -10,6 +10,7 @@ use std::process::Command;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use wrath_build::whole;
 
 /// Each volume's name and id, one per line, under the root. Kept with an erased root.
 pub const VOLUME_KEYS: &str = "var/lib/wrath/volume-keys";
@@ -90,7 +91,7 @@ pub fn record(root: &Path, ids: &BTreeMap<String, String>) -> Result<(), String>
         .iter()
         .map(|(name, id)| format!("{name} {id}\n"))
         .collect();
-    fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
+    whole::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// `crypttab` with each volume that has an id in `ids` attached only with that volume key.

@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use wrath_build::store::{STORE_DIR, StorePath, is_entry};
+use wrath_build::whole;
 
 /// Where requests are recorded under the machine's root, in a directory for each uid that only
 /// root reads.
@@ -58,9 +59,7 @@ pub fn record(
     links.extend(link.map(Path::to_path_buf));
     let paths: Vec<&str> = paths.iter().map(StorePath::hash).collect();
     let text = json!({ "paths": paths, "links": links }).to_string();
-    let partial = dir.join(format!(".{name}.{}", std::process::id()));
-    fs::write(&partial, text).map_err(|e| format!("{}: {e}", partial.display()))?;
-    fs::rename(&partial, &file).map_err(|e| format!("{}: {e}", file.display()))
+    whole::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The store paths people keep on the machine at `root`, while the returned lock stops anyone
@@ -197,12 +196,7 @@ pub fn user_dir(root: &Path, uid: u32) -> Result<PathBuf, String> {
 
 /// Opens the file at `path`, making it when it isn't there, and waits for an exclusive lock.
 pub fn lock_file(path: &Path) -> Result<fs::File, String> {
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = whole::draft::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     file.lock()
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(file)

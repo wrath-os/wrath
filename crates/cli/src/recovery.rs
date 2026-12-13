@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use wrath_build::whole;
+
 /// Where on the ESP the recovery keys are kept, encrypted to the admins.
 pub const ON_ESP: &str = "wrath/recovery-keys.age";
 
@@ -207,7 +209,7 @@ fn encrypt(recipients: &[String], plaintext: &[u8], file: &Path) -> Result<(), S
     if written.is_err() || !status.success() {
         return Err(format!("cannot encrypt {}", file.display()));
     }
-    std::fs::rename(&partial, file).map_err(|e| format!("{}: {e}", file.display()))
+    whole::file(&partial, file).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 #[cfg(test)]

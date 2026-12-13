@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use wrath_build::whole;
+
 const DIR: &str = "wrath/system/notice.d";
 
 /// Says `text` about `subject` as people log in to the machine at `root`, or nothing when `None`.
@@ -12,7 +14,7 @@ pub fn set(root: &Path, subject: &str, text: Option<&str>) -> Result<(), String>
     match text {
         Some(text) => {
             std::fs::create_dir_all(root.join(DIR)).map_err(failed)?;
-            std::fs::write(&path, format!("wrath: {text}\n")).map_err(failed)
+            whole::write(&path, format!("wrath: {text}\n")).map_err(failed)
         }
         None => remove(&path).map_err(failed),
     }

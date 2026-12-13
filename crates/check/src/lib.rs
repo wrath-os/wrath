@@ -4,6 +4,11 @@
 //! acceptance` loads them, runs what can be run and prints how many pass; `wrath dev test` on
 //! one file runs that scenario.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "a test run loses nothing to a power cut"
+)]
+
 mod runner;
 mod scenario;
 mod scoreboard;

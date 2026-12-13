@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
+use wrath_build::whole;
 
 /// Where a configuration came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,7 +282,7 @@ fn write(root: &Path, number: u32, from: &ConfigFrom) -> Result<(), String> {
     let dir = root.join(RECORDS);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = record(root, number);
-    std::fs::write(&path, format!("{}\n", from.to_json()))
+    whole::write(&path, format!("{}\n", from.to_json()))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

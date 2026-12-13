@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::http::Object;
 use crate::store::{Lab, StorePath, hex, with_path};
+use crate::whole;
 
 /// One build: the fix-up record its key and rules led to, and the paths it made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,7 +316,7 @@ impl Location {
                         "{} is larger than the {limit} bytes expected",
                         from.display()
                     )),
-                    Ok(_) => fs::copy(&from, file)
+                    Ok(_) => whole::draft::copy(&from, file)
                         .map(|copied| {
                             if shown {
                                 crate::progress::received(copied);
@@ -359,9 +360,7 @@ impl Location {
 fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = file.parent().expect("a cache file is in a directory");
     fs::create_dir_all(dir).map_err(with_path(dir))?;
-    let partial = file.with_extension(format!("partial{}", std::process::id()));
-    fs::write(&partial, bytes).map_err(with_path(&partial))?;
-    fs::rename(&partial, file).map_err(with_path(file))
+    whole::write(file, bytes).map_err(with_path(file))
 }
 
 fn sha256_of(file: &Path) -> Result<String, String> {
@@ -870,7 +869,7 @@ pub(crate) fn keep_listing(lab: &Lab, path: &StorePath) -> Result<bool, String> 
     let text = serde_json::to_string(&listing).map_err(|e| e.to_string())?;
     let parent = file.parent().expect("a kept listing is in a directory");
     fs::create_dir_all(parent).map_err(with_path(parent))?;
-    crate::records::replace(&file, &text).map_err(with_path(&file))?;
+    whole::write(&file, &text).map_err(with_path(&file))?;
     Ok(true)
 }
 
@@ -1045,7 +1044,7 @@ fn fetch_by_name(
                     if let Some(parent) = record.parent() {
                         fs::create_dir_all(parent).map_err(with_path(parent))?;
                     }
-                    crate::records::replace(&record, &refs).map_err(with_path(&record))?;
+                    whole::write(&record, &refs).map_err(with_path(&record))?;
                     count_fetched(info.archived.size);
                     return Ok(());
                 }
@@ -1350,8 +1349,7 @@ fn unpack(
     let moved = unpacked_now
         .map_err(|e| format!("unpacking {path}: {e}"))
         .and_then(|()| crate::settle::settle_modes(&unpacked))
-        .and_then(|()| crate::store::on_disk(&unpacked))
-        .and_then(|()| fs::rename(&unpacked, &target).map_err(with_path(&target)));
+        .and_then(|()| whole::tree(&unpacked, &target).map_err(with_path(&target)));
     match moved {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -1745,9 +1743,7 @@ fn push_seeds(lab: &Lab, dir: &Path, only: Option<&str>) -> Result<usize, String
         }
         let parent = target.parent().expect("a seed is in a directory");
         fs::create_dir_all(parent).map_err(with_path(parent))?;
-        let partial = target.with_extension(format!("partial{}", std::process::id()));
-        fs::copy(entry.path(), &partial).map_err(with_path(&partial))?;
-        fs::rename(&partial, &target).map_err(with_path(&target))?;
+        whole::copy(&entry.path(), &target).map_err(with_path(&target))?;
         pushed += 1;
     }
     Ok(pushed)
@@ -1827,7 +1823,7 @@ fn pack(lab: &Lab, path: &str, archive: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    fs::rename(&partial, archive).map_err(with_path(archive))
+    whole::file(&partial, archive).map_err(with_path(archive))
 }
 
 #[cfg(test)]

@@ -4,11 +4,12 @@
 //! `--remove` takes away exactly that and leaves the store.
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use serde_json::{Value, json};
+use wrath_build::whole;
 
 /// Where setup installs wrath, which the agent runs where there's no running system.
 pub const WRATH: &str = "/wrath/bin/wrath";
@@ -321,8 +322,7 @@ fn write(root: &Path, path: &str, text: &str, made: &mut Vec<String>) -> Result<
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| at(dir, e))?;
     }
-    fs::write(&file, text).map_err(|e| at(&file, e))?;
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).map_err(|e| at(&file, e))?;
+    whole::replace(&file, text, 0o644).map_err(|e| at(&file, e))?;
     made.push(path.to_owned());
     Ok(())
 }
@@ -334,10 +334,7 @@ fn replace_link(target: impl AsRef<Path>, link: &Path) -> Result<(), String> {
     if fs::read_link(link).is_ok_and(|now| now == target.as_ref()) {
         return Ok(());
     }
-    let partial = link.with_extension("new");
-    let _ = fs::remove_file(&partial);
-    symlink(target, &partial).map_err(|e| at(&partial, e))?;
-    fs::rename(&partial, link).map_err(|e| at(link, e))
+    whole::link(target.as_ref(), link).map_err(|e| at(link, e))
 }
 
 fn at(path: &Path, e: std::io::Error) -> String {

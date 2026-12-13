@@ -2,6 +2,8 @@
 //! to one shows in review, and one that removes a field or changes what it means raises
 //! `format`.
 
+#![allow(clippy::disallowed_methods, reason = "tests lose no power")]
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;

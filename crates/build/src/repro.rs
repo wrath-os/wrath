@@ -14,6 +14,7 @@ use crate::sandbox::Identity;
 use crate::seed;
 use crate::split::{Class, Outputs};
 use crate::store::{Lab, StorePath, hex, with_path};
+use crate::whole;
 
 const HASH_LENGTH: usize = 40;
 
@@ -194,7 +195,7 @@ fn compare_rebuild(
         }
     };
     built.paths.insert(package.id.clone(), path);
-    fs::write(&fixed, record).map_err(with_path(&fixed))?;
+    whole::write(&fixed, record).map_err(with_path(&fixed))?;
     outcome?;
     Ok(result)
 }
@@ -252,7 +253,7 @@ fn keep_difference(lab: &Lab, id: &str, name: &str, first: &Path, second: &Path)
         }
         // An earlier copy from the store is read-only, and copying over it would fail.
         let _ = fs::remove_file(&to);
-        let _ = fs::copy(tree.join(name), to);
+        let _ = whole::draft::copy(tree.join(name), to);
     }
 }
 

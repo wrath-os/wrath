@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wrath_build::store::{STORE_DIR, StorePath, is_entry};
+use wrath_build::whole;
 
 use crate::activate::Unfinished;
 
@@ -629,7 +630,7 @@ impl Agent {
             .unpack(staged.path())
             .map_err(|e| format!("unpacking what was sent: {e}"))?;
         check_addresses(staged.path())?;
-        wrath_build::store::on_disk(staged.path())?;
+        whole::on_disk(staged.path()).map_err(|e| format!("keeping what was sent: {e}"))?;
         let store = self.path(STORE_DIR);
         move_new(&staged.path().join("store"), &store, is_entry)?;
         for kind in RECORDS {
@@ -1096,7 +1097,8 @@ fn move_new(from: &Path, into: &Path, wanted: impl Fn(&str) -> bool) -> Result<(
         };
         let target = into.join(name);
         if !target.exists() {
-            fs::rename(entry.path(), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+            whole::draft::rename(entry.path(), &target)
+                .map_err(|e| format!("{}: {e}", target.display()))?;
         }
     }
     Ok(())

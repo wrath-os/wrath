@@ -12,6 +12,7 @@ use crate::chain::{fresh, runtime_closure};
 use crate::graph::ROOT_LABEL;
 use crate::seed::run;
 use crate::store::{Lab, STORE_DIR, StorePath, with_path};
+use crate::whole;
 
 /// The EFI system partition's size, in MiB.
 const ESP_MIB: u64 = 256;
@@ -34,7 +35,7 @@ pub fn image(
 ) -> Result<(), String> {
     // Another command may be making an image in `work` too, so this waits for it.
     let waits = work.with_extension("lock");
-    let turn = fs::File::create(&waits).map_err(with_path(&waits))?;
+    let turn = whole::draft::create(&waits).map_err(with_path(&waits))?;
     turn.lock().map_err(with_path(&waits))?;
     fresh(work)?;
     let root = work.join("root");
@@ -218,7 +219,7 @@ pub fn esp_tree(
         )
         .map_err(|e| format!("{}: {e}", stub.display()))?;
         let at = esp.join("EFI/wrath").join(IMAGE_UKI);
-        fs::write(&at, image).map_err(with_path(&at))?;
+        whole::draft::write(&at, image).map_err(with_path(&at))?;
         crate::uki::entry_line(&read(&loader)?, &format!("/EFI/wrath/{IMAGE_UKI}"))
     } else {
         copy(&kernel, &esp.join("EFI/wrath").join(&kernel_name))?;
@@ -239,15 +240,17 @@ pub fn esp_tree(
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    fs::copy(from, to).map(drop).map_err(with_path(from))
+    whole::draft::copy(from, to)
+        .map(drop)
+        .map_err(with_path(from))
 }
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
-    fs::write(path, text).map_err(with_path(path))
+    whole::draft::write(path, text).map_err(with_path(path))
 }
 
 fn sparse(path: &Path, mib: u64) -> Result<(), String> {
-    let file = fs::File::create(path).map_err(with_path(path))?;
+    let file = whole::draft::create(path).map_err(with_path(path))?;
     file.set_len(mib << 20).map_err(with_path(path))
 }
 
@@ -335,7 +338,7 @@ fn join(esp: &Path, root: &Path, root_mib: u64, out: &Path) -> Result<(), String
             "writing the disk",
         )?;
     }
-    fs::rename(&partial, out).map_err(with_path(out))
+    whole::file(&partial, out).map_err(with_path(out))
 }
 
 #[cfg(test)]

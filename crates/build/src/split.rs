@@ -547,12 +547,12 @@ pub fn split_package(
                 fs::Permissions::from_mode(meta.permissions().mode() | 0o200),
             )
             .map_err(with_path(file))?;
-            fs::write(file, &bytes).map_err(with_path(file))?;
+            crate::whole::draft::write(file, &bytes).map_err(with_path(file))?;
             fs::set_permissions(file, meta.permissions()).map_err(with_path(file))?;
         } else {
             fs::remove_file(file).map_err(with_path(file))?;
             place(&destination)?;
-            fs::write(&destination, &bytes).map_err(with_path(&destination))?;
+            crate::whole::draft::write(&destination, &bytes).map_err(with_path(&destination))?;
             fs::set_permissions(&destination, meta.permissions())
                 .map_err(with_path(&destination))?;
         }

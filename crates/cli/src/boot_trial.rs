@@ -5,6 +5,8 @@
 use std::fs;
 use std::path::Path;
 
+use wrath_build::whole;
+
 use crate::switching::Generation;
 
 /// Where the machine keeps the number of the generation tried at a boot.
@@ -83,7 +85,7 @@ pub fn state(root: &Path, generations: &[Generation]) -> Option<Trial> {
 /// Keeps that generation `number` is tried at a boot.
 pub fn set(root: &Path, number: u32) -> Result<(), String> {
     let marker = root.join(MARKER);
-    fs::write(&marker, format!("{number}\n")).map_err(|e| format!("{}: {e}", marker.display()))
+    whole::write(&marker, format!("{number}\n")).map_err(|e| format!("{}: {e}", marker.display()))
 }
 
 /// Forgets a try at a boot, and tells the boot loader so when it hasn't had that boot yet.

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
+use wrath_build::whole;
 use wrath_model::Source;
 
 /// How a source's hash is written.
@@ -255,7 +256,7 @@ fn unpack(url: &str) -> Result<PathBuf, String> {
         return Err(format!("{url} doesn't hold everything in one directory"));
     };
     let tree = work.path().join("tree");
-    fs::rename(top.path(), &tree).map_err(at(&tree))?;
+    whole::draft::rename(top.path(), &tree).map_err(at(&tree))?;
     links_stay_inside(&tree, &tree).map_err(|e| format!("{url}: {e}"))?;
     Ok(work.keep().join("tree"))
 }
@@ -331,8 +332,7 @@ fn keep(tree: &Path) -> Result<(PathBuf, String), String> {
     let cache = cache();
     let kept = cache.join(&hash);
     if !kept.exists() {
-        wrath_build::store::on_disk(tree)?;
-        fs::rename(tree, &kept).map_err(at(&kept))?;
+        whole::tree(tree, &kept).map_err(at(&kept))?;
     }
     if let Some(work) = tree.parent()
         && work.starts_with(&cache)
@@ -376,7 +376,7 @@ fn kept_at(rev: &str) -> Option<(PathBuf, String)> {
 fn remember_rev(rev: &str, hash: &str) {
     let dir = revs();
     if rev.chars().all(|c| c.is_ascii_hexdigit()) && fs::create_dir_all(&dir).is_ok() {
-        let _ = fs::write(dir.join(rev), hash);
+        let _ = whole::write(&dir.join(rev), hash);
     }
 }
 

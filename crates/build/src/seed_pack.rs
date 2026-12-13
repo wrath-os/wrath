@@ -13,6 +13,7 @@ use crate::runpath;
 use crate::sandbox::Status;
 use crate::seed::{self, run, sha256_of};
 use crate::store::{Lab, StorePath, with_path};
+use crate::whole;
 
 const PROGRAMS: [&str; 15] = [
     "coreutils",
@@ -66,7 +67,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(with_path(parent))?;
     }
-    fs::copy(from, to).map_err(with_path(from))?;
+    whole::draft::copy(from, to).map_err(with_path(from))?;
     let executable = fs::metadata(from)
         .map_err(with_path(from))?
         .permissions()
@@ -208,7 +209,7 @@ fn fix_linker_scripts(stage: &Path) -> Result<(), String> {
         if let Ok(text) = fs::read_to_string(&path) {
             let fixed = without_store_paths(&text);
             if fixed != text {
-                fs::write(&path, fixed).map_err(with_path(&path))?;
+                whole::draft::write(&path, fixed).map_err(with_path(&path))?;
             }
         }
     }
@@ -329,7 +330,7 @@ fn tarball(lab: &Lab, stage: &Path) -> Result<String, String> {
     let packed = dir.join("pack.tar.xz");
     let hash = sha256_of(&packed)?;
     let final_path = dir.join(format!("{hash}.tar.xz"));
-    fs::rename(&packed, &final_path).map_err(with_path(&packed))?;
+    whole::file(&packed, &final_path).map_err(with_path(&packed))?;
     Ok(hash)
 }
 

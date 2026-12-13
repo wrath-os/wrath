@@ -6,6 +6,8 @@ use std::fmt::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
+use wrath_build::whole;
+
 /// What every generated page starts with.
 const GENERATED: &str = "<!-- Made by `wrath dev docs` from the code. Don't edit it by hand. -->";
 
@@ -46,7 +48,7 @@ pub fn write(
             continue;
         }
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        whole::draft::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         println!("wrote {}", path.display());
     }
     if stale.is_empty() {

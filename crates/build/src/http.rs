@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use crate::whole;
+
 /// How long a server has to take a connection. One that's up answers in well under a second, even
 /// far away; one that's off or asleep never does, and every command would wait this long for it.
 const CONNECT_TIME: Duration = Duration::from_secs(5);
@@ -64,7 +66,7 @@ pub fn download_with(url: &str, token: Option<&str>, file: &Path) -> Result<bool
         404 => return Ok(false),
         code => return Err(format!("{url}: {code}")),
     }
-    let mut written = fs::File::create(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut written = whole::draft::create(file).map_err(|e| format!("{}: {e}", file.display()))?;
     std::io::copy(&mut response.body_mut().as_reader(), &mut written)
         .map_err(|e| format!("{url}: {e}"))?;
     Ok(true)
@@ -161,7 +163,7 @@ fn object_once(url: &str, file: &Path, limit: u64, shown: bool) -> Result<Object
     }
     let failed = |e: std::io::Error| Failure::Final(format!("{}: {e}", file.display()));
     let mut written = Received {
-        file: fs::File::create(file).map_err(failed)?,
+        file: whole::draft::create(file).map_err(failed)?,
         shown,
     };
     let body = response.body_mut().as_reader().take(limit + 1);

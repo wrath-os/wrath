@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::store::{Lab, StorePath, with_path};
+use crate::whole;
 
 /// Where builds are recorded, under the work directory: a file per build named by its key and
 /// the rules that fixed it up, listing its outputs as `out=PATH lib=PATH`, or empty for a build
@@ -45,14 +46,6 @@ const OBJECTS: &str = "e2e/objects";
 /// not in it, so tools rebuilt the same don't change the system.
 const BUILDS: &str = "builds";
 
-/// Writes `text` to `path` by way of a file beside it, so no reader sees it half written, and
-/// neither does one after the power went.
-pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
-    let partial = path.with_extension(format!("tmp{}", std::process::id()));
-    fs::write(&partial, text)?;
-    crate::store::move_whole(&partial, path)
-}
-
 /// Keeps what the build with `key` was worked out from beside the store. A store that can't be
 /// written to, as on a machine for a plan without root, only can't say why later.
 pub fn describe(lab: &Lab, key: &str, described: &serde_json::Value) {
@@ -61,7 +54,7 @@ pub fn describe(lab: &Lab, key: &str, described: &serde_json::Value) {
         return;
     }
     let _ = fs::create_dir_all(lab.work.join(DESCRIBED))
-        .and_then(|()| replace(&path, &described.to_string()));
+        .and_then(|()| whole::write(&path, described.to_string()));
 }
 
 /// What the build with `key` was worked out from, when that's kept.
@@ -114,7 +107,7 @@ pub fn keep<'a>(
     for (key, made) in actions {
         let path = dir.join(key);
         if !path.is_file() {
-            replace(&path, made).map_err(with_path(&path))?;
+            whole::write(&path, made).map_err(with_path(&path))?;
         }
         records.push(format!("{ACTIONS}/{key}\n"));
         records.extend(
@@ -129,7 +122,7 @@ pub fn keep<'a>(
     let dir = lab.work.join(BUILDS);
     fs::create_dir_all(&dir).map_err(with_path(&dir))?;
     let path = dir.join(system.hash());
-    replace(&path, &records.concat()).map_err(with_path(&path))
+    whole::write(&path, records.concat()).map_err(with_path(&path))
 }
 
 /// The records `lab` keeps of `system`, whose runtime closure is `closure`, relative to its work
@@ -197,7 +190,8 @@ fn objects(made: &str) -> Vec<String> {
 }
 
 /// Copies `records`, relative to `lab`'s work directory, into the work directory `to`. One `to`
-/// has already is left as it is.
+/// has already is left as it is. There are thousands, so none is waited for: `to` is in an image
+/// being made, or on a machine being installed, whose disk is waited for before it can boot.
 pub fn copy(lab: &Lab, records: &[PathBuf], to: &Path) -> Result<(), String> {
     for record in records {
         let target = to.join(record);
@@ -207,7 +201,7 @@ pub fn copy(lab: &Lab, records: &[PathBuf], to: &Path) -> Result<(), String> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(with_path(parent))?;
         }
-        fs::copy(lab.work.join(record), &target).map_err(with_path(&target))?;
+        whole::draft::copy(lab.work.join(record), &target).map_err(with_path(&target))?;
     }
     Ok(())
 }

@@ -1,5 +1,7 @@
 //! Commands modules add: what evaluation refuses, pointing at the module.
 
+#![allow(clippy::disallowed_methods, reason = "tests lose no power")]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

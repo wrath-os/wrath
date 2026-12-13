@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::progress::{self, Mode, Tail};
 use crate::sandbox::{self, Step};
 use crate::store::{Lab, with_path};
+use crate::whole;
 
 /// How long a step may take, when there's a limit at all, and how long it may go without
 /// printing anything, which is how a step that hangs is told from one that takes a while.
@@ -97,7 +98,7 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
     if let Some(parent) = step.log.parent() {
         fs::create_dir_all(parent).map_err(with_path(parent))?;
     }
-    let log = File::create(&step.log).map_err(with_path(&step.log))?;
+    let log = whole::draft::create(&step.log).map_err(with_path(&step.log))?;
     let log = Arc::new(Mutex::new(log));
 
     let start = Instant::now();
@@ -109,7 +110,7 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
     })?;
     // When memory runs out, a build goes before anything else the machine does. Where the kernel
     // doesn't take it, it goes by size as everything does.
-    let _ = fs::write(format!("/proc/{}/oom_score_adj", child.id()), "800");
+    let _ = whole::draft::write(format!("/proc/{}/oom_score_adj", child.id()), "800");
     let output = Output {
         log,
         last: Arc::new(Mutex::new(Instant::now())),
@@ -183,6 +184,6 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
     };
     let record = PathBuf::from(format!("{}.json", step.log.display()));
     let json = serde_json::to_string_pretty(&outcome).map_err(|e| e.to_string())?;
-    fs::write(&record, json + "\n").map_err(with_path(&record))?;
+    whole::draft::write(&record, json + "\n").map_err(with_path(&record))?;
     Ok(outcome)
 }

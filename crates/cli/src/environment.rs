@@ -5,12 +5,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
 use serde_json::{Value as Json, json};
+use wrath_build::whole;
 use wrath_model::Model;
 
 use crate::project;
@@ -591,7 +591,7 @@ impl Cached {
             "packages": self.packages,
             "scripts": self.scripts,
         });
-        write_atomically(&in_state(dir, CACHE), &format!("{text:#}\n"))
+        whole::write(&in_state(dir, CACHE), format!("{text:#}\n"))
     }
 
     /// Sets the project's variables on `env`, then puts its directories first on `PATH` and
@@ -738,7 +738,7 @@ pub fn forget_failure(dir: &Path) {
 /// environment `base` without the project's.
 fn start_build(dir: &Path, base: &Env) -> io::Result<()> {
     let state = made_state_dir(dir).map_err(io::Error::other)?;
-    let log = fs::File::create(state.join(LOG))?;
+    let log = whole::draft::create(state.join(LOG))?;
     std::process::Command::new(std::env::current_exe()?)
         .args(["shell", "--build-in-background"])
         .current_dir(dir)
@@ -760,7 +760,7 @@ pub fn build_in_background(
     evaluate: impl FnOnce(&Path) -> Result<Model, String>,
 ) -> Result<ExitCode, String> {
     let state = made_state_dir(dir)?;
-    let lock = fs::File::create(state.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
+    let lock = whole::draft::create(state.join(LOCK)).map_err(|e| format!("{LOCK}: {e}"))?;
     if rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -774,7 +774,7 @@ pub fn build_in_background(
             eprintln!("{error}");
             let first = error.lines().next().unwrap_or("").to_owned();
             let failed = json!({ "watch": known, "error": first });
-            write_atomically(&in_state(dir, FAILED), &format!("{failed:#}\n"))
+            whole::write(&in_state(dir, FAILED), format!("{failed:#}\n"))
                 .map_err(|e| format!("{FAILED}: {e}"))?;
             Ok(ExitCode::FAILURE)
         }
@@ -849,16 +849,9 @@ pub fn write_scripts(to: &Path, model: &Model) -> Result<Vec<String>, String> {
     fs::create_dir_all(to).map_err(error)?;
     for (name, body) in &scripts {
         let file = to.join(name);
-        write_atomically(&file, &format!("#!/bin/sh\n{body}\n")).map_err(error)?;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).map_err(error)?;
+        whole::replace(&file, format!("#!/bin/sh\n{body}\n"), 0o755).map_err(error)?;
     }
     Ok(scripts.into_iter().map(|(name, _)| name).collect())
-}
-
-fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
-    let partial = path.with_extension(format!("partial-{}", std::process::id()));
-    fs::write(&partial, text)?;
-    fs::rename(&partial, path)
 }
 
 /// Which projects may load their environment from a hook: by directory, with what they were
@@ -888,7 +881,7 @@ pub mod trust {
         let file = file().ok_or("neither XDG_STATE_HOME nor HOME is set")?;
         let error = |e: io::Error| format!("{}: {e}", file.display());
         fs::create_dir_all(file.parent().unwrap_or(Path::new("/"))).map_err(error)?;
-        write_atomically(&file, &format!("{:#}\n", json!(allowed))).map_err(error)
+        whole::write(&file, format!("{:#}\n", json!(allowed))).map_err(error)
     }
 
     fn key(dir: &Path) -> String {
@@ -1009,6 +1002,8 @@ pub mod trust {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> Env {

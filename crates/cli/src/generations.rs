@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use wrath_build::graph::Seed;
 use wrath_build::progress::size;
+use wrath_build::whole;
 use wrath_model::{LOCK_FILE, Lock, Model, Source, Tier, WRATH_SOURCE};
 
 use crate::config_from::ConfigFrom;
@@ -52,9 +53,16 @@ pub fn show_built(built: &[(String, PathBuf)], link: Option<&Path>) -> Result<Ex
 /// different filesystems.
 fn move_file(from: &Path, to: &Path) -> Result<(), String> {
     let failed = |e: std::io::Error| format!("{}: {e}", to.display());
-    match std::fs::rename(from, to) {
+    match whole::draft::rename(from, to) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            std::fs::copy(from, to).map_err(failed)?;
+            if to.metadata().is_ok_and(|there| !there.is_file()) {
+                // A disk, which the image is written onto.
+                whole::draft::copy(from, to)
+                    .and_then(|_| std::fs::File::open(to)?.sync_all())
+                    .map_err(failed)?;
+            } else {
+                whole::copy(from, to).map_err(failed)?;
+            }
             std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.display()))
         }
         renamed => renamed.map_err(failed),
@@ -1449,7 +1457,7 @@ fn write_lock_file(path: &Path, lock: &Lock) -> Result<(), String> {
             path.display()
         ));
     }
-    std::fs::write(path, lock.to_toml()).map_err(|e| format!("{}: {e}", path.display()))
+    whole::write(path, lock.to_toml()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Prints each source: what it follows, where it's pinned and how old that is.

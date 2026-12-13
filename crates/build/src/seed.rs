@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::sandbox::{self, Limits, Status, Step};
 use crate::store::{Lab, STORE_DIR, StorePath, hex, with_path};
+use crate::whole;
 
 /// Points the unpacked binaries at their new location.
 const PREPARE: &str = r#"
@@ -136,7 +137,7 @@ fn tarball(lab: &Lab, sha256: &str, url: Option<&str>) -> Result<PathBuf, String
                 None => MISSING.to_owned(),
             });
         }
-        crate::store::move_whole(&partial, &path).map_err(with_path(&path))?;
+        whole::file(&partial, &path).map_err(with_path(&path))?;
     }
     let actual = sha256_of(&path)?;
     if actual != sha256 {
@@ -172,7 +173,8 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
     let (sha256, url) = pin(lab)?;
     let seed = named(&sha256);
     fs::create_dir_all(&lab.work).map_err(with_path(&lab.work))?;
-    let lock = File::create(lab.work.join("seed.lock")).map_err(|e| format!("seed.lock: {e}"))?;
+    let lock =
+        whole::draft::create(lab.work.join("seed.lock")).map_err(|e| format!("seed.lock: {e}"))?;
     lock.lock().map_err(|e| format!("seed.lock: {e}"))?;
     let ready = lab.work.join(format!("seed/ready-{}", seed.hash()));
     if ready.exists() {
@@ -207,7 +209,7 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
     let build_dir = lab.work.join("seed/build");
     fs::create_dir_all(&build_dir).map_err(with_path(&build_dir))?;
     // The script rewrites every program in the seed, so it can't run from one of them.
-    fs::copy(dir.join("bin/bash"), build_dir.join("bash"))
+    whole::draft::copy(dir.join("bin/bash"), build_dir.join("bash"))
         .map_err(|e| format!("copying bash: {e}"))?;
     let log = lab.work.join("seed/prepare.log");
     let outcome = sandbox::run_shown(
@@ -238,8 +240,8 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
         let text = fs::read_to_string(&log).unwrap_or_default();
         return Err(format!("preparing the seed {:?}:\n{text}", outcome.status));
     }
-    crate::store::on_disk(&dir)?;
-    fs::write(&ready, "").map_err(with_path(&ready))?;
+    whole::on_disk(&dir).map_err(with_path(&dir))?;
+    whole::write(&ready, "").map_err(with_path(&ready))?;
     crate::progress::clear();
     Ok(seed)
 }

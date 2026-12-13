@@ -4,6 +4,11 @@
 //! into one value per option. String values can reference other options and machine facts with
 //! `${path}`. Every value keeps the file and line that set it, for error messages and `why`.
 
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests lose no power")
+)]
+
 mod caches;
 mod cycles;
 mod diag;

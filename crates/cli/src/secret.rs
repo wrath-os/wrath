@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use wrath_build::whole;
 use wrath_eval::{ConfigFs, DirFs, Generator, Value};
 use wrath_model::Model;
 
@@ -376,13 +377,10 @@ impl Secrets {
             let encrypted = crate::machine_keys::to_recipients(dir, key);
             self.encrypt(&format!("{name}'s {key}"), &secret, &encrypted)?;
             let locked = crate::machine_keys::to_passphrase(dir, key);
-            let partial = locked.with_extension("partial");
-            std::fs::write(&partial, crate::machine_keys::lock(&secret, &passphrase)?)
-                .and_then(|()| std::fs::rename(&partial, &locked))
+            whole::write(&locked, crate::machine_keys::lock(&secret, &passphrase)?)
                 .map_err(|e| format!("{}: {e}", locked.display()))?;
             let pub_file = dir.join(format!("{key}.pub"));
-            std::fs::write(&pub_file, &public)
-                .map_err(|e| format!("{}: {e}", pub_file.display()))?;
+            whole::write(&pub_file, &public).map_err(|e| format!("{}: {e}", pub_file.display()))?;
             // The public key without its comment, as recipients are written.
             publics.push(
                 public
@@ -555,19 +553,19 @@ fn encrypt_to(
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    let partial = file.with_extension("age.partial");
-    if let Some(native) = native_recipients(recipients) {
-        let encrypted = encrypt_natively(&native, plaintext)?;
-        std::fs::write(&partial, encrypted).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let written = if let Some(native) = native_recipients(recipients) {
+        whole::write(file, encrypt_natively(&native, plaintext)?)
     } else {
+        let partial = file.with_extension("age.partial");
         let mut command = Command::new("age");
         command.arg("--encrypt").arg("--output").arg(&partial);
         for recipient in recipients {
             command.arg("--recipient").arg(recipient);
         }
         age(&mut command, plaintext)?;
-    }
-    std::fs::rename(&partial, file).map_err(|e| format!("{}: {e}", file.display()))?;
+        whole::file(&partial, file)
+    };
+    written.map_err(|e| format!("{}: {e}", file.display()))?;
     let count = recipients.len();
     let noun = if count == 1 {
         "recipient"
@@ -683,7 +681,7 @@ fn replacement(name: &str, given: Vec<u8>) -> Result<Vec<u8>, String> {
 fn edit_in_editor(name: &str, contents: &[u8]) -> Result<Vec<u8>, String> {
     let dir = private_dir()?;
     let path = dir.path().join(name);
-    std::fs::write(&path, contents).map_err(|e| format!("{}: {e}", path.display()))?;
+    whole::draft::write(&path, contents).map_err(|e| format!("{}: {e}", path.display()))?;
     let editor = std::env::var("VISUAL")
         .or_else(|_| std::env::var("EDITOR"))
         .unwrap_or_else(|_| "vi".to_owned());

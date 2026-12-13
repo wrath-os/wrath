@@ -1,6 +1,8 @@
 //! A home of one's own: which configuration a command picks for someone who isn't root, and
 //! the verbs on its generations.
 
+#![allow(clippy::disallowed_methods, reason = "tests lose no power")]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 

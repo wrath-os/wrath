@@ -6,6 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use wrath_build::whole;
 use wrath_eval::Generator;
 use wrath_model::{Model, WRATH_SOURCE, package_source};
 
@@ -125,7 +126,7 @@ pub fn up(model: Model, project: &Path) -> Result<ExitCode, String> {
         .ok_or("the project has no services; add them under `[services]`")?;
     let state = crate::environment::made_state_dir(project)?;
     let file = state.join("process-compose.yaml");
-    std::fs::write(&file, compose).map_err(|e| format!("{}: {e}", file.display()))?;
+    whole::draft::write(&file, compose).map_err(|e| format!("{}: {e}", file.display()))?;
     let variables = project::variables(&model, in_project(Some(project)));
     let mut wanted: Vec<String> = model.packages.iter().cloned().collect();
     wanted.push(PROCESS_COMPOSE.to_owned());
@@ -152,7 +153,7 @@ pub(crate) fn generator(generator: &Generator, model: &Model, dir: &Path) -> Res
     let environment = Environment::build(model, &uses, None)?;
     let write = |name: &str, text: &str| {
         let path = dir.join(name);
-        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+        whole::draft::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok::<_, String>(path)
     };
     let script = write(".generate", &generator.text)?;
@@ -545,7 +546,7 @@ fn link_programs(
             }
         }
     }
-    match std::fs::rename(&partial, path) {
+    match whole::tree(&partial, path) {
         // Another made the same one meanwhile.
         Err(_) if path.exists() => {
             std::fs::remove_dir_all(&partial).map_err(|e| error(&partial, e))

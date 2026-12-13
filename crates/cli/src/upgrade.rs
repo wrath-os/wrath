@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use serde_json::json;
+use wrath_build::whole;
 use wrath_model::{Model, Tier};
 
 use crate::config_from::ConfigFrom;
@@ -187,7 +188,7 @@ pub fn keep(root: &Path, kind: Kind, message: &str) -> Result<(), String> {
         message: message.to_owned(),
     };
     let text = outcome.to_json().to_string();
-    std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+    whole::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
     write_notice(root, Some(&outcome))
 }
 

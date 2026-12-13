@@ -1,5 +1,10 @@
 //! The builder and store. See `design/store.md` for the design and the experiments behind it.
 
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests lose no power")
+)]
+
 pub mod building;
 pub mod cache;
 pub mod chain;
@@ -18,9 +23,17 @@ pub mod repro;
 pub mod requires;
 pub mod running;
 pub mod runpath;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "its code is in every build's key"
+)]
 pub mod sandbox;
 pub mod seed;
 pub mod seed_pack;
+#[expect(
+    clippy::disallowed_methods,
+    reason = "in a build's tree; its code is in build keys"
+)]
 pub(crate) mod settle;
 pub mod split;
 pub mod store;
@@ -29,6 +42,7 @@ pub mod uki;
 pub mod untrusted;
 pub mod upstream;
 pub mod view;
+pub mod whole;
 
 #[cfg(test)]
 mod sim;

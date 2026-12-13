@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use serde_json::Value;
+
+use wrath_build::whole::draft;
 
 use crate::recovery::Keep;
 
@@ -65,11 +66,7 @@ fn passphrase_file(root: &Path) -> Result<(tempfile::TempDir, PathBuf), String> 
         .tempdir_in(&run)
         .map_err(|e| format!("cannot make a directory under {}: {e}", run.display()))?;
     let key = work.path().join("passphrase");
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&key)
+    draft::create_private(&key)
         .and_then(|mut file| file.write_all(passphrase.as_bytes()))
         .map_err(|e| format!("{}: {e}", key.display()))?;
     Ok((work, key))

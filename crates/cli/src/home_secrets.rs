@@ -6,11 +6,12 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use age::secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
+use wrath_build::whole;
 use wrath_model::Model;
 
 /// The home's key, under its state: an age identity made by the first apply, readable by its
@@ -32,13 +33,8 @@ fn key(state: &Path) -> Result<age::x25519::Identity, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(state).map_err(|e| at(state, e))?;
             let identity = age::x25519::Identity::generate();
-            let mut out = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&file)
-                .map_err(|e| at(&file, e))?;
-            writeln!(out, "{}", identity.to_string().expose_secret()).map_err(|e| at(&file, e))?;
+            let text = format!("{}\n", identity.to_string().expose_secret());
+            whole::create(&file, text, 0o600).map_err(|e| at(&file, e))?;
             Ok(identity)
         }
         Err(e) => Err(at(&file, e)),
@@ -158,10 +154,11 @@ pub fn unlock(
         for part in ["secrets", "files"] {
             let (now, new) = (dir.join(part), fresh.join(part));
             if now.exists() {
-                fs::rename(&now, fresh.join(format!("old-{part}"))).map_err(|e| at(&now, e))?;
+                whole::draft::rename(&now, fresh.join(format!("old-{part}")))
+                    .map_err(|e| at(&now, e))?;
             }
             if new.exists() {
-                fs::rename(&new, &now).map_err(|e| at(&new, e))?;
+                whole::draft::rename(&new, &now).map_err(|e| at(&new, e))?;
             }
         }
     }
@@ -232,7 +229,7 @@ fn fill(state: &Path, generation: &Path, dir: &Path, fresh: &Path) -> Result<(),
             continue;
         }
         make_parent(&to)?;
-        fs::rename(&from, &to).map_err(|e| at(&to, e))?;
+        whole::draft::rename(&from, &to).map_err(|e| at(&to, e))?;
         fs::set_permissions(&to, fs::Permissions::from_mode(mode(template)))
             .map_err(|e| at(&to, e))?;
     }
@@ -265,12 +262,7 @@ fn make_parent(path: &Path) -> Result<(), String> {
 }
 
 fn write(path: &Path, mode: u32, bytes: &[u8]) -> Result<(), String> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(mode | 0o200)
-        .open(path)
-        .map_err(|e| at(path, e))?;
+    let mut file = whole::draft::create_private(path).map_err(|e| at(path, e))?;
     file.write_all(bytes).map_err(|e| at(path, e))?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(|e| at(path, e))
 }

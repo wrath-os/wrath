@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table};
+use wrath_build::whole;
 use wrath_eval::{Evaluation, OptionPath, Site, Value};
 use wrath_model::{Model, package_source};
 
@@ -363,7 +364,7 @@ impl Edits {
     fn apply_and_lock(self, config: &Path, modules: &Path) -> Result<ExitCode, String> {
         let texts = self.texts()?;
         for (file, (_, edited)) in &texts {
-            std::fs::write(file, edited).map_err(|e| format!("{}: {e}", file.display()))?;
+            whole::write(file, edited).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         let locked = crate::lock(config, modules, None).and_then(|code| {
             if code == ExitCode::FAILURE {
@@ -374,7 +375,7 @@ impl Edits {
         });
         locked.map_err(|message| {
             for (file, (original, _)) in &texts {
-                let _ = std::fs::write(file, original);
+                let _ = whole::write(file, original);
             }
             format!("{message}; the configuration is unchanged")
         })

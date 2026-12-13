@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods, reason = "tests lose no power")]
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};

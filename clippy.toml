@@ -1,0 +1,12 @@
+# What's trusted later by being there has to be on the disk before it has its name, or a power cut
+# leaves it empty or cut short. `wrath_build::whole` sees to that, and its `draft` is for the rest.
+disallowed-methods = [
+  { path = "std::fs::write", reason = "use `whole::write`, or `whole::draft::write` for what nothing trusts" },
+  { path = "std::fs::rename", reason = "use `whole::file` or `whole::tree`, or `whole::draft::rename`" },
+  { path = "std::fs::copy", reason = "use `whole::copy`, or `whole::draft::copy` for what nothing trusts" },
+  { path = "std::fs::File::create", reason = "use `whole`, or `whole::draft::create` for what nothing trusts" },
+  { path = "std::fs::File::create_new", reason = "use `whole::create`, or `whole::draft::create_private`" },
+  { path = "std::fs::OpenOptions::create", reason = "use `whole`, or `whole::draft::open` for a lock" },
+  { path = "std::fs::OpenOptions::create_new", reason = "use `whole::create`, or `whole::draft::create_private`" },
+  { path = "tempfile::NamedTempFile::persist", reason = "use `whole::write` or `whole::replace`" },
+]

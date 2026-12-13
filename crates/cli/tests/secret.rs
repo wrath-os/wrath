@@ -1,5 +1,7 @@
 //! `wrath secret`: editing and re-encrypting secrets with age. Needs `age` on PATH.
 
+#![allow(clippy::disallowed_methods, reason = "tests lose no power")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

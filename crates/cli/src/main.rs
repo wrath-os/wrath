@@ -1,3 +1,8 @@
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests lose no power")
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -8,6 +13,7 @@ use generations::Switch;
 use wrath_build::image::INSTALL;
 use wrath_build::seed_pack;
 use wrath_build::store::Lab;
+use wrath_build::whole;
 use wrath_check::{Outcome, RunContext, SIGNOFF_DIR, Scenario, Suite};
 use wrath_eval::{ConfigKind, Evaluation, OptionPath, Value};
 use wrath_model::{LOCK_FILE, Lock, Model, Source, WRATH_SOURCE};
@@ -1671,7 +1677,7 @@ fn keep_report(repository: &Path, report: &str, print: bool) -> Result<(), Strin
         return Ok(());
     }
     let path = repository.join("results/reproduce.md");
-    fs::write(&path, report).map_err(|e| format!("{}: {e}", path.display()))?;
+    whole::draft::write(&path, report).map_err(|e| format!("{}: {e}", path.display()))?;
     println!("wrote {}", path.display());
     Ok(())
 }
@@ -1781,7 +1787,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
         } else if kind.is_file() {
             // A copy kept before is read-only, and copying over it would fail.
             let _ = fs::remove_file(&target);
-            fs::copy(&source, &target).map_err(|e| format!("{}: {e}", source.display()))?;
+            whole::draft::copy(&source, &target)
+                .map_err(|e| format!("{}: {e}", source.display()))?;
         }
     }
     Ok(())

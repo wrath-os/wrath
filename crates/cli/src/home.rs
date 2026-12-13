@@ -13,6 +13,7 @@ use std::process::{Command, ExitCode};
 use serde_json::{Map, Value, json};
 use wrath_build::graph::{PackageRef, Packages};
 use wrath_build::store::{Lab, StorePath};
+use wrath_build::whole;
 use wrath_eval::DeclaredSource;
 use wrath_model::{Model, Source};
 
@@ -567,10 +568,7 @@ fn switch(
         .and_then(|name| name.to_str()?.parse().ok())
         .ok_or_else(|| format!("{} isn't a generation", link.display()))?;
     let current = state.join("current");
-    let partial = state.join(".current.new");
-    let _ = fs::remove_file(&partial);
-    symlink(Path::new("generations").join(number.to_string()), &partial)
-        .and_then(|()| fs::rename(&partial, &current))
+    whole::link(&Path::new("generations").join(number.to_string()), &current)
         .map_err(|e| at(&current, e))?;
     let generation = fs::read_link(link).map_err(|e| at(link, e))?;
     let source = generation.join("files");

@@ -3,11 +3,11 @@
 //! machine values from the machine itself.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
+
+use wrath_build::whole::draft;
 
 use crate::machine::{Given, MACHINE_FILE};
 
@@ -27,11 +27,7 @@ pub fn fill(
     for (name, parts) in &templates {
         let written = contents(parts, secrets, machine).and_then(|contents| {
             let path = out.join(name);
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
+            draft::create_private(&path)
                 .and_then(|mut file| file.write_all(contents.as_bytes()))
                 .map_err(|e| format!("{}: {e}", path.display()))
         });

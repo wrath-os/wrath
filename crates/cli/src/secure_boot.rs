@@ -6,10 +6,11 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use wrath_build::whole;
 
 use serde_json::Value;
 
@@ -114,7 +115,7 @@ pub fn make(name: &str, dir: &Path) -> Result<Keys, String> {
     for (variable, vendor, signer) in VARIABLES {
         let list = signature_list(owner, &read(dir, &format!("{variable}.der"))?);
         let payload = dir.join(format!("{variable}.payload"));
-        fs::write(&payload, signed_bytes(variable, guid(vendor), time, &list))
+        whole::draft::write(&payload, signed_bytes(variable, guid(vendor), time, &list))
             .map_err(|e| format!("{}: {e}", payload.display()))?;
         openssl(
             dir,
@@ -134,7 +135,7 @@ pub fn make(name: &str, dir: &Path) -> Result<Keys, String> {
         )?;
         let auth = authenticated(time, &read(dir, &format!("{variable}.p7"))?, &list);
         let file = dir.join(format!("{variable}.auth"));
-        fs::write(&file, auth).map_err(|e| format!("{}: {e}", file.display()))?;
+        whole::draft::write(&file, auth).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     Ok(Keys {
         machine: archive(dir, &MACHINE_FILES)?,
@@ -254,11 +255,7 @@ impl Signer {
             match name.as_str() {
                 "db.key" | "db.crt" | "pcr.key" | "pcr.pem" => {
                     let path = dir.path().join(&name);
-                    fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .mode(0o600)
-                        .open(&path)
+                    whole::draft::create_private(&path)
                         .and_then(|mut file| file.write_all(&bytes))
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                     if name == "db.crt" {
@@ -304,7 +301,7 @@ impl Signer {
         command.arg("sign");
         for (section, bytes) in measured {
             let path = dir.join(format!("section.{section}"));
-            fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            whole::draft::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             command.arg(format!("--{section}={}", path.display()));
         }
         let output = command

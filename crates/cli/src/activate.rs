@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use wrath_build::store::STORE_DIR;
+use wrath_build::whole;
 use wrath_eval::Unit;
 use wrath_model::{Activation, Model};
 
@@ -45,7 +46,8 @@ const ACCOUNTS: [&str; 5] = ["passwd", "group", "shadow", "subuid", "subgid"];
 pub fn activate(system: &Path, mode: Mode, root: &Path) -> Result<(), String> {
     if matches!(mode, Mode::Boot | Mode::Switch | Mode::Install) {
         // Boot entries are on another filesystem, and can't be there before what they start.
-        wrath_build::store::on_disk(&root.join("wrath/store"))?;
+        let store = root.join("wrath/store");
+        whole::on_disk(&store).map_err(|e| format!("{}: {e}", store.display()))?;
     }
     if matches!(mode, Mode::Boot | Mode::Switch) {
         warn_of_new_measurements(root, system);
@@ -296,7 +298,8 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
     }
     write_replacing(&esp.join("loader/loader.conf"), &loader_conf, 0o644)?;
     remove_others(&entries, |name| {
-        name.starts_with("wrath-") && !written.contains(name)
+        // With a dot first, it's one that was being written as the power went.
+        name.trim_start_matches('.').starts_with("wrath-") && !written.contains(name)
     })?;
     sync_tree(&kernels)?;
     sync_tree(&esp.join("loader"))
@@ -330,7 +333,7 @@ fn seal_credentials(
             .arg(format!("--name={name}"))
             .arg(&from)
             .arg(&temporary))?;
-        fs::rename(&temporary, &sealed).map_err(|e| format!("{}: {e}", sealed.display()))?;
+        whole::file(&temporary, &sealed).map_err(|e| format!("{}: {e}", sealed.display()))?;
     }
     remove_others(dir, |file| {
         file.strip_suffix(".cred")
@@ -416,10 +419,7 @@ fn sign_loader(
     for target in targets {
         let temporary = target.with_extension("wrath-new");
         signer.sign(&source, &temporary)?;
-        fs::File::open(&temporary)
-            .and_then(|file| file.sync_all())
-            .and_then(|()| fs::rename(&temporary, &target))
-            .map_err(|e| format!("{}: {e}", target.display()))?;
+        whole::file(&temporary, &target).map_err(|e| format!("{}: {e}", target.display()))?;
     }
     fs::create_dir_all(esp.join("loader")).map_err(|e| format!("{}: {e}", esp.display()))?;
     write_replacing(&marker, signed, 0o644)
@@ -546,21 +546,13 @@ impl OnEsp {
                 let image = wrath_build::uki::assemble(&read(stub)?, &parts)
                     .map_err(|e| format!("{}: {e}", stub.display()))?;
                 let Some(signer) = signer else {
-                    let temporary = at.with_extension("wrath-new");
-                    let written = fs::write(&temporary, image)
-                        .and_then(|()| fs::File::open(&temporary)?.sync_all());
-                    if let Err(e) = written {
-                        let _ = fs::remove_file(&temporary);
-                        return Err(format!("{}: {e}", at.display()));
-                    }
-                    return fs::rename(&temporary, &at)
-                        .map_err(|e| format!("{}: {e}", at.display()));
+                    return write_replacing(&at, image, 0o644);
                 };
                 // Signed off the ESP, so only the signed image takes room there, as `fitting`
                 // counts it.
                 let (unsigned, signed) =
                     (signer.scratch("unsigned.efi"), signer.scratch("signed.efi"));
-                let written = fs::write(&unsigned, image)
+                let written = whole::draft::write(&unsigned, image)
                     .map_err(|e| format!("{}: {e}", unsigned.display()))
                     .and_then(|()| signer.sign(&unsigned, &signed))
                     .and_then(|()| copy_replacing(&signed, &at));
@@ -839,19 +831,8 @@ fn inside(root: &Path, link: &Path) -> PathBuf {
 }
 
 fn copy_replacing(from: &Path, to: &Path) -> Result<(), String> {
-    let temporary = to.with_extension("wrath-new");
-    // A copy that fails, such as on a full ESP, leaves nothing behind to fill it.
-    // It's on disk before it takes the name, so a power cut never leaves a short file there.
-    let copied = fs::copy(from, &temporary).and_then(|_| fs::File::open(&temporary)?.sync_all());
-    if let Err(e) = copied {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!(
-            "copying {} to {}: {e}",
-            from.display(),
-            to.display()
-        ));
-    }
-    fs::rename(&temporary, to).map_err(|e| format!("{}: {e}", to.display()))
+    whole::copy(from, to)
+        .map_err(|e| format!("copying {} to {}: {e}", from.display(), to.display()))
 }
 
 /// Removes the files in `dir` whose names `unwanted` says.
@@ -1033,7 +1014,7 @@ impl Steps {
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
-        let _ = fs::write(&path, text);
+        let _ = whole::write(&path, text);
     }
 }
 
@@ -1103,7 +1084,7 @@ fn record(root: &Path, system: &Path, from: Option<PathBuf>, switched: &Result<(
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let _ = fs::write(path, text);
+    let _ = whole::write(&path, text);
 }
 
 fn switch(root: &Path, system: &Path) -> Result<(), String> {
@@ -1503,7 +1484,7 @@ fn make_wrappers(root: &Path, system: &Path, model: &Model) -> Result<Vec<String
             None => PathBuf::from(&wrapper.source),
         };
         let path = dir.join(name);
-        let made = fs::copy(&source, &path)
+        let made = whole::draft::copy(&source, &path)
             .map_err(|e| format!("{}: {e}", source.display()))
             .and_then(|_| {
                 std::os::unix::fs::chown(
@@ -1684,18 +1665,11 @@ fn merge_accounts(current: &str, old: &str, new: &str, keep_passwords: bool) -> 
 
 /// Makes `link` point at `target`, replacing what's there in one step.
 pub(crate) fn replace_link(target: &Path, link: &Path) -> Result<(), String> {
-    let temporary = link.with_extension("wrath-new");
-    let _ = fs::remove_file(&temporary);
-    symlink(target, &temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
-    fs::rename(&temporary, link).map_err(|e| format!("{}: {e}", link.display()))
+    whole::link(target, link).map_err(|e| format!("{}: {e}", link.display()))
 }
 
 fn write_replacing(path: &Path, text: impl AsRef<[u8]>, mode: u32) -> Result<(), String> {
-    let temporary = path.with_extension("wrath-new");
-    fs::write(&temporary, text).map_err(|e| format!("{}: {e}", temporary.display()))?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))
-        .map_err(|e| format!("{}: {e}", temporary.display()))?;
-    fs::rename(&temporary, path).map_err(|e| format!("{}: {e}", path.display()))
+    whole::replace(path, text, mode).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn systemctl(verb: &str, units: &BTreeSet<String>) -> Result<(), String> {
@@ -1722,6 +1696,8 @@ fn run(command: &mut Command) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use super::*;
 
     #[test]

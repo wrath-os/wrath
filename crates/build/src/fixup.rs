@@ -62,7 +62,7 @@ pub(crate) fn replace_contents(path: &Path, bytes: &[u8]) -> Result<(), String> 
         .permissions()
         .mode();
     fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o200)).map_err(with_path(path))?;
-    fs::write(path, bytes).map_err(with_path(path))?;
+    crate::whole::draft::write(path, bytes).map_err(with_path(path))?;
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(with_path(path))
 }
 
@@ -252,7 +252,8 @@ pub(crate) fn run(
     fix_files: bool,
 ) -> Result<(), String> {
     fix(lab, package, prepared, built, fix_files)?;
-    finish(lab, package, &prepared.out, built)
+    let placed = place(lab, package, &prepared.out)?;
+    record(lab, package, &prepared.out, placed, built)
 }
 
 /// [`run`] but for moving the package: what's done to its files where the build left them.
@@ -269,20 +270,19 @@ pub(crate) fn fix(
     }
     Ok(())
 }
+
+/// Where a finished package is: the outputs of one that moved to its content addresses.
+pub(crate) struct Placed(Option<split::Outputs>);
+
 /// Moves a finished package to its content addresses, so what's built next is keyed on what this
-/// one really produced, and records them. Boot packages stay where they were built.
-pub(crate) fn finish(
-    lab: &Lab,
-    package: &Package,
-    out: &StorePath,
-    built: &mut Built,
-) -> Result<(), String> {
-    let moved = content_addressed(package);
-    let fixed = fixed_record(lab, out, moved);
-    let dir = fixed.parent().expect("a record is in a directory");
-    fs::create_dir_all(dir).map_err(with_path(dir))?;
-    if !moved {
-        return fs::write(&fixed, "").map_err(with_path(&fixed));
+/// one really produced. Boot packages stay where they were built. Either way its files have their
+/// times and are on the disk after. Only its own files change, so other builds go on meanwhile.
+pub(crate) fn place(lab: &Lab, package: &Package, out: &StorePath) -> Result<Placed, String> {
+    if !content_addressed(package) {
+        let built = lab.on_host(out);
+        crate::store::settle_times(&built)?;
+        crate::whole::on_disk(&built).map_err(with_path(&built))?;
+        return Ok(Placed(None));
     }
     let (outputs, whole) = place_outputs(lab, package, out)?;
     for path in outputs.values() {
@@ -291,6 +291,23 @@ pub(crate) fn finish(
     if let Some(reason) = whole {
         note_whole(lab, package, &reason)?;
     }
+    Ok(Placed(Some(outputs)))
+}
+
+/// Records where `package`, built at `out`, was [`place`]d.
+pub(crate) fn record(
+    lab: &Lab,
+    package: &Package,
+    out: &StorePath,
+    placed: Placed,
+    built: &mut Built,
+) -> Result<(), String> {
+    let fixed = fixed_record(lab, out, placed.0.is_some());
+    let dir = fixed.parent().expect("a record is in a directory");
+    fs::create_dir_all(dir).map_err(with_path(dir))?;
+    let Some(outputs) = placed.0 else {
+        return crate::whole::write(&fixed, "").map_err(with_path(&fixed));
+    };
     let record = outputs
         .iter()
         .map(|(class, path)| format!("{}={}", class.name(), path.hash()))
@@ -306,7 +323,7 @@ pub(crate) fn finish(
             package.id
         ),
     }
-    fs::write(&fixed, &record).map_err(with_path(&fixed))
+    crate::whole::write(&fixed, &record).map_err(with_path(&fixed))
 }
 
 /// The error for a package whose headers include ones from dependencies it doesn't bring along.
@@ -355,11 +372,7 @@ pub(crate) fn place_outputs(
 /// Records that a package stayed whole, and why.
 fn note_whole(lab: &Lab, package: &Package, reason: &str) -> Result<(), String> {
     let path = logs_dir(lab).join("whole.txt");
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(with_path(&path))?;
+    let mut file = crate::whole::draft::append(&path).map_err(with_path(&path))?;
     writeln!(file, "{} {reason}", package.id).map_err(with_path(&path))
 }
 
@@ -385,11 +398,7 @@ fn note_files(
         .collect();
     eprintln!("warning: `{}` {says} {}", package.id, names.join(", "));
     let path = logs_dir(lab).join(name);
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(with_path(&path))?;
+    let mut file = crate::whole::draft::append(&path).map_err(with_path(&path))?;
     writeln!(file, "{} {}", package.id, names.join(" ")).map_err(with_path(&path))
 }
 

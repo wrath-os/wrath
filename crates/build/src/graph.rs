@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
@@ -20,6 +19,7 @@ use crate::initrd;
 use crate::sandbox;
 use crate::split;
 use crate::store::{Lab, STORE_DIR, StorePath, hex, is_entry, with_path};
+use crate::whole;
 
 fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))[..40].to_owned()
@@ -109,21 +109,24 @@ pub struct PackageRef {
 
 pub type Packages = BTreeMap<String, PackageRef>;
 
-struct Objects(PathBuf);
+struct Objects {
+    dir: PathBuf,
+    /// Whether they're there for longer than this run.
+    kept: bool,
+}
 
 impl Objects {
-    /// Keeps `bytes` under their hash, written whole or not at all: a crash midway leaves a
-    /// temporary file, never a short object under the hash.
+    /// Keeps `bytes` under their hash.
     fn put(&self, bytes: &[u8]) -> Result<String, String> {
         let hash = digest(bytes);
-        let path = self.0.join(&hash);
+        let path = self.dir.join(&hash);
         if !path.exists() {
-            let partial = self.0.join(format!("{hash}.tmp{}", std::process::id()));
-            let mut file = fs::File::create(&partial).map_err(with_path(&partial))?;
-            file.write_all(bytes)
-                .and_then(|()| file.sync_all())
-                .map_err(with_path(&partial))?;
-            fs::rename(&partial, &path).map_err(with_path(&path))?;
+            let written = if self.kept {
+                whole::write(&path, bytes)
+            } else {
+                whole::draft::write(&path, bytes)
+            };
+            written.map_err(with_path(&path))?;
         }
         Ok(hash)
     }
@@ -131,7 +134,7 @@ impl Objects {
     /// Whether every file in `entries` has its object here.
     fn hold(&self, entries: &Entries) -> bool {
         entries.values().all(|entry| match entry {
-            Entry::File { object, .. } => self.0.join(object).is_file(),
+            Entry::File { object, .. } => self.dir.join(object).is_file(),
             Entry::Link { .. } => true,
         })
     }
@@ -535,7 +538,7 @@ fn run_index(
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(with_path(parent))?;
         }
-        fs::copy(file, &to).map_err(with_path(file))?;
+        whole::draft::copy(file, &to).map_err(with_path(file))?;
     }
     let mut words = run.split_whitespace();
     let program = words
@@ -623,7 +626,10 @@ pub fn home_tree(
     packages: &Packages,
 ) -> Result<(Value, Map<String, Value>), String> {
     let lab = Lab::new(work);
-    let objects = Objects(scratch.to_path_buf());
+    let objects = Objects {
+        dir: scratch.to_path_buf(),
+        kept: false,
+    };
     let mut skipped = Vec::new();
     let actions = home_actions(&lab, user, home, &[], &mut skipped, packages)?;
     if let Some(missing) = skipped.first() {
@@ -650,7 +656,7 @@ pub fn home_tree(
     let mut texts = Map::new();
     for entry in entries.values() {
         if let Entry::File { object, .. } = entry {
-            let file = objects.0.join(object);
+            let file = objects.dir.join(object);
             let text = fs::read_to_string(&file).map_err(with_path(&file))?;
             texts.insert(object.clone(), json!(text));
         }
@@ -2199,8 +2205,7 @@ fn kernel_modules(lab: &Lab, packages: &Packages, extra: &[&str]) -> Result<Stor
     let path = StorePath::from_hash(&hex(&hasher.finalize())[..40]);
     let stored = lab.on_host(&path);
     if !stored.exists() {
-        crate::store::on_disk(&tree)?;
-        fs::rename(&tree, &stored).map_err(with_path(&stored))?;
+        whole::tree(&tree, &stored).map_err(with_path(&stored))?;
     }
     chain::remove(&dir)?;
     Ok(path)
@@ -2220,7 +2225,7 @@ fn merge_tree(from: &Path, to: &Path, id: &str) -> Result<(), String> {
                 target.display()
             ));
         } else {
-            fs::copy(entry.path(), &target).map_err(with_path(&target))?;
+            whole::draft::copy(entry.path(), &target).map_err(with_path(&target))?;
         }
     }
     Ok(())
@@ -2282,7 +2287,7 @@ fn foreign_files<'a>(
             }
             let build = dir.join("build");
             fs::create_dir_all(&build).map_err(with_path(&build))?;
-            fs::write(build.join("ld.so.conf"), conf).map_err(with_path(&build))?;
+            whole::draft::write(build.join("ld.so.conf"), conf).map_err(with_path(&build))?;
             let log = dir.join("log");
             let argv = vec![
                 format!("{}/bin/ldconfig", glibc.inside()),
@@ -2520,7 +2525,7 @@ fn boot_files<'a>(
             let directory = lab.on_host(&path);
             fs::create_dir_all(&directory).map_err(with_path(&directory))?;
             let file = directory.join("initrd");
-            fs::write(&file, compressed).map_err(with_path(&file))?;
+            whole::write(&file, compressed).map_err(with_path(&file))?;
             let link = |target: String| Entry::Link { target };
             Ok(BTreeMap::from([
                 (
@@ -2707,16 +2712,15 @@ fn materialize(
         }
         match entry {
             Entry::File { mode, object } => {
-                let from = objects.0.join(object);
-                fs::copy(&from, &file).map_err(with_path(&from))?;
+                let from = objects.dir.join(object);
+                whole::draft::copy(&from, &file).map_err(with_path(&from))?;
                 fs::set_permissions(&file, fs::Permissions::from_mode(*mode))
                     .map_err(with_path(&file))?;
             }
             Entry::Link { target } => symlink(target, &file).map_err(with_path(&file))?,
         }
     }
-    crate::store::on_disk(&temporary)?;
-    fs::rename(&temporary, &destination).map_err(with_path(&destination))?;
+    whole::tree(&temporary, &destination).map_err(with_path(&destination))?;
     Ok(true)
 }
 
@@ -2749,7 +2753,10 @@ pub fn store_tree(
     let lab = Lab::new(work);
     let held = lab.work.join(format!("e2e/stored.{}", std::process::id()));
     chain::fresh(&held)?;
-    let stored = Objects(held.clone());
+    let stored = Objects {
+        dir: held.clone(),
+        kept: false,
+    };
     let put = entries.values().try_for_each(|entry| match entry {
         Entry::File { object, .. } => {
             let text = objects[object].as_str().unwrap_or_default();
@@ -2847,7 +2854,7 @@ fn check_tree(entries: &Entries, objects: &Map<String, Value>) -> Result<(), Str
 /// Runs what isn't known yet, then puts the generation together. All in one transaction.
 fn realise(lab: &Lab, db: &mut Db, actions: Vec<Action>) -> Result<Outcome, String> {
     let objects = objects_of(lab);
-    fs::create_dir_all(&objects.0).map_err(with_path(&objects.0))?;
+    fs::create_dir_all(&objects.dir).map_err(with_path(&objects.dir))?;
     let tx = db.0.transaction().map_err(sql)?;
     let total = actions.len() + 1;
     let (mut ran, mut merged) = (0, Entries::new());
@@ -2953,7 +2960,10 @@ fn packages_in(record: &Value, found: &mut BTreeSet<String>) {
 }
 
 fn objects_of(lab: &Lab) -> Objects {
-    Objects(lab.work.join("e2e/objects"))
+    Objects {
+        dir: lab.work.join("e2e/objects"),
+        kept: true,
+    }
 }
 
 fn db_path(lab: &Lab) -> PathBuf {
@@ -5338,7 +5348,7 @@ mod tests {
                 assert!(!text.contains("files./etc/web.conf"), "{text}");
             }
         }
-        for entry in fs::read_dir(&objects_of(&lab).0).unwrap() {
+        for entry in fs::read_dir(&objects_of(&lab).dir).unwrap() {
             let text = fs::read_to_string(entry.unwrap().path()).unwrap();
             assert!(!text.contains("files./etc/web.conf"), "{text}");
         }
@@ -5349,7 +5359,7 @@ mod tests {
         let (_dir, lab, packages) = setup();
         let mut db = Db::open(&db_path(&lab)).unwrap();
         let first = realised(&lab, &mut db, &packages, &model(80, false));
-        let objects = objects_of(&lab).0;
+        let objects = objects_of(&lab).dir;
         let lost: Vec<PathBuf> = fs::read_dir(&objects)
             .unwrap()
             .map(|entry| entry.unwrap().path())

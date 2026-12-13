@@ -1,5 +1,7 @@
 //! The gate for step 1: a step sees only what it declares, and can't reach the network.
 
+#![allow(clippy::disallowed_methods, reason = "tests lose no power")]
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{TcpListener, TcpStream};

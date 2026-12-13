@@ -9,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wrath_build::whole;
 use wrath_eval::Value;
 use wrath_model::Model;
 
@@ -114,9 +115,7 @@ fn say(result: Result<(), String>) {
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    fs::copy(from, to)
-        .map(|_| ())
-        .map_err(|e| format!("{}: {e}", to.display()))
+    whole::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 fn ok(command: &mut Command, what: &str) -> Result<(), String> {
@@ -217,7 +216,7 @@ impl Places<'_> {
             fs::remove_file(&target).map_err(|e| format!("{}: {e}", target.display()))?;
         }
         if !target.exists() {
-            fs::File::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+            whole::draft::create(&target).map_err(|e| format!("{}: {e}", target.display()))?;
         }
         self.bind(&source, &target)
     }
@@ -233,9 +232,8 @@ fn first_machine_id(keep: &Path) -> Result<(), String> {
     make_dirs(keep, file.parent().expect("the id is in /etc"), None)?;
     let uuid = fs::read_to_string("/proc/sys/kernel/random/uuid")
         .map_err(|e| format!("making a machine id: {e}"))?;
-    fs::write(&file, format!("{}\n", uuid.trim().replace('-', "")))
-        .and_then(|()| fs::set_permissions(&file, fs::Permissions::from_mode(0o444)))
-        .map_err(|e| format!("{}: {e}", file.display()))
+    let id = format!("{}\n", uuid.trim().replace('-', ""));
+    whole::replace(&file, id, 0o444).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 impl State {

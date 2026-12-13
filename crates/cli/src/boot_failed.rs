@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use serde_json::json;
+use wrath_build::whole;
 
 use crate::switching::Generation;
 
@@ -113,7 +114,7 @@ pub fn record(root: &Path, failed: BootFailed, runs: u32, at: String) -> Result<
         ..failed
     };
     let path = root.join(RECORD);
-    std::fs::write(&path, failed.to_json().to_string() + "\n")
+    whole::write(&path, failed.to_json().to_string() + "\n")
         .map_err(|e| format!("{}: {e}", path.display()))?;
     crate::notice::set(root, NOTICE, Some(&failed.to_string()))
 }
