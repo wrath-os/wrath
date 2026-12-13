@@ -1,0 +1,7 @@
+include = ["../native-cluster-workers/node.toml"]
+
+[system]
+hostname = "w3"
+
+[networking.networks.lan]
+addresses = ["10.88.0.13/24"]

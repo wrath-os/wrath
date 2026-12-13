@@ -1,0 +1,82 @@
+# What the machines of a cluster with three workers share. Two of those may upgrade at once, and
+# one may fail. The secrets were made for tests only, and so was the key that opens them.
+packages = ["curl", "jq"]
+
+[system]
+secret_identities = ["/run/system/etc/wrath-test/identity.txt"]
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[files."/etc/wrath-test/identity.txt"]
+text = "AGE-SECRET-KEY-1230EQ7RDPZ24LFM247UGU3MZGZF53CX20QMC8VQUEFE0MMGE5HHS0UY6A7\n"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+
+[services.kubernetes]
+enable = true
+cluster = "four"
+version = "1.37"
+node_networks = ["10.88.0.0/24"]
+control_planes = { cp1 = "10.88.0.1" }
+workloads = true
+upgrades = { workers = 2, failed = 1 }
+
+[secrets.kubernetes-node]
+file = "../native-cluster/secrets/kubernetes-node.age"
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "*-01-01"
+
+[units."wrath-upgrade.service.d/test.conf"]
+Service = { Environment = "WRATH_GRAPES=/run/system/grapes", RestartSec = 3 }
+
+# What each upgrades to, with its own name, address and key filled in by the scenario. What changes
+# is an option of the kubelet, which restarts it.
+[files."/etc/next.toml"]
+text = '''
+packages = ["curl", "jq"]
+
+[system]
+hostname = "NAME"
+secret_identities = ["/run/system/etc/wrath-test/identity.txt"]
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[files."/etc/wrath-test/identity.txt"]
+text = "IDENTITY\n"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+addresses = ["ADDRESS/24"]
+
+[services.kubernetes]
+enable = true
+cluster = "four"
+version = "1.37"
+node_networks = ["10.88.0.0/24"]
+control_planes = { cp1 = "10.88.0.1" }
+workloads = true
+upgrades = { workers = 2, failed = 1 }
+kubelet = { maxPods = 99 }
+
+[secrets.kubernetes-node]
+file = "../native-cluster/secrets/kubernetes-node.age"
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "*-01-01"
+
+[units."wrath-upgrade.service.d/test.conf"]
+Service = { Environment = "WRATH_GRAPES=/run/system/grapes", RestartSec = 3 }
+
+# So a turn lasts long enough for another worker's to begin.
+[units."kubelet.service.d/slow.conf"]
+Service = { ExecStartPre = "/run/system/bin/sleep 40", TimeoutStartSec = 300 }
+
+[units."test-agent.service"]
+Unit.X-RestartIfChanged = "false"
+Service = { ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"
+'''
