@@ -107,6 +107,9 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
                  by setarch from util-linux, so both need to be installed"
         )
     })?;
+    // When memory runs out, a build goes before anything else the machine does. Where the kernel
+    // doesn't take it, it goes by size as everything does.
+    let _ = fs::write(format!("/proc/{}/oom_score_adj", child.id()), "800");
     let output = Output {
         log,
         last: Arc::new(Mutex::new(Instant::now())),

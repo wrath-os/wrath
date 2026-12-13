@@ -629,6 +629,25 @@ fn slots(cores: usize) -> usize {
         .max(1)
 }
 
+/// How often a build held back for memory is tried again.
+const MEMORY_POLL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Whether programs here have spent a tenth of the last ten seconds waiting for memory, when
+/// another build would only make them all slower.
+fn short_of_memory() -> bool {
+    let pressure = fs::read_to_string("/proc/pressure/memory").unwrap_or_default();
+    waited_for_memory(&pressure).is_some_and(|percent| percent > 10.0)
+}
+
+/// The share of the last ten seconds some program waited, in percent, as the kernel's `pressure`
+/// file says it.
+fn waited_for_memory(pressure: &str) -> Option<f64> {
+    let some = pressure
+        .lines()
+        .find_map(|line| line.strip_prefix("some avg10="))?;
+    some.split(' ').next()?.parse().ok()
+}
+
 /// [`build_and_finish`] for builds running side by side: what's built and the sources are
 /// shared, and held only while a build is worked out and while it's finished, never while it
 /// runs. It runs `jobs` jobs at once.
@@ -705,10 +724,11 @@ pub(crate) fn unknown(wanted: &[&str], ids: &BTreeSet<String>) -> Result<(), Str
 }
 
 /// Builds `packages`, given in an order where each comes after what it needs, with `build`: each
-/// starts as soon as what it needs among them is built, up to `slots` at once. `build` is told how
-/// many are running with it. One that fails doesn't stop the others: what doesn't need it is
-/// still built, so a run shows every failure at once, and what needs it is skipped. The error
-/// lists the failures, in the order given, and how many packages waited on them.
+/// starts as soon as what it needs among them is built, up to `slots` at once and only one while
+/// programs wait for memory. `build` is told how many are running with it. One that fails doesn't
+/// stop the others: what doesn't need it is still built, so a run shows every failure at once, and
+/// what needs it is skipped. The error lists the failures, in the order given, and how many
+/// packages waited on them.
 fn carry_on(
     packages: Vec<Package>,
     slots: usize,
@@ -738,7 +758,9 @@ fn carry_on(
                 if needs[index].iter().any(|dep| broken.contains(dep)) {
                     broken.insert(package.id.clone());
                     skipped += 1;
-                } else if running < slots.max(1) && needs[index].is_subset(&built) {
+                } else if needs[index].is_subset(&built)
+                    && (running == 0 || running < slots && !short_of_memory())
+                {
                     running += 1;
                     let (sender, build) = (sender.clone(), &build);
                     scope.spawn(move || {
@@ -753,8 +775,9 @@ fn carry_on(
             if running == 0 {
                 break;
             }
-            let Ok((index, result)) = results.recv() else {
-                break;
+            // Now and then memory is looked at again, when it's what held a build back.
+            let Ok((index, result)) = results.recv_timeout(MEMORY_POLL) else {
+                continue;
             };
             running -= 1;
             match result {
@@ -818,6 +841,14 @@ pub(crate) fn build_and_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_long_programs_waited_for_memory_is_read_from_what_the_kernel_says() {
+        let pressure = "some avg10=12.50 avg60=0.03 avg300=0.00 total=44129853\n\
+                        full avg10=0.14 avg60=0.03 avg300=0.00 total=40559775\n";
+        assert_eq!(waited_for_memory(pressure), Some(12.5));
+        assert_eq!(waited_for_memory(""), None, "a kernel that doesn't say");
+    }
 
     #[test]
     fn build_logs_left_in_any_output_are_found_and_nothing_else() {

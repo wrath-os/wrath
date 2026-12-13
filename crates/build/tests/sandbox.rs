@@ -216,6 +216,12 @@ fn a_step_writes_only_its_output_and_build_directory() {
 }
 
 #[test]
+fn a_step_goes_first_when_memory_runs_out() {
+    let fixture = Fixture::new();
+    assert_eq!(fixture.output("cat /proc/self/oom_score_adj"), "800\n");
+}
+
+#[test]
 fn a_failing_step_is_recorded_with_its_exit_code() {
     let fixture = Fixture::new();
     let step = fixture.step("exit 3");
