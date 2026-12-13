@@ -32,6 +32,10 @@ pub fn image(
     work: &Path,
     out: &Path,
 ) -> Result<(), String> {
+    // Another command may be making an image in `work` too, so this waits for it.
+    let waits = work.with_extension("lock");
+    let turn = fs::File::create(&waits).map_err(with_path(&waits))?;
+    turn.lock().map_err(with_path(&waits))?;
     fresh(work)?;
     let root = work.join("root");
     let esp = work.join("esp");
