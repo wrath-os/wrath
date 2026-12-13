@@ -152,6 +152,29 @@ fails to come back, and the rest wait.
 
 - A boot that falls back to the older generation (0045) after the whole cluster moved up a minor
   version would start an API server older than what etcd holds. That needs fleet.md's floors.
-- Large clusters. One worker at a time is slow with a hundred; an option for how many can come when
-  someone has one.
+- Large clusters, below.
 - A plain `reboot` asks no guard. The kubelet tells pods to stop, and etcd isn't checked.
+
+## Large clusters
+
+Nobody has one yet, and nothing here is built. It's written down so that what is built leaves room
+for thousands of nodes.
+
+- Control planes always go one at a time. Workers get several turns at once, as a number or a share
+  of a pool, and a limit on how many may have failed before the rest wait. One turn and no failures
+  stay the default.
+- With many nodes asking, one ConfigMap is a place to queue. A small controller in the cluster can
+  hand out the turns instead, by pool and zone. It only says who may go: nodes upgrade themselves
+  as now, so it has no access to any machine, and when it's gone upgrades wait and nothing else
+  does. So a node should only ever ask for its turn and give it up, and not depend on how that's
+  decided.
+- A node should cost the API little when nothing changes. Its report every 30 seconds reads a
+  ConfigMap, which has to become a watch or a slower look.
+- Machines alike in all but name and address should share one evaluation and one build, and many
+  fetching at once need caches near them.
+- etcd doesn't get faster with more members. A large cluster needs it on machines of its own, so
+  holding the state and answering the API have to be possible apart.
+- The default pod network is for small clusters. Larger ones bring their own.
+
+Databases and replicated disks stay at a handful of members, or grow as many such groups, so one at
+a time is enough for them.
