@@ -1,6 +1,6 @@
 # 0059: Kubernetes nodes
 
-Status: proposed, 2026-12-13.
+Status: accepted, 2026-12-14; built. 0060 added guards and upgrading in order.
 
 ## Context
 
@@ -155,14 +155,25 @@ it took the hardware clock for a broken one and set it back at every boot.
 
 ## Open
 
-- Guards. Nothing drains a node before a reboot, or holds a control plane's reboot until etcd has
-  quorum, until fleet.md's guards exist.
-- Upgrading in order: control planes one at a time, then workers. Today that's the order you
-  apply in.
+Before a cluster has nodes that aren't fully trusted:
+
 - Kubelets' serving certificates are self-signed, so the API server doesn't check them; approving
   them needs something that knows which machine is which.
 - The join token lets a node join under any name. Binding a kubelet's certificate to the
   machine's host key or starmole identity would close that.
+
+Before a cluster holds anything that has to stay secret for years:
+
+- The cluster's keys are encrypted to X25519 and SSH keys, which aren't post-quantum. Whoever copied
+  the encrypted files can decrypt them if those keys are broken later, and encrypting them again
+  doesn't help with copies. Secrets need post-quantum recipients, for this module and every other.
+- Nothing replaces a cluster's keys while it runs: the CAs, the service account key, the key that
+  encrypts Secrets in etcd and the join token. Changing who can decrypt them isn't enough once
+  they may have leaked.
+
+Later:
+
+- A plain `reboot` asks no guard, so it neither drains the node nor checks etcd.
 - Nodes ask any API server that accepts connections, also one whose own etcd is down, which
   answers with errors. haproxy can't ask `/readyz` without a certificate, and checking etcd's port
   would mean opening it to workers.
