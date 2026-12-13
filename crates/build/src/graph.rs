@@ -107,6 +107,14 @@ pub struct PackageRef {
     pub outputs: Vec<StorePath>,
 }
 
+impl PackageRef {
+    /// Where a system finds its files: its main output, then the others it can run.
+    fn places(&self) -> impl Iterator<Item = &StorePath> {
+        let others = self.outputs.iter().filter(|output| **output != self.path);
+        std::iter::once(&self.path).chain(others)
+    }
+}
+
 pub type Packages = BTreeMap<String, PackageRef>;
 
 struct Objects {
@@ -149,18 +157,25 @@ struct Action<'a> {
 }
 
 /// An action's record, its key's text: `record` given `ids` by their paths, with the code that
-/// lowers it.
+/// lowers it and a hash of every output of `ids`, as a library can change where its package's main
+/// output doesn't.
 fn action_records(
     ids: &[&str],
     packages: &Packages,
     record: impl Fn(Value) -> Value,
 ) -> Result<Value, String> {
     let mut paths = Map::new();
+    let mut outputs = String::new();
     for id in ids {
-        paths.insert((*id).to_owned(), json!(package(packages, id)?.path.hash()));
+        let package = package(packages, id)?;
+        paths.insert((*id).to_owned(), json!(package.path.hash()));
+        for output in package.places() {
+            outputs.push_str(&format!("{id} {}\n", output.hash()));
+        }
     }
     let mut record = record(Value::Object(paths));
     if let Some(fields) = record.as_object_mut() {
+        fields.insert("outputs_hash".to_owned(), json!(digest(outputs.as_bytes())));
         fields.insert("lowering".to_owned(), json!(lowering()));
     }
     Ok(record)
@@ -288,13 +303,7 @@ fn linked(
     entries: &mut Entries,
 ) -> Result<(), String> {
     let merged = MERGED_TREES.contains(&dir);
-    let roots = std::iter::once(&package.path).chain(
-        package
-            .outputs
-            .iter()
-            .filter(|output| **output != package.path),
-    );
-    for root in roots {
+    for root in package.places() {
         let source = lab.on_host(root).join(dir);
         let names = if merged {
             tree_files(&source)
@@ -367,13 +376,64 @@ fn sharing<'a>(
             reached.extend(chain::runtime_closure(lab, output)?);
         }
     }
-    Ok(packages
+    let sharing: Vec<&str> = packages
         .iter()
         .filter(|(id, package)| {
             named.contains(&id.as_str()) || package.outputs.iter().any(|o| reached.contains(o))
         })
         .map(|(id, _)| id.as_str())
-        .collect())
+        .collect();
+    // Where only a package's library runs, nothing refers to the output with its data.
+    let mut shared = Vec::new();
+    for id in &sharing {
+        let outputs = &package(packages, id)?.outputs;
+        let lacking = outputs
+            .iter()
+            .filter(|output| crate::cache::lacks_shared(lab, output, UNMERGED));
+        shared.extend(lacking.map(|output| (*id, output)));
+    }
+    bring(lab, &shared, packages)?;
+    Ok(sharing)
+}
+
+/// Brings what a system reads into the store: each of `used`, a package and an output of it, with
+/// what that refers to. What a system has mustn't depend on what the store had before, so an output
+/// known to hold files that no cache gives is an error.
+fn bring(lab: &Lab, used: &[(&str, &StorePath)], packages: &Packages) -> Result<(), String> {
+    let found = used.iter().map(|(_, output)| *output);
+    chain::fetch_closures(lab, found.filter(|output| there(lab, output)))?;
+    for (id, output) in used {
+        if !crate::cache::lacks_files(lab, output) {
+            continue;
+        }
+        // Nothing traced it, so the caches are asked for it by its name.
+        crate::cache::materialize(lab, output)?;
+        if !lab.on_host(output).exists() {
+            let unreachable: Vec<String> = crate::cache::asked()
+                .into_iter()
+                .filter_map(|(cache, down)| down.then_some(cache))
+                .collect();
+            return Err(not_brought(lab, id, package(packages, id)?, &unreachable));
+        }
+    }
+    Ok(())
+}
+
+/// Says that files of `package` are nowhere to be had, and forgets its build, so the next command
+/// builds it. With caches `unreachable`, one of them may still have the files, so the build stays.
+fn not_brought(lab: &Lab, id: &str, package: &PackageRef, unreachable: &[String]) -> String {
+    let missing = format!("the system uses files of `{id}` that aren't in the store");
+    if !unreachable.is_empty() {
+        return format!(
+            "{missing}, and {} can't be reached; try again when it can",
+            unreachable.join(", ")
+        );
+    }
+    let key = StorePath::from_hash(&package.key);
+    for moved in [true, false] {
+        let _ = fs::remove_file(crate::fixup::fixed_record(lab, &key, moved));
+    }
+    format!("{missing} or a cache in use; `{id}` is built the next time instead")
 }
 
 /// Whether two links into the store name files with the same contents.
@@ -428,9 +488,11 @@ fn links<'a>(
 fn unmet_needs(lab: &Lab, model: &Value, sharing: &[&str], packages: &Packages) -> Vec<String> {
     let shipped = |path: &str| {
         sharing.iter().any(|id| {
-            packages
-                .get(*id)
-                .is_some_and(|package| lab.on_host(&package.path).join(path).exists())
+            packages.get(*id).is_some_and(|package| {
+                package
+                    .places()
+                    .any(|place| lab.on_host(place).join(path).exists())
+            })
         })
     };
     model["needs"]
@@ -449,7 +511,7 @@ fn unmet_needs(lab: &Lab, model: &Value, sharing: &[&str], packages: &Packages) 
 }
 
 /// The files under `from` of each of `ids` that has some, as (path under `from`, file on the
-/// host), the first package's where two have one, as merged links take it.
+/// host), the first package's where two have one, as [`linked`] takes them.
 fn index_inputs(
     lab: &Lab,
     ids: &[&str],
@@ -461,10 +523,12 @@ fn index_inputs(
         let Some(package) = packages.get(*id) else {
             continue;
         };
-        let root = lab.on_host(&package.path).join(from);
-        for name in tree_files(&root) {
-            let file = root.join(&name);
-            found.entry(name).or_insert(file);
+        for place in package.places() {
+            let root = lab.on_host(place).join(from);
+            for name in tree_files(&root) {
+                let file = root.join(&name);
+                found.entry(name).or_insert(file);
+            }
         }
     }
     found.into_iter().collect()
@@ -1286,7 +1350,7 @@ fn lower<'a>(
             let Some(package) = packages.get(*id) else {
                 continue;
             };
-            for output in package.outputs.iter().filter(|o| **o != package.path) {
+            for output in package.places().skip(1) {
                 if lab.on_host(output).join("share/dbus-1").join(dir).is_dir() {
                     let path = output.inside();
                     text.push_str(&format!(
@@ -1437,13 +1501,6 @@ fn lower<'a>(
             ],
             packages,
         )?,
-        links(
-            "packages",
-            lab,
-            sharing.clone(),
-            &[("share", "share")],
-            packages,
-        )?,
         links(base, lab, services.clone(), &system_layout(), packages)?,
         // systemd finds its own units; the others' join the system's.
         links(
@@ -1487,7 +1544,6 @@ fn lower<'a>(
             packages,
         )?);
     }
-    actions.extend(index_actions("packages", lab, &sharing, packages)?);
     if has_secrets(model)
         || model["templates"]
             .as_object()
@@ -1574,9 +1630,27 @@ fn lower<'a>(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
+    let mut used: Vec<(&str, &StorePath)> = Vec::new();
     if !foreign.is_empty() {
+        for id in &foreign {
+            for output in package(packages, id)?.places() {
+                if crate::cache::has_dir(lab, output, "lib")? {
+                    used.push((id, output));
+                }
+            }
+        }
         actions.push(foreign_files(lab, foreign, packages)?);
     }
+    used.extend(
+        packages_used(&actions, packages)
+            .into_iter()
+            .map(|(id, package)| (id, &package.path)),
+    );
+    bring(lab, &used, packages)?;
+    // After those, as what's only shared may lack an output with nothing to share.
+    actions.extend(index_actions("packages", lab, &sharing, packages)?);
+    let share = [("share", "share")];
+    actions.push(links("packages", lab, sharing, &share, packages)?);
     let keys = built_from(&actions, packages);
     actions.push(text("model", PACKAGE_KEYS, 0o644, keys, &[], packages)?);
     Ok(Lowered {
@@ -1700,13 +1774,25 @@ fn installed_into(unit: &str) -> Vec<String> {
 /// newer wrath rebuilds, whether its recipes changed or how it builds did.
 pub const PACKAGE_KEYS: &str = "etc/wrath/packages.json";
 
-/// The packages `actions` use, with their keys, as [`PACKAGE_KEYS`] holds them.
-fn built_from(actions: &[Action<'_>], packages: &Packages) -> String {
-    let used: BTreeMap<&str, &str> = actions
+/// The packages `actions` use, by their ids.
+fn packages_used<'a>(
+    actions: &[Action<'_>],
+    packages: &'a Packages,
+) -> BTreeMap<&'a str, &'a PackageRef> {
+    actions
         .iter()
         .filter_map(|action| action.record["deps"].as_object())
         .flat_map(Map::keys)
-        .filter_map(|id| Some((id.as_str(), packages.get(id)?.key.as_str())))
+        .filter_map(|id| packages.get_key_value(id))
+        .map(|(id, package)| (id.as_str(), package))
+        .collect()
+}
+
+/// The packages `actions` use, with their keys, as [`PACKAGE_KEYS`] holds them.
+fn built_from(actions: &[Action<'_>], packages: &Packages) -> String {
+    let used: BTreeMap<&str, &str> = packages_used(actions, packages)
+        .into_iter()
+        .map(|(id, package)| (id, package.key.as_str()))
         .collect();
     let mut text = serde_json::to_string_pretty(&used).expect("a map of strings serializes");
     text.push('\n');
@@ -2278,7 +2364,7 @@ fn foreign_files<'a>(
             let mut conf = String::new();
             for id in &ids {
                 let package = package(packages, id)?;
-                for path in std::iter::once(&package.path).chain(&package.outputs) {
+                for path in package.places() {
                     if lab.on_host(path).join("lib").is_dir() {
                         conf.push_str(&format!("{}/lib\n", path.inside()));
                         inputs.extend(chain::runtime_closure(lab, path)?);
@@ -4877,6 +4963,139 @@ mod tests {
         assert_eq!(target, Path::new(&format!("{inside}/share/libweb/data")));
         assert!(fs::symlink_metadata(root.join("bin/libweb-tool")).is_err());
         assert!(fs::symlink_metadata(root.join("bin/web")).is_ok());
+    }
+
+    #[test]
+    fn data_a_system_shares_is_never_left_out_for_not_being_in_the_store() {
+        let (dir, lab, mut packages) = setup();
+        let data = with_libweb(&lab, &mut packages);
+        // What programs run is in an output of its own, and nothing refers to the one with data.
+        let library = fake(&lab, "libweb-lib", &[]);
+        let web = lab.on_host(&packages["web"].path).join("bin/web");
+        fs::write(web, format!("{}/lib/libweb.so\n", library.path.inside())).unwrap();
+        let libweb = packages.get_mut("libweb").unwrap();
+        libweb.outputs = vec![libweb.path.clone(), library.path];
+        let path = libweb.path.clone();
+        let model = model(80, false);
+        let lowered = |packages: &Packages| {
+            lower(&lab, &model, &Kept::plain(&model), packages).map(|lowered| lowered.actions.len())
+        };
+        assert!(lowered(&packages).is_ok());
+
+        crate::cache::keep_listing(&lab, &path).unwrap();
+        fs::rename(&data, dir.path().join("away")).unwrap();
+        let error = lowered(&packages).unwrap_err();
+        assert!(error.contains("files of `libweb`"), "{error}");
+
+        // One with only a manual has nothing to share, so a system does without it.
+        fs::create_dir_all(data.join("share/man/man1")).unwrap();
+        fs::remove_file(crate::cache::kept_listing(&lab, &path)).unwrap();
+        crate::cache::keep_listing(&lab, &path).unwrap();
+        fs::remove_dir_all(&data).unwrap();
+        assert!(lowered(&packages).is_ok());
+    }
+
+    /// Takes `path` out of the store, as where only its listing came with a system's records.
+    fn listed_only(lab: &Lab, path: &StorePath) {
+        assert!(crate::cache::keep_listing(lab, path).unwrap());
+        fs::remove_dir_all(lab.on_host(path)).unwrap();
+    }
+
+    fn lowered(lab: &Lab, packages: &Packages, model: &Value) -> Result<(), String> {
+        lower(lab, model, &Kept::plain(model), packages).map(|_| ())
+    }
+
+    #[test]
+    fn a_build_is_forgotten_only_when_every_cache_said_it_has_none_of_it() {
+        let (_dir, lab, packages) = setup();
+        let web = &packages["web"];
+        let record = crate::fixup::fixed_record(&lab, &StorePath::from_hash(&web.key), true);
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, "out=web").unwrap();
+        let error = not_brought(&lab, "web", web, &["https://cache".to_owned()]);
+        assert!(error.contains("https://cache can't be reached"), "{error}");
+        assert!(record.exists());
+        let error = not_brought(&lab, "web", web, &[]);
+        assert!(error.contains("built the next time"), "{error}");
+        assert!(!record.exists());
+    }
+
+    #[test]
+    fn a_named_package_known_but_not_in_the_store_is_never_left_out() {
+        let (_dir, lab, packages) = setup();
+        listed_only(&lab, &packages["web"].path);
+        let mut model = model(80, false);
+        model["units"] = json!({});
+        let error = lowered(&lab, &packages, &model).unwrap_err();
+        assert!(error.contains("files of `web`"), "{error}");
+    }
+
+    #[test]
+    fn what_only_a_home_or_foreign_programs_use_is_never_left_out() {
+        let mut home = model(80, false);
+        home["homes"] = json!({"ann": {"packages": ["tool"]}});
+        let mut foreign = model(80, false);
+        foreign["base"]["foreign"] = json!({"libraries": ["tool"]});
+        for model in [home, foreign] {
+            for traced in [false, true] {
+                let (_dir, lab, mut packages) = setup();
+                packages.insert("glibc".to_owned(), fake(&lab, "glibc", &[]));
+                let tool = fake(&lab, "tool", &["tool"]);
+                let path = tool.path.clone();
+                fs::create_dir_all(lab.on_host(&path).join("lib")).unwrap();
+                packages.insert("tool".to_owned(), tool);
+                lowered(&lab, &packages, &model).unwrap();
+                if traced {
+                    crate::cache::trace_only(&lab, &path);
+                } else {
+                    listed_only(&lab, &path);
+                }
+                // There's no cache here to get it from.
+                let error = lowered(&lab, &packages, &model).unwrap_err();
+                let wanted = if traced {
+                    "couldn't be fetched"
+                } else {
+                    "files of `tool`"
+                };
+                assert!(error.contains(wanted), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_library_output_rebuilt_alone_is_the_one_the_system_links_to() {
+        let (_dir, lab, mut packages) = setup();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        for build in ["one", "two"] {
+            let library = fake(&lab, build, &[]).path;
+            fs::create_dir_all(lab.on_host(&library).join("share/web")).unwrap();
+            fs::write(lab.on_host(&library).join("share/web/data"), build).unwrap();
+            let web = packages.get_mut("web").unwrap();
+            web.outputs = vec![web.path.clone(), library.clone()];
+            let outcome = realised(&lab, &mut db, &packages, &model(80, false));
+            let root = lab.on_host(&StorePath::from_hash(&outcome.generation));
+            assert_eq!(
+                fs::read_link(root.join("share/web/data")).unwrap(),
+                Path::new(&format!("{}/share/web/data", library.inside()))
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_library_output_shares_is_indexed_and_meets_needs_too() {
+        let (_dir, lab, mut packages) = setup();
+        let library = fake(&lab, "web-lib", &[]).path;
+        let applications = lab.on_host(&library).join("share/applications");
+        fs::create_dir_all(&applications).unwrap();
+        fs::write(applications.join("web.desktop"), "").unwrap();
+        packages.get_mut("web").unwrap().outputs.push(library);
+        let inputs = index_inputs(&lab, &["web"], &packages, "share/applications");
+        assert_eq!(
+            inputs,
+            [("web.desktop".to_owned(), applications.join("web.desktop"))]
+        );
+        let model = json!({"needs": {"share/applications/web.desktop": ["why"]}});
+        assert!(unmet_needs(&lab, &model, &["web"], &packages).is_empty());
     }
 
     #[test]

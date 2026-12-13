@@ -746,6 +746,34 @@ fn fetchable(lab: &Lab, path: &StorePath) -> Option<(String, Kept, Archived)> {
     Some((id, kept, archived))
 }
 
+/// Takes `path` out of the store and keeps a trace of it, as after working out a key with a cache
+/// that has it. No cache in use gives it back.
+#[cfg(test)]
+pub(crate) fn trace_only(lab: &Lab, path: &StorePath) {
+    let here = lab.on_host(path);
+    let archived = Archived {
+        archive: String::new(),
+        refs: Vec::new(),
+        size: 1,
+        listing: Listing::of(&here).unwrap(),
+    };
+    let trace = Trace {
+        key: "key".to_owned(),
+        rules: "built".to_owned(),
+        record: String::new(),
+        paths: BTreeMap::from([(path.hash().to_owned(), archived)]),
+    };
+    let signer = SigningKeyFile::generate("home").unwrap();
+    let kept = Kept {
+        cache: "nowhere".to_owned(),
+        signer: signer.name.clone(),
+        signed: signer.sign(&trace),
+        fixed: lab.work.join("fixed/key-built"),
+    };
+    fs::remove_dir_all(here).unwrap();
+    keep(lab, &kept, &trace).unwrap();
+}
+
 /// The cache that traced `path` and the size of its archive, when it's traced and not in the
 /// store yet.
 pub fn traced(lab: &Lab, path: &StorePath) -> Option<(String, u64)> {
@@ -885,6 +913,27 @@ pub(crate) fn known(lab: &Lab, path: &StorePath) -> bool {
 /// holds in directories.
 pub(crate) fn holds_nothing(lab: &Lab, path: &StorePath) -> bool {
     listing(lab, path).is_some_and(|listing| listing.dirs.is_empty())
+}
+
+/// Whether `path` isn't in the store and is known to hold files.
+pub(crate) fn lacks_files(lab: &Lab, path: &StorePath) -> bool {
+    listing(lab, path).is_some_and(|listing| !listing.dirs.is_empty())
+}
+
+/// Whether `path` isn't in the store and is known to hold something in `share` besides the
+/// directories `unmerged` names. A listing has no files, so ones directly in `share` count only
+/// when it has no directories.
+pub(crate) fn lacks_shared(lab: &Lab, path: &StorePath, unmerged: &[&str]) -> bool {
+    listing(lab, path).is_some_and(|listing| {
+        let inside: Vec<&str> = listing
+            .dirs
+            .iter()
+            .filter_map(|dir| dir.strip_prefix("share/"))
+            .filter(|dir| !dir.contains('/'))
+            .collect();
+        listing.dirs.contains("share")
+            && (inside.is_empty() || inside.iter().any(|dir| !unmerged.contains(dir)))
+    })
 }
 
 /// Whether `path` has a directory at `relative`, from the store or a cache's listing of it. One
