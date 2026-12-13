@@ -11,7 +11,6 @@ peers = [
   { name = "w3", config = "scenarios/fixtures/native-cluster-workers-w3" },
 ]
 steps = [
-  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
   { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 4 ]" },
   { run = '''
 mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && . /run/kubernetes/node.env && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && printf '\n[secrets.kubernetes-control-plane]\nfile = "../native-cluster/secrets/kubernetes-control-plane.age"\n' >> /srv/m/box/system.toml && echo ready

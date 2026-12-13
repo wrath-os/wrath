@@ -81,7 +81,8 @@ turn, and the rollout stops there.
 1. The new Kubernetes is the same version as the cluster's or one minor up. Two up is refused, with
    the version to go to first. So is a minor down.
 2. On a worker, every control plane already runs at least the Kubernetes this node would get.
-3. No other node has the turn. Then this node takes it.
+3. No other node has a turn, or for a worker, no more than it may go beside. Then this node takes
+   one.
 4. On a control plane, every other etcd member is healthy, so they're a majority without this one.
    Its own may be broken, since the upgrade can be what fixes it.
 5. For a reboot or a new minor version, the node is cordoned and drained. Pod disruption budgets
@@ -157,12 +158,13 @@ fails to come back, and the rest wait.
 
 ## Large clusters
 
-Nobody has one yet, and nothing here is built. It's written down so that what is built leaves room
-for thousands of nodes.
+Nobody has one yet, and only the first of these is built. The rest is written down so that what is
+built leaves room for thousands of nodes.
 
-- Control planes always go one at a time. Workers get several turns at once, as a number or a share
-  of a pool, and a limit on how many may have failed before the rest wait. One turn and no failures
-  stay the default.
+- Control planes always go one at a time, alone. `upgrades.workers` says how many workers go at once
+  and `upgrades.failed` how many of those may have failed before the rest wait. One and none stay
+  the default. Each node's turn is an entry of its own in the ConfigMap. A share of a pool instead
+  of a number can come later.
 - With many nodes asking, one ConfigMap is a place to queue. A small controller in the cluster can
   hand out the turns instead, by pool and zone. It only says who may go: nodes upgrade themselves
   as now, so it has no access to any machine, and when it's gone upgrades wait and nothing else

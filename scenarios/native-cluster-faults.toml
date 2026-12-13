@@ -53,7 +53,7 @@ kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configm
 TURN
 chmod +x /srv/power /srv/turn
 sed -i 's/^workloads = true/&\nkubelet = { maxPods = 99 }/' /srv/m/box/system.toml
-cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "/srv/turn '.data.node == \"cp2\"'" && systemctl start --no-block wrath-upgrade.service && echo started
+cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "/srv/turn '.data[\"turn.cp2\"] != null'" && systemctl start --no-block wrath-upgrade.service && echo started
 ''', stdout_contains = "started" },
   { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },
   { until = "wrath kube health" },
@@ -71,10 +71,10 @@ cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/
   # Now as soon as the cluster has which system it's to come back with, and it's yet to switch.
   { on = "cp2", run = '''
 sed -i 's/maxPods = 99/maxPods = 98/' /srv/m/box/system.toml
-cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "/srv/turn '.data.node == \"cp2\" and .data.system != null'" && systemctl start --no-block wrath-upgrade.service && echo started
+cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/power "/srv/turn '.data[\"turn.cp2\"] | fromjson | .system != null'" && systemctl start --no-block wrath-upgrade.service && echo started
 ''', stdout_contains = "started" },
   { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },
-  { on = "cp2", run = "jq .maxPods /etc/kubernetes/kubelet.json; readlink /run/system; /srv/turn '.data.system != null' && echo noted; echo looked", stdout_contains = "looked" },
+  { on = "cp2", run = "jq .maxPods /etc/kubernetes/kubelet.json; readlink /run/system; /srv/turn '.data[\"turn.cp2\"] | fromjson | .system != null' && echo noted; echo looked", stdout_contains = "looked" },
   { on = "cp2", until = '''
 [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 98 ] || { systemctl start wrath-upgrade.service; false; }
 ''' },
@@ -84,7 +84,7 @@ cp /proc/sys/kernel/random/boot_id /srv/was && sync && systemd-run --quiet /srv/
   { on = "cp2", run = '''
 export KUBECONFIG=/run/kubernetes/admin.kubeconfig
 cp /proc/sys/kernel/random/boot_id /srv/was && sync && kubectl cordon cp2 &&
-kubectl -n kube-system patch configmap wrath-upgrade --type merge -p '{"data": {"node": "cp2", "since": "just now", "cordoned": "yes", "system": "/wrath/store/0000000000000000000000000000000000000000-system"}}' &&
+kubectl -n kube-system patch configmap wrath-upgrade --type merge -p "$(jq -nc --argjson at "$(date +%s)" '{data: {"turn.cp2": ({since: "just now", at: $at, alone: true, cordoned: true, system: "/wrath/store/0000000000000000000000000000000000000000-system"} | tojson)}}')" &&
 systemd-run --quiet --on-active=2 /srv/power true && echo going
 ''', stdout_contains = "going" },
   { on = "cp2", until = "! cmp -s /proc/sys/kernel/random/boot_id /srv/was" },

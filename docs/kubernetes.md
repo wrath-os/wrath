@@ -201,7 +201,7 @@ Stopping that stops nothing, as the nodes do it themselves.
 A change that restarts nothing of Kubernetes goes ahead on every node at once. For anything else a
 node waits until:
 
-- no other node is upgrading
+- no other node is upgrading, or, for a worker, fewer than `upgrades.workers` are
 - etcd is healthy on the other control planes
 - every control plane has the Kubernetes version it would get, if it's a worker
 
@@ -220,7 +220,20 @@ w1 is upgrading, since 2026-12-13 10:24 UTC
 ```
 
 Repair the node and the others go on by themselves. To go on without it, take its turn from it with
-`wrath --host cp1 kube upgrade --resume`.
+`wrath --host cp1 kube upgrade --resume`. When several have their turn, that takes it from those
+that failed, or from the one you name after it.
+
+With many workers, let several go at once:
+
+```toml
+[services.kubernetes]
+upgrades = { workers = 5, failed = 1 }
+```
+
+Here five workers upgrade at a time, and the rest go on when one of them fails. That one counts
+among the five until it's well. When a second fails, no more begin. A worker has failed when it
+isn't well 15 minutes after its upgrade, or still has its turn after an hour and a half. Control
+planes always go one at a time, with no worker beside them.
 
 `wrath apply` by hand waits the same way, and `--no-guards` doesn't, for a cluster that's down
 anyway. Nodes you reboot by hand ask nobody, so do those one at a time after `kubectl drain`.
@@ -254,6 +267,16 @@ It goes up one minor version at a time. A rollback isn't checked, so don't roll 
 past a minor version the cluster acts as. Before the first control plane runs a new minor version it
 saves the cluster's state as `before-1.37`, and before the first one acts as it, as
 `before-acting-as-1.37`.
+
+## What pods may do
+
+Pods may be privileged, which networks such as Cilium and many kinds of storage need. A privileged
+pod can do anything on its node, so say which namespaces may have them. This keeps a namespace to
+pods that can't:
+
+```sh
+kubectl label namespace web pod-security.kubernetes.io/enforce=restricted
+```
 
 ## The network between pods
 

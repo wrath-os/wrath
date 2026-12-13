@@ -77,7 +77,7 @@ mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/na
 ''' },
   { run = '''
 export KUBECONFIG=/run/kubernetes/admin.kubeconfig
-until [ "$(kubectl -n kube-system get configmap wrath-upgrade -o json | jq -r .data.node)" = null ]; do sleep 1; done
+until [ "$(kubectl -n kube-system get configmap wrath-upgrade -o json | jq -c '.data | keys - ["asked"]')" = "[]" ]; do sleep 1; done
 kubectl get nodes -o json | jq -c '.items[] | [.metadata.name, .status.capacity.pods, .spec.unschedulable]'
 ''', stdout_contains = "[\"cp1\",\"99\",null]\n[\"cp2\",\"99\",null]\n[\"cp3\",\"99\",null]\n[\"w1\",\"99\",null]" },
   { run = "wrath kube health --wait; cat /srv/asked", stdout_contains = "is upgrading" },
@@ -91,7 +91,7 @@ kubectl get nodes -o json | jq -c '.items[] | [.metadata.name, .status.capacity.
 sed -i 's/maxPods = 99/maxPods = -1/; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml && systemctl start --no-block wrath-upgrade.service && echo started
 ''', stdout_contains = "started" },
   { until = '''
-[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -r .data.node)" = w1 ] && wrath kube health | grep "w1 isn't ready"
+[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -r '.data["turn.w1"]')" != null ] && wrath kube health | grep "w1 isn't ready"
 ''' },
   { on = "cp3", run = '''
 sed -i 's/maxPods = 99/maxPods = 98/; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml && systemctl start --no-block wrath-upgrade.service && echo started
@@ -103,7 +103,7 @@ sed -i 's/maxPods = 99/maxPods = 98/; s/switch = "boot"/switch = "now"/' /srv/m/
 [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 98 ] && systemctl is-active kubelet.service && ! systemctl is-active wrath-upgrade.service
 ''' },
   { until = '''
-[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -r .data.node)" = null ]
+[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -c '.data | keys - ["asked"]')" = "[]" ]
 ''' },
 ]
 timeout_secs = 1800
