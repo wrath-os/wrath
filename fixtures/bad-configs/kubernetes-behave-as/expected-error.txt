@@ -1,0 +1,6 @@
+error: only the minor version before `version` can be gone back to, which is 1.36; without `behave_as`, the cluster is 1.37
+ --> fixtures/bad-configs/kubernetes-behave-as/system.toml:7:13
+  |
+7 | behave_as = "1.35"
+  |             ^^^^^^ `services.kubernetes.behave_as` is set here
+  = reported by modules/kubernetes.star

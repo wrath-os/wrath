@@ -169,6 +169,15 @@ would go on with it. Keep it off the network until you've removed its `/var/lib/
 What was made since the snapshot is gone. Secrets in it are encrypted with a key from
 `kubernetes-control-plane`, so keep that secret as long as the snapshots.
 
+A disk can also change what it was given without a word. With three control planes or more, they
+compare their data soon after a start and every two hours, and one that differs from most of them
+stops its own etcd while the others go on. `wrath status` says so on that machine. See what's wrong
+with its disk, and then have it get the others' data:
+
+```sh
+systemctl stop kubernetes && rm -r /var/lib/etcd/member && systemctl start kubernetes
+```
+
 ## Upgrade it
 
 Nodes upgrade one at a time by themselves, so they can all follow the same repository:
@@ -216,11 +225,35 @@ Repair the node and the others go on by themselves. To go on without it, take it
 `wrath apply` by hand waits the same way, and `--no-guards` doesn't, for a cluster that's down
 anyway. Nodes you reboot by hand ask nobody, so do those one at a time after `kubectl drain`.
 
-For a newer Kubernetes, change `version` everywhere at once. Control planes go first and workers
-wait for them. It goes up one minor version at a time and control planes can't go back one, so an
-upgrade that would do either is refused. A rollback isn't checked, so don't roll a control plane
-back past a new minor version. Before the first control plane gets a new minor version, it saves the
-cluster's state as `before-1.38`, or whichever it is.
+### To a newer Kubernetes
+
+Change `version` everywhere at once, and say which version to go on acting as:
+
+```toml
+[services.kubernetes]
+version = "1.37"
+behave_as = "1.36"
+```
+
+Control planes then run 1.37 and act as 1.36: nothing new is stored, and kubelets stay at 1.36. If
+something doesn't work, put `version = "1.36"` back and take `behave_as` out, and the cluster is
+where it was, with what was made since. `kube health` says so as long as it can:
+
+```console
+$ wrath --host cp1 kube health
+the cluster is well
+4 nodes run Kubernetes v1.36.8
+control planes are on 1.37 and can go back to 1.36, until `behave_as` is taken out
+```
+
+Once you're happy with it, take `behave_as` out. Control planes go first, and workers wait for them
+and then get their new kubelets. From then on there's no going back, and an upgrade that tries is
+refused. Without `behave_as` from the start, all of that is one step.
+
+It goes up one minor version at a time. A rollback isn't checked, so don't roll a control plane back
+past a minor version the cluster acts as. Before the first control plane runs a new minor version it
+saves the cluster's state as `before-1.37`, and before the first one acts as it, as
+`before-acting-as-1.37`.
 
 ## The network between pods
 

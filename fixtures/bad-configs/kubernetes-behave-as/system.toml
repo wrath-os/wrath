@@ -1,0 +1,9 @@
+[system]
+hostname = "cp1"
+
+[services.kubernetes]
+enable = true
+version = "1.37"
+behave_as = "1.35"
+node_networks = ["10.0.0.0/24"]
+control_planes = { cp1 = "10.0.0.1" }

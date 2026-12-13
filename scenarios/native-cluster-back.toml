@@ -1,0 +1,109 @@
+title = "a cluster runs a newer Kubernetes that acts as the old one, goes back, and finishes later"
+notes = "The four VMs of native-cluster-upgrade, whose nodes restart what changed and don't reboot. At the end, one control plane's etcd gets other data than the rest. The cluster's keys were made for tests only."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-upgrade-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-cluster-upgrade-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cluster-upgrade-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cluster-upgrade-w1" },
+]
+steps = [
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 4 ]" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  { run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+cat > /srv/to <<'TO'
+#!/bin/sh
+# to VERSION [BEHAVE_AS]: what this machine's configuration says from now on.
+sed -i "/^behave_as = /d; s/^version = .*/version = \"$1\"${2:+\nbehave_as = \"$2\"}/" /srv/m/box/system.toml
+TO
+chmod +x /srv/to; echo ready
+''', stdout_contains = "ready" },
+  { on = "cp2", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+cat > /srv/to <<'TO'
+#!/bin/sh
+# to VERSION [BEHAVE_AS]: what this machine's configuration says from now on.
+sed -i "/^behave_as = /d; s/^version = .*/version = \"$1\"${2:+\nbehave_as = \"$2\"}/" /srv/m/box/system.toml
+TO
+chmod +x /srv/to; echo ready
+''', stdout_contains = "ready" },
+  { on = "cp3", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+cat > /srv/to <<'TO'
+#!/bin/sh
+# to VERSION [BEHAVE_AS]: what this machine's configuration says from now on.
+sed -i "/^behave_as = /d; s/^version = .*/version = \"$1\"${2:+\nbehave_as = \"$2\"}/" /srv/m/box/system.toml
+TO
+chmod +x /srv/to; echo ready
+''', stdout_contains = "ready" },
+  { on = "w1", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && sed -i '/^kubelet = /d; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml
+cat > /srv/to <<'TO'
+#!/bin/sh
+# to VERSION [BEHAVE_AS]: what this machine's configuration says from now on.
+sed -i "/^behave_as = /d; s/^version = .*/version = \"$1\"${2:+\nbehave_as = \"$2\"}/" /srv/m/box/system.toml
+TO
+chmod +x /srv/to; echo ready
+''', stdout_contains = "ready" },
+  # The control planes get 1.37 and act as 1.36, so kubelets stay at that.
+  { run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { on = "cp2", run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { on = "cp3", run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { on = "w1", run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { run = "wrath kube upgrade 2>&1 | tail -3; wrath kube health --wait >/dev/null && echo well", stdout_contains = "well" },
+  { run = '''
+echo $(for n in 1 2 3; do kubectl --kubeconfig /run/kubernetes/admin.kubeconfig --server=https://10.88.0.$n:6443 get --raw /version | jq -r '.gitVersion | split(".")[1]'; done | paste -sd' ')
+''', stdout_contains = "37 37 37" },
+  { run = "wrath kube health", stdout_contains = "4 nodes run Kubernetes v1.36.8\ncontrol planes are on 1.37 and can go back to 1.36" },
+  { run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig create configmap kept --from-literal=value=right-value-0001", stdout_contains = "kept created" },
+  # Back again, with what was made meanwhile.
+  { run = "/srv/to 1.36 && echo set", stdout_contains = "set" },
+  { on = "cp2", run = "/srv/to 1.36 && echo set", stdout_contains = "set" },
+  { on = "cp3", run = "/srv/to 1.36 && echo set", stdout_contains = "set" },
+  { on = "w1", run = "/srv/to 1.36 && echo set", stdout_contains = "set" },
+  { run = "wrath kube upgrade 2>&1 | tail -3; wrath kube health --wait >/dev/null && echo well", stdout_contains = "well" },
+  { run = '''
+echo $(for n in 1 2 3; do kubectl --kubeconfig /run/kubernetes/admin.kubeconfig --server=https://10.88.0.$n:6443 get --raw /version | jq -r '.gitVersion | split(".")[1]'; done | paste -sd' ')
+''', stdout_contains = "36 36 36" },
+  { run = "wrath kube health; kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get configmap kept -o json | jq -r .data.value", stdout_contains = "4 nodes run Kubernetes v1.36.8\nright-value-0001" },
+  # Up once more. When one control plane acts as 1.37, none can go back.
+  { run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { on = "cp2", run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { on = "cp3", run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { on = "w1", run = "/srv/to 1.37 1.36 && echo set", stdout_contains = "set" },
+  { run = "wrath kube upgrade 2>&1 | tail -3; wrath kube health --wait >/dev/null && echo well", stdout_contains = "well" },
+  { run = '''
+echo $(for n in 1 2 3; do kubectl --kubeconfig /run/kubernetes/admin.kubeconfig --server=https://10.88.0.$n:6443 get --raw /version | jq -r '.gitVersion | split(".")[1]'; done | paste -sd' ')
+''', stdout_contains = "37 37 37" },
+  { on = "cp2", run = "/srv/to 1.37 && systemctl start wrath-upgrade.service; /run/system/bin/kubelet --version", stdout_contains = "v1.37" },
+  { run = "wrath kube health --wait >/dev/null; /srv/to 1.36; systemctl start wrath-upgrade.service; journalctl -u wrath-upgrade.service -n 20 -o cat", stdout_contains = "a control plane acts as Kubernetes 1.37 already, so the cluster can't go back to 1.36" },
+  { run = "/srv/to 1.37 && echo set", stdout_contains = "set" },
+  { on = "cp2", run = "/srv/to 1.37 && echo set", stdout_contains = "set" },
+  { on = "cp3", run = "/srv/to 1.37 && echo set", stdout_contains = "set" },
+  { on = "w1", run = "/srv/to 1.37 && echo set", stdout_contains = "set" },
+  { run = "wrath kube upgrade 2>&1 | tail -3; wrath kube health --wait >/dev/null && echo well", stdout_contains = "well" },
+  { run = "wrath kube health; kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get configmap kept -o json | jq -r .data.value", stdout_contains = "4 nodes run Kubernetes v1.37.4\nright-value-0001" },
+  # A disk that changes what etcd wrote is noticed, and stops that one only.
+  { on = "cp3", run = '''
+db=/var/lib/etcd/member/snap/db
+for at in $(grep -abo right-value-0001 $db | cut -d: -f1); do
+  printf wrong | dd of=$db bs=1 seek=$at conv=notrunc 2>/dev/null
+done
+grep -ac wrong-value-0001 $db
+''' },
+  # One whose data is right starts again with the wrong one there, and stays.
+  { run = "systemctl restart etcd.service && systemctl start kubernetes-compare.service && systemctl is-active etcd.service", stdout_contains = "active" },
+  { on = "cp3", run = "systemctl start kubernetes-compare.service; systemctl is-active etcd.service", exit = 3, stdout_contains = "activating" },
+  { on = "cp3", until = "wrath status | grep 'etcd here had other data than the rest'" },
+  { run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig create configmap meanwhile && kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get configmap kept -o json | jq -r .data.value; wrath kube health", exit = 1, stdout_contains = "right-value-0001\netcd isn't healthy on cp3" },
+  # It gets the others' data.
+  { on = "cp3", run = "systemctl stop kubernetes && rm -r /var/lib/etcd/member && systemctl start kubernetes && echo started", stdout_contains = "started" },
+  { until = "wrath kube health" },
+  { on = "cp3", run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig --server=https://10.88.0.3:6443 get configmap kept -o json | jq -r .data.value; grep -ac wrong-value-0001 /var/lib/etcd/member/snap/db", exit = 1, stdout_contains = "right-value-0001\n0" },
+]
+timeout_secs = 1800
