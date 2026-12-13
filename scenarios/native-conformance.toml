@@ -1,0 +1,47 @@
+title = "a cluster passes Kubernetes' own conformance tests"
+notes = "Four VMs on a network of their own, each with a second NIC that has a way out, as the tests and their images come from where Kubernetes publishes them. The cluster's keys were made for tests only. It takes an hour or more, so it isn't one to run each time."
+
+[vm]
+config = "scenarios/fixtures/native-conformance-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+internet = true
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-conformance-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-conformance-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-conformance-w1" },
+]
+steps = [
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  { until = "wrath kube health" },
+  { run = '''
+set -e
+mkdir -p /var/lib/tests && cd /var/lib/tests
+curl -sfL -o tests.tar.gz https://dl.k8s.io/v1.37.4/kubernetes-test-linux-amd64.tar.gz
+echo "584417c7ac9fe3f8a798b330cc3dbe084fcd5f8d6ec0564f4fbe78dd025903d4  tests.tar.gz" | sha256sum -c
+tar xzf tests.tar.gz --strip-components=3 kubernetes/test/bin/e2e.test && rm tests.tar.gz
+cat > run <<'RUN'
+#!/bin/sh
+# The tests are built for a system with its loader in /lib64.
+cd /var/lib/tests
+loader=$(ls /wrath/store/*-glibc-*/lib/ld-linux-x86-64.so.2 | tail -n 1)
+"$loader" --library-path "${loader%/*}" ./e2e.test --provider=skeleton --kubeconfig=/run/kubernetes/admin.kubeconfig \
+  --ginkgo.focus='\[Conformance\]' --ginkgo.no-color --ginkgo.silence-skips --ginkgo.timeout=4h --report-dir=/var/lib/tests/report > log 2>&1
+result=$?
+sync
+echo $result > result
+RUN
+chmod +x run && systemd-run --quiet --unit=conformance /var/lib/tests/run && df -h /var/lib | tail -1 && echo started
+''', stdout_contains = "started" },
+  { until = "test -e /var/lib/tests/result" },
+  # What's shown of a step that fails is its last line, so the tests that failed are on it.
+  { run = '''
+cd /var/lib/tests
+grep -a ' Passed | ' log
+echo "failed: $(grep -a '\[FAIL\]' log | sed 's/ *\[FAIL\] *//' | sort -u | cut -c1-200 | tr '\n' ';')"
+exit $(cat result)
+''', stdout_contains = "462 Passed | 0 Failed" },
+  { run = "wrath kube health --wait", stdout_contains = "4 nodes run Kubernetes v1.37" },
+]
+timeout_secs = 15000

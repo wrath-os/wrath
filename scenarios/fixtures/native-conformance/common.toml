@@ -1,0 +1,9 @@
+# What the machines of the cluster that runs Kubernetes' own tests have besides the cluster: the
+# Kubernetes those are for, pods on control planes too, and a second NIC with a way out, as the
+# tests' images come from a registry.
+[services.kubernetes]
+version = { value = "1.37", force = "the version the tests are for" }
+workloads = true
+
+[networking.networks.out]
+match = ["eth1"]
