@@ -793,6 +793,7 @@ pub fn status(model: &Model) -> Result<ExitCode, String> {
 /// `status` when the configuration can't be read, which said why: what runs, at least.
 pub fn status_unread() -> ExitCode {
     print_running(&here::history().unwrap_or_default());
+    print_notes(crate::upgrade::last(Path::new("/")));
     ExitCode::FAILURE
 }
 
@@ -911,6 +912,12 @@ fn print_notes(upgrade: Option<crate::upgrade::Outcome>) {
     }
     for note in crate::homes::replaced_in_homes(Path::new("/")) {
         println!("{note}");
+    }
+    for (kind, status) in crate::kinds::said(Path::new("/")) {
+        println!(
+            "{kind}: {}",
+            status["message"].as_str().unwrap_or("says nothing")
+        );
     }
 }
 

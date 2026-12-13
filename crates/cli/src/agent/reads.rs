@@ -1,6 +1,7 @@
 //! What the agent reads for diagnosing a machine: what catching up would change, the kernel log,
 //! units, and a bundle of all of it with the journal of the last few boots.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -61,6 +62,13 @@ impl Agent {
         }
         let _ = fs::write(&cached, plan.to_string());
         Ok(plan)
+    }
+
+    /// The kinds of status modules' services keep that the caller may read.
+    pub(super) fn kinds(&self) -> BTreeMap<String, Value> {
+        let mut kinds = crate::kinds::said(&self.root);
+        kinds.retain(|kind, _| self.allows(&format!("get:{kind}")));
+        kinds
     }
 
     /// The kernel log of a boot, the running one unless the request says `boot`, its last
@@ -147,6 +155,7 @@ impl Agent {
             "status": or_why(self.wrath_json(&["status"])),
             "plan": or_why(self.catching_up()),
             "history": or_why(self.wrath_json(&["history"])),
+            "kinds": self.kinds(),
             "failed": or_why(self.unit_list(&["--failed"])),
             "boots": boots,
         })

@@ -31,6 +31,7 @@ mod home_secrets;
 mod homes;
 mod host;
 mod install;
+mod kinds;
 mod known;
 mod machine;
 mod machine_keys;
@@ -839,23 +840,20 @@ fn run() -> ExitCode {
                 generations::following(follows)
             }
         }
-        // Without a configuration, its data still says what runs, as a boot that fell back needs.
-        Command::Status if json && let Err(e) = machine() => {
-            style::error(&e);
-            print_serde(&generations::status_json(None)).map(|_| ExitCode::FAILURE)
-        }
-        Command::Status => machine().and_then(|config| {
+        Command::Status => {
+            let config = machine().inspect_err(|e| style::error(e)).ok();
             generations::warn_degraded();
-            match model(&config, &modules) {
+            match config.and_then(|config| model(&config, &modules)) {
                 Some(model) if json => print_serde(&generations::status_json(Some(&model))),
                 Some(model) => generations::status(&model),
-                // What runs, at least, with the error already said on stderr.
+                // Without a configuration that can be read, what runs at least, as a boot that
+                // fell back needs. stderr has the error already.
                 None if json => {
                     print_serde(&generations::status_json(None)).map(|_| ExitCode::FAILURE)
                 }
                 None => Ok(generations::status_unread()),
             }
-        }),
+        }
         Command::Plan {
             against,
             fresh,

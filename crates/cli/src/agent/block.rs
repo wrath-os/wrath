@@ -9,6 +9,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::kinds::short;
+
 use super::{Agent, Caller, LINE_MAX, Out, operation, read_config, read_line_capped};
 
 /// Where the console asks whether a service is a block.
@@ -19,6 +21,9 @@ const MAX_HEADERS: usize = 64;
 
 /// The longest body read: a request for `/do` is short.
 const MAX_BODY: u64 = 4096;
+
+/// The most kinds of status shown on the card, since the console takes only so many.
+const MAX_KINDS: usize = 8;
 
 /// What the page has buttons for, and all `/do` takes.
 const CONTROLS: &[&str] = &["follow", "rollback", "reboot"];
@@ -208,16 +213,24 @@ impl Agent {
             .unwrap_or_default();
         if let Some(kind) = upgrade["kind"].as_str() {
             let state = if kind == "done" { "True" } else { "False" };
-            let message = &upgrade["message"];
+            let message = short(upgrade["message"].as_str().unwrap_or_default());
             chips.push(json!({ "type": "Current", "status": state, "message": message }));
         }
         if let Some(failed) = self.failed_units() {
             let (state, message) = if failed.is_empty() {
                 ("True", "none failed".into())
             } else {
-                ("False", format!("failed: {}", failed.join(", ")))
+                ("False", short(&format!("failed: {}", failed.join(", "))))
             };
             chips.push(json!({ "type": "Services", "status": state, "message": message }));
+        }
+        for (kind, said) in self.kinds().into_iter().take(MAX_KINDS) {
+            let state = match said["healthy"].as_bool() {
+                Some(true) => "True",
+                Some(false) => "False",
+                None => "Unknown",
+            };
+            chips.push(json!({ "type": kind, "status": state, "message": said["message"] }));
         }
         json!({ "title": "wrath", "status": chips, "ui": "/" })
     }
@@ -301,6 +314,12 @@ impl Agent {
         }
         row("Last upgrade", upgrade(&status["upgrade"], running));
         row("Failed", self.failed_units().unwrap_or_default().join(", "));
+        for (kind, said) in self.kinds() {
+            row(
+                &escape(&kind),
+                said["message"].as_str().unwrap_or_default().to_owned(),
+            );
+        }
         row("Being tried", fields(&status["trying_boot"]));
         row("Boot failed", fields(&status["boot_failed"]));
 
@@ -601,6 +620,26 @@ mod tests {
         );
         let said = chips(json!(["status"]));
         assert!(!said.contains("broken.service"), "{said}");
+    }
+
+    #[test]
+    fn what_a_modules_service_says_is_shown_to_a_viewer_who_may_read_that_kind() {
+        let root = machine();
+        for (kind, healthy) in [("kubernetes", "true"), ("disks", "false")] {
+            let dir = root.path().join("run/wrath/status").join(kind);
+            std::fs::create_dir_all(&dir).unwrap();
+            let status = format!("{{\"healthy\": {healthy}, \"message\": \"{kind} <here>\"}}");
+            std::fs::write(dir.join("status.json"), status).unwrap();
+        }
+        let verbs = json!(["status", "get:kubernetes"]);
+        allow(root.path(), json!([{ "from": "name:mac", "verbs": verbs }]));
+        let said = ask(
+            root.path(),
+            MAC,
+            &format!("GET {MANIFEST} HTTP/1.1\r\n\r\n"),
+        );
+        assert!(said.contains("\"type\":\"kubernetes\""), "{said}");
+        assert!(!said.contains("disks"), "{said}");
     }
 
     #[test]

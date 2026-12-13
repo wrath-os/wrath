@@ -107,9 +107,11 @@ a change to one shows in review.
 File reads and a shell stay with starmole's own `shell` and its policy, which settles 0047's
 second open question.
 
-Later, typed status the agent can watch: JSON files under `/run/wrath/status/KIND/` that
-reconcilers write, `get KIND` and `watch KIND` (inotify), each kind sensitive by default and
-granted on its own.
+What a module's services say of themselves is `status.json` under `/run/wrath/status/KIND/`, with
+`healthy`, a `message`, `every` and whatever else they add. `get` gives every kind the caller may
+read, or one, each granted on its own as `get:KIND`. `wrath status`, `bundle` and the console page
+show them by the same rule. A file three times older than its `every` counts as nothing heard, so
+one that stopped doesn't pass for good news. Later, `watch KIND` (inotify).
 
 ### `follow`
 

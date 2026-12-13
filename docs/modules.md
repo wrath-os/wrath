@@ -146,6 +146,31 @@ that's `wrath --host web-1 backup now`.
 Units can run a module's commands too, as `ExecStart = "/run/system/bin/wrath backup now"`, for
 what depends on the machine or the moment and can't be in a file the module writes.
 
+### Saying how it is
+
+A service that knows more than whether it runs can say so, in a file named for its kind of status:
+
+```python
+ctx.unit("backup-report.service", {"Service": {
+    "Type": "oneshot",
+    "ExecStart": "/run/system/bin/wrath backup report",
+    "RuntimeDirectory": "wrath/status/backups",
+    "RuntimeDirectoryPreserve": True,
+}})
+```
+
+It writes `status.json` in `$RUNTIME_DIRECTORY`, which systemd makes, best as another file moved
+into place:
+
+```json
+{"healthy": true, "message": "3 backups, the last one an hour ago", "every": 3600}
+```
+
+`wrath status` shows the message, and the machine's agent gives the whole file, with whatever else
+is in it, to callers whose rule allows `get:backups`. The starmole console shows it to them too.
+`every` is how many seconds apart it's written: when it's three times that old, wrath says nothing
+has been heard, so a report that stopped doesn't pass for good news.
+
 ### Secrets nobody has to make up
 
 A module whose secrets could be anything, such as a password two services share, can say how to

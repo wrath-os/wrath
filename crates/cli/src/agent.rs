@@ -50,6 +50,7 @@ const READING: &[&str] = &[
     "dmesg",
     "units",
     "bundle",
+    "get",
     "operation",
 ];
 /// The verbs that change the machine.
@@ -388,6 +389,10 @@ impl Agent {
         let asked = match verb {
             "command" => format!("command:{}", request["name"].as_str().unwrap_or_default()),
             "operation" => self.started_as(request),
+            // Each kind of status is too.
+            "get" if request["kind"].is_string() => {
+                format!("get:{}", request["kind"].as_str().unwrap_or_default())
+            }
             _ => verb.to_owned(),
         };
         if verb != "hello" {
@@ -439,6 +444,14 @@ impl Agent {
             }),
             "dmesg" => Ok(out.run(&mut self.dmesg(request))),
             "units" => self.units(request, out),
+            "get" => {
+                let mut kinds = self.kinds();
+                if let Some(kind) = request["kind"].as_str() {
+                    kinds.retain(|name, _| name == kind);
+                }
+                out.data(json!(kinds));
+                Ok(0)
+            }
             "bundle" => {
                 out.data(self.bundle());
                 Ok(0)
@@ -488,8 +501,10 @@ impl Agent {
                             || allowed == grant(verb)
                             // Whoever may start an operation may follow it again.
                             || (verb == "operation" && allowed == "follow")
-                            // Whoever may run one command a module adds is told there are some.
-                            || (verb == "command" && allowed.starts_with("command:"))
+                            // Whoever may run one command a module adds, or read one kind of
+                            // status, is told there are some.
+                            || (["command", "get"].contains(&verb)
+                                && allowed.split_once(':').is_some_and(|(kind, _)| kind == verb))
                     })
             })
     }
@@ -2106,6 +2121,35 @@ pub(crate) mod tests {
         );
         let (_, ended) = call(&mut client, json!({ "verb": "keep", "id": "a b" }));
         assert!(ended.error.unwrap().contains("letters, digits and dashes"));
+    }
+
+    #[test]
+    fn a_kind_of_status_is_read_by_whoever_a_rule_names_for_it() {
+        let root = machine();
+        for kind in ["kubernetes", "disks"] {
+            let dir = root.path().join("run/wrath/status").join(kind);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("status.json"), "{\"message\":\"fine\"}").unwrap();
+        }
+        allow(
+            root.path(),
+            json!([{ "from": "tag:ci", "verbs": ["get:disks"] }]),
+        );
+        let mut ci = connect(root.path(), Opened::Starmole, laptop(&["ci"], &[]));
+        let disks = Said::Data(json!({ "disks": { "message": "fine" } }));
+        for request in [
+            json!({ "verb": "get" }),
+            json!({ "verb": "get", "kind": "disks" }),
+        ] {
+            assert_eq!(call(&mut ci, request).0.last(), Some(&disks));
+        }
+        let (_, ended) = call(&mut ci, json!({ "verb": "get", "kind": "kubernetes" }));
+        assert!(
+            ended
+                .error
+                .unwrap()
+                .contains("may not `get:kubernetes` here")
+        );
     }
 
     #[test]
