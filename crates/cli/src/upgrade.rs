@@ -43,6 +43,15 @@ pub fn builds(model: &Model) -> bool {
     )
 }
 
+/// Whether the machine reboots for automatic upgrades to `model` that wait for a boot, as
+/// `updates.reboot` says.
+pub fn reboots(model: &Model) -> bool {
+    matches!(
+        model.options.get("updates.reboot"),
+        Some(wrath_eval::Value::Bool(true))
+    )
+}
+
 /// Why this automatic upgrade waited or was held, which [`finish`] keeps.
 static WAITED: std::sync::OnceLock<(Kind, String)> = std::sync::OnceLock::new();
 
@@ -72,13 +81,17 @@ pub fn new_trust(running: &Model, model: &Model) -> Vec<String> {
     trusts
 }
 
-/// Holds this automatic upgrade until someone applies it, as it would trust `trusts`, which
-/// [`new_trust`] gives; logins show why.
-pub fn hold(trusts: &[String]) -> ExitCode {
-    let why = format!(
-        "it would trust {}; `wrath apply` by hand shows the plan and asks",
-        trusts.join(", ")
-    );
+/// Leaves this automatic upgrade for its unit to try again soon, as a module's guard says not to
+/// go on yet, and `why`.
+pub fn not_yet(why: String) -> ExitCode {
+    println!("not upgrading yet: {why}");
+    let _ = WAITED.set((Kind::Waiting, why));
+    ExitCode::from(crate::guard::NOT_YET)
+}
+
+/// Holds this automatic upgrade until someone applies it, and logins show `why`.
+pub fn hold(why: &str) -> ExitCode {
+    let why = format!("{why}; `wrath apply` by hand shows the plan and asks");
     println!("not upgrading: {why}");
     let _ = WAITED.set((Kind::Held, why));
     ExitCode::SUCCESS
@@ -106,9 +119,11 @@ pub struct Outcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Done,
-    /// Not upgraded yet: it would build, which `updates.build = false` leaves to a cache.
+    /// Not upgraded yet: it would build, which `updates.build = false` leaves to a cache, or a
+    /// module's guard says it's too early.
     Waiting,
-    /// Not upgraded: it would trust a cache or key, which someone applies by hand.
+    /// Not upgraded: it would trust a cache or key, or didn't boot before, and someone applies it
+    /// by hand.
     Held,
     Failed,
 }
@@ -218,11 +233,11 @@ pub fn finish(
     result: Result<ExitCode, String>,
 ) -> Result<ExitCode, String> {
     let (kind, message) = match &result {
+        Ok(_) if let Some((kind, why)) = WAITED.get() => (*kind, why.clone()),
         Ok(code) if *code != ExitCode::SUCCESS => (
             Kind::Failed,
             "it stopped with errors; `journalctl -u wrath-upgrade` has them".to_owned(),
         ),
-        Ok(_) if let Some((kind, why)) = WAITED.get() => (*kind, why.clone()),
         Ok(_) => (
             Kind::Done,
             match crate::config_from::get() {

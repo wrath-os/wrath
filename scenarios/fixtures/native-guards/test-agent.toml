@@ -1,0 +1,6 @@
+# What lets the harness reach a system the machine built itself, once it boots. A system built on
+# the host has it without asking.
+[units."test-agent.service"]
+Unit.X-RestartIfChanged = "false"
+Service = { ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"

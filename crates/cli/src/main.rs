@@ -26,6 +26,7 @@ mod environment;
 mod facts;
 mod fetch;
 mod generations;
+mod guard;
 mod home;
 mod home_secrets;
 mod homes;
@@ -165,6 +166,10 @@ enum Command {
         /// what `wrath-upgrade.timer` runs
         #[arg(long, conflicts_with_all = ["system", "host", "watch", "boot"])]
         automatic: bool,
+        /// Switch without asking the modules that have a say first, such as Kubernetes, which
+        /// waits for other nodes
+        #[arg(long, conflicts_with_all = ["automatic", "watch", "boot"])]
+        no_guards: bool,
     },
     /// Switch to the configuration for a while, then back unless you `wrath keep` it
     Try {
@@ -884,8 +889,12 @@ fn run() -> ExitCode {
             host,
             yes,
             boot,
+            no_guards,
             ..
         } => {
+            if no_guards {
+                guard::skip();
+            }
             let how = if boot { Switch::Boot } else { Switch::Apply };
             match host {
                 Some(host) => on_host(&host, how, yes, &machine, &modules),

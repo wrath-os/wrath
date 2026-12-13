@@ -27,7 +27,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 8;
+pub const HOST_API: u32 = 9;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -54,10 +54,10 @@ use starlark::values::{
 };
 use starlark_derive::starlark_value;
 use wrath_eval::{
-    Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Generator, Level,
-    ListMerge, MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses, Output,
-    ReadError, RenderError, RuntimePart, Secret, Setting, Sources, Span, Template, Type, Unit,
-    UnitAction, Value, Wrapper, formats, home_path,
+    Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Generator, Guard,
+    Level, ListMerge, MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses,
+    Output, ReadError, RenderError, RuntimePart, Secret, Setting, Sources, Span, Template, Type,
+    Unit, UnitAction, Value, Wrapper, formats, home_path,
 };
 
 /// The module variable that holds the render function after `module(...)` runs.
@@ -1329,6 +1329,31 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         let mut output = rendering.output.borrow_mut();
         if output.commands.insert(name.to_owned(), command).is_some() {
             return Err(invalid("the module adds it twice".into()));
+        }
+        Ok(NoneType)
+    }
+
+    /// Has commands the module adds run around a switch that stops or restarts one of `units`, and
+    /// before a reboot wrath does itself. `before` says whether to go on by how it exits: 0 goes
+    /// on, 75 waits and is asked again, and anything else stops the switch before it changes
+    /// anything. Why is what it prints. `after` runs once the switch is done; after a reboot
+    /// that's for a unit of the module's own. A module has one guard.
+    fn guard<'v>(
+        #[starlark(this)] _this: StarValue<'v>,
+        #[starlark(require = pos)] units: UnpackList<String>,
+        #[starlark(require = named)] before: &str,
+        #[starlark(require = named)] after: Option<&str>,
+        eval: &mut Evaluator<'v, '_, '_>,
+    ) -> anyhow::Result<NoneType> {
+        let (rendering, at) = rendering(eval)?;
+        let guard = Guard {
+            units: units.items.into_iter().collect(),
+            before: before.to_owned(),
+            after: after.map(str::to_owned),
+            at,
+        };
+        if rendering.output.borrow_mut().guard.replace(guard).is_some() {
+            return Err(rendering.invalid(at, "the module has a guard already"));
         }
         Ok(NoneType)
     }

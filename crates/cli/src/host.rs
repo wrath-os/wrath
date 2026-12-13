@@ -777,6 +777,9 @@ fn apply_request(system: &StorePath, how: Switch) -> Value {
     };
     request["verb"] = json!("apply");
     request["system"] = json!(system.hash());
+    if crate::guard::skipped() {
+        request["no_guards"] = json!(true);
+    }
     if let Some(from) = crate::config_from::get() {
         request["config_from"] = json!(from.to_arg());
     }
@@ -801,6 +804,11 @@ fn switch_steps(sent: Option<&str>, system: &StorePath, how: Switch) -> String {
         Switch::Boot => format!("{path}/bin/wrath apply --boot --yes {path}"),
         Switch::Try(seconds) => format!("{path}/bin/wrath try --yes --for {seconds}s {path}"),
         Switch::TryBoot => format!("{path}/bin/wrath try --boot --yes {path}"),
+    };
+    let switch = if crate::guard::skipped() {
+        format!("{switch} --no-guards")
+    } else {
+        switch
     };
     let switch = match crate::config_from::get() {
         Some(from) => format!("{switch} --config-from {}", from.to_arg()),

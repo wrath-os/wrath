@@ -474,7 +474,14 @@ pub fn apply(
         let running = here::switching_from_model().and_then(|path| crate::read_model(&path).ok());
         let trusts = crate::upgrade::new_trust(&running.unwrap_or_default(), &model);
         if !trusts.is_empty() {
-            return Ok(crate::upgrade::hold(&trusts));
+            return Ok(crate::upgrade::hold(&format!(
+                "it would trust {}",
+                trusts.join(", ")
+            )));
+        }
+        if let Some(number) = here::failed_to_boot(&hash) {
+            let why = format!("generation {number} is the same system, and it didn't boot");
+            return Ok(crate::upgrade::hold(&why));
         }
     }
     if how == Switch::Automatic
@@ -487,7 +494,44 @@ pub fn apply(
     if let Some(record) = record {
         record.write()?;
     }
-    switched(&system, how.resolved(&model, tier), tier)
+    if how == Switch::Automatic {
+        return upgraded(&system, &model, tier);
+    }
+    switched(&system, how, tier)
+}
+
+/// Switches to `system`, built from `model` for an automatic upgrade whose changes take effect at
+/// `tier`, now or at the next boot as `model` says, and reboots into it when `model` has it do
+/// that.
+fn upgraded(system: &Path, model: &Model, tier: Option<Tier>) -> Result<ExitCode, String> {
+    use crate::guard::{Answer, Disruption, ask};
+    let how = Switch::Automatic.resolved(model, tier);
+    let waits = how == Switch::Boot || tier > Some(Tier::NextLogin);
+    if waits && crate::upgrade::reboots(model) {
+        // Before it's the system booted next, so one that's refused never is.
+        return match ask(system, Disruption::Reboot)? {
+            Answer::Wait(why) => Ok(crate::upgrade::not_yet(why)),
+            Answer::Go(passed) => {
+                let rebooting = switch_to(system, Switch::Boot).and_then(|code| {
+                    println!("rebooting into it");
+                    here::reboot().map(|()| code)
+                });
+                // A unit of the module does what comes after the reboot, unless there's none.
+                if rebooting.is_err() {
+                    return passed.after(rebooting);
+                }
+                rebooting
+            }
+        };
+    }
+    if how == Switch::Boot {
+        return switched(system, how, tier);
+    }
+    let activation = crate::activate::activation(Path::new("/"), system)?;
+    match ask(system, Disruption::Switch(&activation))? {
+        Answer::Wait(why) => Ok(crate::upgrade::not_yet(why)),
+        Answer::Go(passed) => passed.after(switch_and_say(system, how, tier)),
+    }
 }
 
 /// What to say about a switch to the running system that failed partway with `error`.
@@ -549,7 +593,18 @@ fn planned(
     Ok(Some(running.and(plan.tier())))
 }
 
+/// Switches to `system` as `how` says. What runs on the machine has a say first when that happens
+/// now, and is waited for.
 fn switched(system: &Path, how: Switch, tier: Option<Tier>) -> Result<ExitCode, String> {
+    if matches!(how, Switch::Boot | Switch::TryBoot) {
+        return switch_and_say(system, how, tier);
+    }
+    let activation = crate::activate::activation(Path::new("/"), system)?;
+    let passed = crate::guard::wait(system, crate::guard::Disruption::Switch(&activation))?;
+    passed.after(switch_and_say(system, how, tier))
+}
+
+fn switch_and_say(system: &Path, how: Switch, tier: Option<Tier>) -> Result<ExitCode, String> {
     let code = switch_to(system, how)?;
     if how == Switch::Boot {
         println!("it takes effect at the next boot");

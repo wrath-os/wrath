@@ -106,6 +106,10 @@ Renders a file. With `user`, the path starts with `~/` and the file goes in that
 
 Says how `secrets`, such as `["restic-password"]`, are made when nobody has to pick them. `wrath secret generate` runs `run`, a script beside the module, with a `PATH` of only the packages it `uses` and `input` in the JSON file `WRATH_INPUT` names. It writes a file named after each secret where it's started, which are encrypted into the configuration.
 
+### `ctx.guard(units, *, before, after = ...)`
+
+Has commands the module adds run around a switch that stops or restarts one of `units`, and before a reboot wrath does itself. `before` says whether to go on by how it exits: 0 goes on, 75 waits and is asked again, and anything else stops the switch before it changes anything. Why is what it prints. `after` runs once the switch is done; after a reboot that's for a unit of the module's own. A module has one guard.
+
 ### `ctx.locked_ids()`
 
 The uids and gids the lock keeps, as `{"users": {name: uid}, "groups": {name: gid}}`. A module that hands out new ones records them all with `ctx.base("ids", ...)`, and the lock keeps them from then on.

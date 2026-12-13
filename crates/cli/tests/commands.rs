@@ -13,6 +13,13 @@ fn grapes() -> PathBuf {
 /// What `wrath check` says of `fixtures/configs/basic` with grapes' modules and one more, which
 /// adds a command named `name` that uses `uses`.
 fn checked_with_command(name: &str, uses: &str) -> String {
+    checked_with(&format!(
+        "ctx.command(\"{name}\", run = \"extra/run.sh\", uses = [\"{uses}\"], doc = \"Runs.\")"
+    ))
+}
+
+/// As [`checked_with_command`], with a module that renders `body`.
+fn checked_with(body: &str) -> String {
     let modules = tempfile::tempdir().unwrap();
     for entry in std::fs::read_dir(grapes().join("modules")).unwrap() {
         let entry = entry.unwrap();
@@ -21,8 +28,7 @@ fn checked_with_command(name: &str, uses: &str) -> String {
     std::fs::create_dir(modules.path().join("extra")).unwrap();
     std::fs::write(modules.path().join("extra/run.sh"), "#!/bin/sh\n").unwrap();
     let module = format!(
-        "def render(ctx: Context):\n    \
-         ctx.command(\"{name}\", run = \"extra/run.sh\", uses = [\"{uses}\"], doc = \"Runs.\")\n\n\
+        "def render(ctx: Context):\n    {body}\n\n\
          module(name = \"extra\", options = {{}}, render = render)\n"
     );
     std::fs::write(modules.path().join("zz-extra.star"), module).unwrap();
@@ -58,4 +64,14 @@ fn a_command_cant_take_a_built_in_name_or_use_a_package_there_is_none_of() {
     );
     let said = checked_with_command("extra run", "coreutils");
     assert!(!said.contains("error"), "{said}");
+}
+
+#[test]
+fn a_guard_runs_commands_its_module_adds() {
+    let said = checked_with("ctx.guard([\"a.service\"], before = \"extra wait\")");
+    assert!(
+        said.contains("the guard runs `wrath extra wait`, which the module doesn't add")
+            && said.contains("zz-extra.star:2:5"),
+        "{said}"
+    );
 }

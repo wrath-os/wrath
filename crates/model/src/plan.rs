@@ -392,6 +392,10 @@ pub fn plan(before: &Model, after: &Model) -> Plan {
         };
         (details, Some(Tier::Live))
     }));
+    files.extend(diff(&guards(before), &guards(after), |_, new| {
+        let details = new.map(|guard| format!("`wrath {}` has a say first", guard.before));
+        (details.into_iter().collect(), Some(Tier::Live))
+    }));
     files.extend(diff_with_names(
         &home_files(before),
         &home_files(after),
@@ -796,6 +800,14 @@ fn commands(model: &Model) -> BTreeMap<String, &crate::Command> {
         .commands
         .iter()
         .map(|(name, command)| (format!("wrath {name}"), command))
+        .collect()
+}
+
+/// What has a say before a switch, by the module it's from.
+fn guards(model: &Model) -> BTreeMap<String, &crate::Guard> {
+    let guards = model.guards.iter();
+    guards
+        .map(|(module, guard)| (format!("guard of `{module}`"), guard))
         .collect()
 }
 

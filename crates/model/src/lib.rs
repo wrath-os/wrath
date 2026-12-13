@@ -65,6 +65,8 @@ pub struct Model {
     pub builds: BTreeMap<String, Build>,
     /// Commands modules add to `wrath`, by name, such as `unlock enroll`.
     pub commands: BTreeMap<String, Command>,
+    /// What has a say before and after a switch that disrupts it, by the module that declares it.
+    pub guards: BTreeMap<String, Guard>,
     /// Files a package the system has must ship, by their path among what packages share, each
     /// with what needs it.
     pub needs: BTreeMap<String, BTreeSet<String>>,
@@ -111,6 +113,26 @@ impl Command {
             ("root", Value::Bool(self.root)),
             ("operation", Value::Bool(self.operation)),
         ])
+    }
+}
+
+/// Commands that run around a switch which stops or restarts one of `units`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    pub units: BTreeSet<String>,
+    pub before: String,
+    pub after: Option<String>,
+}
+
+impl Guard {
+    fn to_value(&self) -> Value {
+        let units = self.units.iter().cloned().map(Value::Str).collect();
+        let mut fields = vec![
+            ("units", Value::List(units)),
+            ("before", Value::Str(self.before.clone())),
+        ];
+        fields.extend(self.after.clone().map(|after| ("after", Value::Str(after))));
+        Value::Table(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
     }
 }
 
@@ -284,6 +306,14 @@ impl Model {
                     };
                     (name.clone(), command)
                 }));
+            model.guards.extend(output.guard.iter().map(|guard| {
+                let guard = Guard {
+                    units: guard.units.clone(),
+                    before: guard.before.clone(),
+                    after: guard.after.clone(),
+                };
+                (rendered.name.clone(), guard)
+            }));
             model
                 .secrets
                 .extend(output.secrets.iter().map(|(name, declared)| {
@@ -500,8 +530,8 @@ impl Model {
                 Value::List(self.machine.iter().cloned().map(Value::Str).collect()),
             ),
         ]);
-        // Settings, commands, caches, and a platform other than wrath's, are only written when
-        // there are any, so models built before them keep their hash.
+        // Settings, commands, guards, caches, and a platform other than wrath's, are only written
+        // when there are any, so models built before them keep their hash.
         if !self.setting_files.is_empty()
             && let Value::Table(fields) = &mut model
         {
@@ -514,6 +544,13 @@ impl Model {
             let commands = self.commands.iter();
             let commands = commands.map(|(name, command)| (name.clone(), command.to_value()));
             fields.insert("commands".to_owned(), Value::Table(commands.collect()));
+        }
+        if !self.guards.is_empty()
+            && let Value::Table(fields) = &mut model
+        {
+            let guards = self.guards.iter();
+            let guards = guards.map(|(module, guard)| (module.clone(), guard.to_value()));
+            fields.insert("guards".to_owned(), Value::Table(guards.collect()));
         }
         if !self.needs.is_empty()
             && let Value::Table(fields) = &mut model

@@ -1,0 +1,9 @@
+# A machine that upgrades from a configuration on its own disk, and reboots for it. The scenario
+# adds the module beside this to the machine's grapes.
+[system]
+hostname = "native-guards"
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "daily"
+reboot = true

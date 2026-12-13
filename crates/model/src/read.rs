@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use wrath_eval::{RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
 
-use crate::{Build, Cache, Command, File, Home, Model, Secret, Source, VERSION};
+use crate::{Build, Cache, Command, File, Guard, Home, Model, Secret, Source, VERSION};
 
 impl Model {
     /// The model in `json`, written by [`Model::canonical`] by this version of the format.
@@ -56,6 +56,10 @@ impl Model {
             commands: match fields.get("commands") {
                 None => BTreeMap::new(),
                 Some(value) => read_commands(value)?,
+            },
+            guards: match fields.get("guards") {
+                None => BTreeMap::new(),
+                Some(value) => read_guards(value)?,
             },
             needs: match fields.get("needs") {
                 None => BTreeMap::new(),
@@ -370,6 +374,16 @@ fn read_commands(value: &Value) -> Result<BTreeMap<String, Command>, String> {
             input: get(fields, "input", name)?.clone(),
             root: flag("root")?,
             operation: flag("operation")?,
+        })
+    })
+}
+
+fn read_guards(value: &Value) -> Result<BTreeMap<String, Guard>, String> {
+    read_tables(value, "guards", |fields, module| {
+        Ok(Guard {
+            units: strings(get(fields, "units", module)?)?,
+            before: string_at(fields, "before", module)?,
+            after: optional_string(fields, "after", module)?,
         })
     })
 }

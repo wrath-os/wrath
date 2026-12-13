@@ -1994,6 +1994,25 @@ fn a_module_says_how_its_secrets_are_made() {
 }
 
 #[test]
+fn a_module_declares_one_guard() {
+    let module = |render: &str| {
+        format!(
+            "def render(ctx: Context):\n    {render}\n\n\
+             module(name = \"app\", options = {{}}, render = render)\n"
+        )
+    };
+    let guard = r#"ctx.guard(["app.service"], before = "app wait", after = "app go")"#;
+    let evaluation = load_from(&[], &module(guard)).unwrap();
+    let declared = output_of(&evaluation, "app").guard.as_ref().unwrap();
+    assert_eq!(declared.units, ["app.service".to_owned()].into());
+    assert_eq!(declared.before, "app wait");
+    assert_eq!(declared.after.as_deref(), Some("app go"));
+
+    let error = load_from(&[], &module(&format!("{guard}\n    {guard}"))).unwrap_err();
+    assert!(error.contains("the module has a guard already"), "{error}");
+}
+
+#[test]
 fn a_command_runs_a_script_beside_its_module_with_what_it_uses_and_its_input() {
     let module = |args: &str| {
         format!(

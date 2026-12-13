@@ -1,0 +1,32 @@
+title = "a module's guard goes on, waits or refuses before a switch and a reboot"
+notes = "The module with the guard is added to a copy of the grapes the machine carries, so it isn't in anyone else's system."
+
+[vm]
+config = "scenarios/fixtures/native-guards"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-guards /srv/m/box && cp -rL /run/system/grapes /srv/grapes && chmod -R u+w /srv/grapes && mv /srv/m/box/guarded.star /srv/m/box/guarded /srv/grapes/modules/ && echo go > /srv/say && mkdir -p /run/systemd/system/wrath-upgrade.service.d && printf '[Service]\\nEnvironment=WRATH_GRAPES=/srv/grapes\\nRestartSec=3\\n' > /run/systemd/system/wrath-upgrade.service.d/test.conf && systemctl daemon-reload && echo ready", stdout_contains = "ready" },
+  # Starting the service for the first time disrupts nothing.
+  { run = "wrath --source grapes=/srv/grapes apply --automatic 2>&1 | tail -n 3; systemctl is-active guarded.service; test -e /srv/log || echo not asked", stdout_contains = "active\nnot asked" },
+  # A change to it has the guard run around the switch, and one to something else doesn't.
+  { run = "printf '\\n[guarded]\\nword = \"two\"\\n' >> /srv/m/box/system.toml; wrath --source grapes=/srv/grapes apply -y >/dev/null 2>&1; systemctl show -P Description guarded.service; cat /srv/log", stdout_contains = "Guarded, two\nbefore guarded.service\nafter" },
+  { run = "printf '\\n[files.\"/etc/hello\"]\\ntext = \"hi\\\\n\"\\n' >> /srv/m/box/system.toml; wrath --source grapes=/srv/grapes apply -y >/dev/null 2>&1; cat /etc/hello; wc -l < /srv/log", stdout_contains = "hi\n2" },
+  # One that refuses: nothing changes.
+  { run = "echo no > /srv/say; sed -i s/two/three/ /srv/m/box/system.toml; wrath --source grapes=/srv/grapes apply -y 2>&1 | tail -n 1; systemctl show -P Description guarded.service", stdout_contains = "the `guarded` module stopped it: it skips a version; nothing was switched\nGuarded, two" },
+  { run = "wrath --source grapes=/srv/grapes apply --no-guards -y >/dev/null 2>&1; systemctl show -P Description guarded.service; wc -l < /srv/log", stdout_contains = "Guarded, three\n2" },
+  # One that waits: the upgrade's unit tries again until it goes on, and hasn't failed meanwhile.
+  { run = "echo wait > /srv/say; sed -i s/three/four/ /srv/m/box/system.toml; systemctl start --no-block wrath-upgrade.service; echo started", stdout_contains = "started" },
+  { until = "systemctl show -P NRestarts wrath-upgrade.service | grep -q '[1-9]'" },
+  { run = "wrath status 2>&1 | grep -o 'upgrade waited.*'; systemctl show -P Description guarded.service; test -e /wrath/system/notice.d/upgrade || echo nothing to say; systemctl is-active wrath-upgrade-failed.target || true", stdout_contains = "cp2 is upgrading\nGuarded, three\nnothing to say\ninactive" },
+  { run = "echo go > /srv/say; echo told", stdout_contains = "told" },
+  { until = "systemctl show -P Description guarded.service | grep -q four" },
+  # A change that waits for a boot reboots the machine, with the guard asked before it's the system
+  # booted next.
+  { until = "! systemctl is-active -q wrath-upgrade.service && ! systemctl show -P ActiveState wrath-upgrade.service | grep -q activating" },
+  { run = "echo no > /srv/say; rm /srv/log; cat /srv/m/box/test-agent.toml >> /srv/m/box/system.toml; sed -i 's/^reboot = true/&\\nswitch = \"boot\"/; s/four/five/' /srv/m/box/system.toml; readlink /wrath/system/current > /srv/was; wrath --source grapes=/srv/grapes apply --automatic 2>&1 | tail -n 1; readlink /wrath/system/current | cmp - /srv/was && echo same", stdout_contains = "nothing was switched\nsame" },
+  { run = "echo go > /srv/say; cat /proc/sys/kernel/random/boot_id > /srv/boot; systemctl start --no-block wrath-upgrade.service; echo started", stdout_contains = "started" },
+  { until = "test -e /srv/boot && ! cmp -s /proc/sys/kernel/random/boot_id /srv/boot && systemctl is-active -q multi-user.target" },
+  { run = "systemctl show -P Description guarded.service; cat /srv/log", stdout_contains = "Guarded, five\nbefore guarded.service reboot" },
+]
+timeout_secs = 900

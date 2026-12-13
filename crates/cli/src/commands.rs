@@ -24,6 +24,17 @@ pub struct Listed {
     pub path: String,
 }
 
+impl Listed {
+    /// The program, as it runs in the system at `system`, which lists it.
+    pub fn to_run(&self, system: &Path) -> Command {
+        let mut command = Command::new(system.join(&self.run));
+        command
+            .env("PATH", &self.path)
+            .env("WRATH_INPUT", system.join(&self.input));
+        command
+    }
+}
+
 /// The commands the system at `system` has, by name. A system without any lists none.
 pub fn listed(system: &Path) -> Result<BTreeMap<String, Listed>, String> {
     let file = system.join(COMMANDS);
@@ -102,10 +113,9 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     if command.root && !rustix::process::geteuid().is_root() {
         return Err(format!("`wrath {name}` needs root: run it with sudo"));
     }
-    let status = Command::new(system.join(&command.run))
+    let status = command
+        .to_run(&system)
         .args(rest)
-        .env("PATH", &command.path)
-        .env("WRATH_INPUT", system.join(&command.input))
         .status()
         .map_err(|e| format!("cannot run `wrath {name}`: {e}"))?;
     if status.success() {
@@ -120,7 +130,7 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
 }
 
 /// What's wrong with the commands modules add, pointing at where each is added: a name a built-in
-/// command has, or another module's command has, and packages there are no recipes for.
+/// command has, or another module's command has, and guards that run one their module doesn't add.
 pub fn mistakes(evaluation: &Evaluation, builtin: &[String]) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
@@ -136,6 +146,15 @@ pub fn mistakes(evaluation: &Evaluation, builtin: &[String]) -> Vec<Diagnostic> 
             if let Some(why) = wrong {
                 let diagnostic = Diagnostic::error(format!("command `{name}`: {why}"));
                 found.push(diagnostic.label_opt(command.at, "added here"));
+            }
+        }
+        let Some(guard) = &module.output.guard else {
+            continue;
+        };
+        for name in std::iter::once(&guard.before).chain(&guard.after) {
+            if !module.output.commands.contains_key(name) {
+                let why = format!("the guard runs `wrath {name}`, which the module doesn't add");
+                found.push(Diagnostic::error(why).label_opt(guard.at, "declared here"));
             }
         }
     }

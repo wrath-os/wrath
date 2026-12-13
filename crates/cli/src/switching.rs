@@ -200,6 +200,20 @@ fn history_at(root: &Path) -> Result<Vec<Generation>, String> {
         .collect()
 }
 
+/// The generation with model `hash` that the boot loader gave up on, when that's the last one it
+/// did.
+pub fn failed_to_boot(hash: &str) -> Option<u32> {
+    let generations = history().ok()?;
+    let failed = crate::boot_failed::get(Path::new(ROOT), &generations)?.generation;
+    let generation = generations.iter().find(|g| g.number == failed)?;
+    (generation.model_hash.as_deref() == Some(hash)).then_some(failed)
+}
+
+/// Reboots the machine, without waiting for it.
+pub fn reboot() -> Result<(), String> {
+    run(Command::new("systemctl").args(["--no-block", "reboot"]))
+}
+
 /// Where generation `number` of this machine keeps its model.
 pub fn generation_model(number: u32) -> Result<PathBuf, String> {
     require_generations()?;

@@ -1117,16 +1117,7 @@ fn switch_steps(
     old: Option<&Path>,
     steps: &mut Steps,
 ) -> Result<(), String> {
-    let (before, after, activation) = steps.time("compare", || {
-        let after = model_of(system)?;
-        let running = old.map(model_of);
-        let compared = matches!(running, Some(Ok(_)));
-        let (before, mut activation) = against(running, &after);
-        if let Some(old) = old.filter(|_| compared) {
-            activation.restart_too(&after, changed_on_disk(old, system));
-        }
-        Ok::<_, String>((before, after, activation))
-    })?;
+    let (before, after, activation) = steps.time("compare", || compare(old, system))?;
     let passwd = fs::read_to_string(system.join("etc/passwd")).unwrap_or_default();
     let moved = homes_owned_by_others(root, &passwd);
     if !moved.is_empty() {
@@ -1185,6 +1176,24 @@ fn switch_steps(
         switch_user_managers(root, &before, &after)
     });
     steps.time("foreign", || link_foreign(root, system))
+}
+
+/// What switching from `old` to `system` compares, and does to the units.
+fn compare(old: Option<&Path>, system: &Path) -> Result<(Model, Model, Activation), String> {
+    let after = model_of(system)?;
+    let running = old.map(model_of);
+    let compared = matches!(running, Some(Ok(_)));
+    let (before, mut activation) = against(running, &after);
+    if let Some(old) = old.filter(|_| compared) {
+        activation.restart_too(&after, changed_on_disk(old, system));
+    }
+    Ok((before, after, activation))
+}
+
+/// What a switch of the machine at `root` to `system` would do to its units.
+pub(crate) fn activation(root: &Path, system: &Path) -> Result<Activation, String> {
+    let old = switching_from(root, system);
+    Ok(compare(old.as_deref(), system)?.2)
 }
 
 /// What switching to `after` compares against and does, from the running system's model if

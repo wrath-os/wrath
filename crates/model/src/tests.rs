@@ -1382,3 +1382,30 @@ fn a_command_shows_in_the_plan_and_reads_back_from_the_model() {
     // A model without commands doesn't say so, and keeps its hash.
     assert!(!before.canonical().contains("commands"));
 }
+
+#[test]
+fn a_guard_shows_in_the_plan_and_reads_back_from_the_model() {
+    let before = Model::default();
+    let mut after = Model::default();
+    let guard = |after: Option<&str>| crate::Guard {
+        units: BTreeSet::from(["etcd.service".to_owned()]),
+        before: "kube before-upgrade".into(),
+        after: after.map(str::to_owned),
+    };
+    after.guards = BTreeMap::from([
+        ("db".to_owned(), guard(None)),
+        ("kubernetes".to_owned(), guard(Some("kube after-upgrade"))),
+    ]);
+    insta::assert_snapshot!(plan(&before, &after).to_string(), @"
+    files
+      + guard of `db` (tier: live)
+          `wrath kube before-upgrade` has a say first
+      + guard of `kubernetes` (tier: live)
+          `wrath kube before-upgrade` has a say first
+    2 changes, tier: live
+    ");
+    let read = Model::from_json(&after.canonical()).unwrap();
+    assert_eq!(read.guards, after.guards);
+    // A model without guards doesn't say so, and keeps its hash.
+    assert!(!before.canonical().contains("guards"));
+}

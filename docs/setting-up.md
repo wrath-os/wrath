@@ -492,8 +492,10 @@ need it.
 
 With `automatic`, `switch` says what an upgrade does: `auto`, the default, switches when every
 change takes effect right away or at the next login, and otherwise makes the new system the one
-booted next; `now` always switches, and `boot` always waits for the next boot. wrath never
-reboots by itself. `wrath status` shows how the last automatic upgrade went, and when one fails,
+booted next; `now` always switches, and `boot` always waits for the next boot. With
+`reboot = true` the machine reboots for what waits for a boot, as soon as it has it; otherwise wrath
+never reboots by itself. A system that didn't boot isn't tried again until you apply it or the
+configuration changes. `wrath status` shows how the last automatic upgrade went, and when one fails,
 logging in on the console or over SSH says so until an upgrade works again.
 
 A machine that builds slowly, or can't build, can leave building to a cache with `build = false`

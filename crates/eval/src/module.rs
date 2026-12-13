@@ -162,6 +162,8 @@ pub struct Output {
     pub needs: BTreeMap<String, BTreeSet<String>>,
     /// Commands the module adds to `wrath`, by name, such as `unlock enroll`.
     pub commands: BTreeMap<String, Command>,
+    /// What has a say before and after a switch that disrupts what the module runs.
+    pub guard: Option<Guard>,
     /// How secrets nobody has to pick are made.
     pub generators: Vec<Generator>,
     /// What the module found the configuration may not mean, which doesn't stop it.
@@ -185,6 +187,19 @@ pub struct Command {
     /// Through the agent it runs as an operation, outliving the call, with an id and a record.
     pub operation: bool,
     /// Where the module adds it.
+    pub at: Option<Span>,
+}
+
+/// Commands of the module that run around a switch which stops or restarts one of `units`, and
+/// before a reboot wrath does itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    pub units: BTreeSet<String>,
+    /// The command that says whether to go on, by how it exits.
+    pub before: String,
+    /// The command that runs once the switch is done.
+    pub after: Option<String>,
+    /// Where the module declares it.
     pub at: Option<Span>,
 }
 

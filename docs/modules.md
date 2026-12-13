@@ -96,6 +96,7 @@ values is an error, a `set` gets both files' items, and so on. `doc` shows up in
 | `ctx.wrapper(name, source = ...)` | a setuid copy in `/run/wrath/wrappers/bin` |
 | `ctx.secret(name, ...)` | a secret decrypted on the machine |
 | `ctx.command(name, run = ...)` | a command for `wrath`, see below |
+| `ctx.guard(units, before = ...)` | a say before those units are restarted, see below |
 
 `formats.json`, `formats.toml` and `formats.systemd` turn a dict into a file's text, and
 `lines([...])` joins lines with a newline after each.
@@ -145,6 +146,35 @@ that's `wrath --host web-1 backup now`.
 
 Units can run a module's commands too, as `ExecStart = "/run/system/bin/wrath backup now"`, for
 what depends on the machine or the moment and can't be in a file the module writes.
+
+### A say before a switch
+
+A module whose service can't be restarted at any moment can have a say first. This one waits until
+the other database servers have caught up:
+
+```python
+ctx.guard(["db.service"], before = "db hand-over", after = "db take-back")
+```
+
+`before` and `after` are commands the module adds. wrath runs `before` when a switch is about to
+stop or restart one of the units, and when it's about to reboot the machine for an automatic
+upgrade. Nothing has changed yet, and how the command exits decides what happens:
+
+- 0 goes on.
+- 75 waits. `wrath apply` asks again every ten seconds, and an automatic upgrade every two minutes.
+- Anything else stops the switch.
+
+The last line it prints is the reason, which `wrath apply` and `wrath status` show. What it writes
+to stderr shows as it's written, for a step that takes a while. It's the new system's command that
+runs, with the new system's path in `WRATH_SYSTEM`, the units in `WRATH_UNITS`, and `WRATH_REBOOT`
+set to `yes` before a reboot.
+
+`after` runs when the switch is done. After a reboot nothing runs it, so a module that needs that
+has a unit do it at boot. `after` also runs when this guard said yes and another one then didn't, so
+it should do no harm when nothing was switched.
+
+Guards are for switches: a rollback, and a `try` that ends, go ahead without asking. So does
+`wrath apply --no-guards`, for when what a guard waits for won't come back.
 
 ### Saying how it is
 

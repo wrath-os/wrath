@@ -656,6 +656,9 @@ impl Agent {
         }
         let mut command = self.wrath_at(wrath);
         match request["how"].as_str().unwrap_or("now") {
+            "now" if request["no_guards"] == true => {
+                command.args(["apply", "--yes", "--no-guards"])
+            }
             "now" => command.args(["apply", "--yes"]),
             "boot" => command.args(["apply", "--boot", "--yes"]),
             "try" => {
