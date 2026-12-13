@@ -149,7 +149,9 @@ pub fn run_shown(lab: &Lab, step: &Step, verbs: Option<(&str, &str)>) -> Result<
             let _ = child.wait();
             break (status, None);
         }
+        // Once others run with it, the status line isn't this build's.
         if let Some((verb, _)) = live
+            && progress::mode() == Mode::Live
             && drawn.is_none_or(|at| at.elapsed() >= Duration::from_millis(250))
         {
             let tail = output.tail.lock().unwrap().line().to_owned();

@@ -676,7 +676,10 @@ fn build_shared(
         .step
         .env
         .insert("NPROC".to_owned(), jobs.max(2).to_string());
+    // Only now is it a build: most packages were fetched, or were here.
+    let counted = crate::progress::running();
     let outcome = chain::run(lab, &pending)?;
+    drop(counted);
     let prepared = {
         let mut held = lock()?;
         let (built, _) = &mut *held;
@@ -764,7 +767,6 @@ fn carry_on(
                     running += 1;
                     let (sender, build) = (sender.clone(), &build);
                     scope.spawn(move || {
-                        let _counted = crate::progress::running();
                         let _ = sender.send((index, build(package, running)));
                     });
                 } else {

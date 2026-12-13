@@ -123,21 +123,18 @@ fn tarball(lab: &Lab, sha256: &str, url: Option<&str>) -> Result<PathBuf, String
     let dir = lab.work.join("seed");
     fs::create_dir_all(&dir).map_err(with_path(&dir))?;
     if !path.exists() {
+        crate::progress::fetching_seed();
         let partial = dir.join("download");
-        match url {
-            Some(url) => run(
-                Command::new("curl")
-                    .args(["-q", "--fail", "--location", "--silent", "--show-error"])
-                    .args(["--max-time", "600", "--output"])
-                    .arg(&partial)
-                    .arg(url),
-                "downloading the seed",
-            )?,
-            None => {
-                if !crate::cache::fetch_seed(sha256, &partial)? {
-                    return Err(MISSING.to_owned());
-                }
-            }
+        let found = match url {
+            Some(url) => crate::cache::download_seed(url, &partial),
+            None => crate::cache::fetch_seed(sha256, &partial),
+        };
+        crate::progress::fetched();
+        if !found? {
+            return Err(match url {
+                Some(url) => format!("downloading the seed: there's nothing at {url}"),
+                None => MISSING.to_owned(),
+            });
         }
         fs::rename(&partial, &path).map_err(with_path(&path))?;
     }
@@ -183,6 +180,7 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
     }
 
     let tarball = tarball(lab, &sha256, url.as_deref())?;
+    crate::progress::step("unpack  the seed");
     let dir = lab.on_host(&seed);
     if dir.exists() {
         run(
@@ -212,10 +210,10 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
     fs::copy(dir.join("bin/bash"), build_dir.join("bash"))
         .map_err(|e| format!("copying bash: {e}"))?;
     let log = lab.work.join("seed/prepare.log");
-    let outcome = sandbox::run(
+    let outcome = sandbox::run_shown(
         lab,
         &Step {
-            name: "prepare the seed".to_owned(),
+            name: "the seed".to_owned(),
             argv: vec![
                 format!("{inside}/lib/ld-linux-x86-64.so.2"),
                 "--library-path".to_owned(),
@@ -234,12 +232,14 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
             links: Vec::new(),
             at: None,
         },
+        Some(("prepare", "prepared")),
     )?;
     if outcome.status != Status::Passed {
         let text = fs::read_to_string(&log).unwrap_or_default();
         return Err(format!("preparing the seed {:?}:\n{text}", outcome.status));
     }
     fs::write(&ready, "").map_err(with_path(&ready))?;
+    crate::progress::clear();
     Ok(seed)
 }
 

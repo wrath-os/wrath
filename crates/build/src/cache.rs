@@ -972,7 +972,7 @@ fn materialize_from(
 /// Says `name` is being fetched, as the progress shown says things.
 fn fetching(name: &str) {
     let (count, _) = *FETCHED.lock().expect("what was fetched is readable");
-    match crate::progress::mode() {
+    match crate::progress::picked() {
         crate::progress::Mode::Live => crate::progress::fetching(name, count),
         crate::progress::Mode::Verbose => eprintln!("  fetch  {name}"),
         crate::progress::Mode::Lines => {}
@@ -984,6 +984,7 @@ fn fetching(name: &str) {
 fn count_fetched(size: u64) {
     let mut fetched = FETCHED.lock().expect("what was fetched is writable");
     *fetched = (fetched.0 + 1, fetched.1 + size);
+    crate::progress::fetched_one();
 }
 
 /// The paths no cache had when asked by name, where they were missing, which this command doesn't
@@ -1753,6 +1754,17 @@ pub fn fetch_seed(sha256: &str, file: &Path) -> Result<bool, String> {
     fetch_seed_from(&caches_in_use(), sha256, file)
 }
 
+/// Downloads the seed's tarball from `url` into `file`, or says there's nothing there.
+pub(crate) fn download_seed(url: &str, file: &Path) -> Result<bool, String> {
+    let found = match url.strip_prefix("file://") {
+        Some(path) => Location::Dir(PathBuf::from("/")).download(path, file, SEED_LIMIT, true),
+        None => crate::http::object(url, file, SEED_LIMIT, true),
+    };
+    found
+        .map(|object| object == Object::Got)
+        .map_err(|e| format!("downloading the seed: {e}"))
+}
+
 fn caches_in_use() -> Vec<Location> {
     let using = CACHES.lock().expect("the caches in use are readable");
     using.0.clone()
@@ -1761,7 +1773,7 @@ fn caches_in_use() -> Vec<Location> {
 fn fetch_seed_from(caches: &[Location], sha256: &str, file: &Path) -> Result<bool, String> {
     let mut failed = Vec::new();
     for cache in caches.iter().filter(|cache| !is_down(cache)) {
-        match cache.download(&seed_name(sha256), file, SEED_LIMIT, false) {
+        match cache.download(&seed_name(sha256), file, SEED_LIMIT, true) {
             Ok(Object::Got) => return Ok(true),
             Ok(Object::Missing) => {}
             Err(e) => failed.push(format!("{}: {e}", cache.shown())),
@@ -1816,6 +1828,17 @@ fn pack(lab: &Lab, path: &str, archive: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_seed_downloads_from_a_file_or_isnt_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seed, file) = (dir.path().join("seed.tar.xz"), dir.path().join("download"));
+        let url = format!("file://{}", seed.display());
+        assert_eq!(download_seed(&url, &file), Ok(false));
+        fs::write(&seed, "the seed").unwrap();
+        assert_eq!(download_seed(&url, &file), Ok(true));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "the seed");
+    }
 
     const KEY: &str = "abc123def4567890abc123def4567890abc12345-hello-1.0";
     const PATH: &str = "0123456789abcdef0123456789abcdef01234567-hello-1.0";

@@ -1,9 +1,10 @@
 //! How builds show their progress on stderr: a line as each starts, a status line kept up to date
 //! on a terminal, or everything each build prints with `--verbose`.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -26,12 +27,23 @@ pub fn set(mode: Mode) {
     let _ = MODE.set(mode);
 }
 
-/// How builds are shown, as the command line chose.
+/// How builds are shown: as the command line chose, or a line each while several run.
 pub fn mode() -> Mode {
-    match MODE.get().copied().unwrap_or(Mode::Lines) {
-        Mode::Live if RUNNING.load(Ordering::Relaxed) > 1 => Mode::Lines,
+    with_running(picked(), RUNNING.load(Ordering::Relaxed))
+}
+
+/// How `running` builds are shown when the command line chose `picked`.
+fn with_running(picked: Mode, running: usize) -> Mode {
+    match picked {
+        Mode::Live if running > 1 => Mode::Lines,
         mode => mode,
     }
+}
+
+/// How this command shows progress, as the command line chose, however many builds run. What
+/// goes on besides builds, such as fetching, has the status line whenever there can be one.
+pub(crate) fn picked() -> Mode {
+    MODE.get().copied().unwrap_or(Mode::Lines)
 }
 
 /// Whether a status line is on the terminal now, which anything printed clears first.
@@ -39,9 +51,18 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Shows `line` as the status line on a terminal, in place of the one before.
 pub(crate) fn show(line: &str) {
-    if mode() == Mode::Live {
+    if picked() == Mode::Live {
         eprint!("\r\x1b[2K{line}");
         SHOWN.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Says `what` is going on, such as `unpack  the seed`: in the status line on a terminal, and as a
+/// line of its own otherwise.
+pub(crate) fn step(what: &str) {
+    match picked() {
+        Mode::Live => show(&format!("  {what}")),
+        Mode::Lines | Mode::Verbose => eprintln!("  {what}"),
     }
 }
 
@@ -105,8 +126,19 @@ const RECEIVED_STEP: u64 = 256 * 1024;
 /// Shows that `name` is being fetched, the `count`th path this command fetches.
 pub(crate) fn fetching(name: &str, count: usize) {
     *FETCHING.lock().expect("what's fetched is writable") =
-        format!("  fetch  {name}  ({count} so far");
+        format!("  fetch  {name}  ({count} so far, ");
     show_fetching();
+}
+
+/// Shows that the seed is being fetched, which comes before anything else a build needs.
+pub(crate) fn fetching_seed() {
+    if picked() == Mode::Live {
+        RECEIVED.store(0, Ordering::Relaxed);
+        *FETCHING.lock().expect("what's fetched is writable") = "  fetch  the seed  (".to_owned();
+        show_fetching();
+    } else {
+        step("fetch  the seed");
+    }
 }
 
 /// Counts `bytes` more of what's being fetched, which the status line shows every so often.
@@ -115,6 +147,42 @@ pub(crate) fn received(bytes: u64) {
     if before / RECEIVED_STEP != (before + bytes) / RECEIVED_STEP {
         show_fetching();
     }
+}
+
+/// Counts one path as here. While several builds run, nothing else replaces its line, which would
+/// then say it's still being fetched.
+pub(crate) fn fetched_one() {
+    if mode() != Mode::Live {
+        clear();
+    }
+}
+
+/// How often the status line of a source being fetched is drawn again.
+const SOURCE_STEP: Duration = Duration::from_millis(500);
+
+/// Runs `fetch`, where another program fetches the source `name`, and shows meanwhile how long
+/// it's been and how much of `file` is there.
+pub(crate) fn fetching_source<T>(name: &str, file: Option<&Path>, fetch: impl FnOnce() -> T) -> T {
+    if picked() != Mode::Live {
+        return fetch();
+    }
+    let (done, waiting) = mpsc::channel::<()>();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let (start, width) = (Instant::now(), width());
+            while waiting.recv_timeout(SOURCE_STEP) == Err(mpsc::RecvTimeoutError::Timeout) {
+                let received = file
+                    .and_then(|file| file.metadata().ok())
+                    .map_or_else(String::new, |meta| size(meta.len()));
+                show(&status("fetch", name, start.elapsed(), &received, width));
+            }
+        });
+        let result = fetch();
+        drop(done);
+        result
+    });
+    clear();
+    result
 }
 
 /// Ends what [`fetching`] shows.
@@ -128,7 +196,7 @@ fn show_fetching() {
     let line = FETCHING.lock().expect("what's fetched is readable");
     if !line.is_empty() {
         let received = size(RECEIVED.load(Ordering::Relaxed));
-        show(&format!("{line}, {received})"));
+        show(&format!("{line}{received})"));
     }
 }
 
@@ -269,6 +337,14 @@ mod tests {
         assert_eq!(chosen(true, false), Mode::Verbose);
         assert_eq!(chosen(false, true), Mode::Live);
         assert_eq!(chosen(false, false), Mode::Lines);
+    }
+
+    #[test]
+    fn several_builds_have_a_line_each_and_one_the_status_line() {
+        assert_eq!(with_running(Mode::Live, 0), Mode::Live);
+        assert_eq!(with_running(Mode::Live, 1), Mode::Live);
+        assert_eq!(with_running(Mode::Live, 2), Mode::Lines);
+        assert_eq!(with_running(Mode::Verbose, 2), Mode::Verbose);
     }
 
     #[test]

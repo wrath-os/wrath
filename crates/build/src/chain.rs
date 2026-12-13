@@ -1537,6 +1537,7 @@ impl Sources {
                 "{url} names no commit after `#`, only its full hash is one"
             ));
         }
+        crate::progress::clear();
         eprintln!(
             "  fetch  {repository} at {}",
             &commit[..commit.len().min(12)]
@@ -1568,22 +1569,25 @@ impl Sources {
         };
         git(&["init", "--quiet"])?;
         // Most hosts hand out one commit by its hash; for those that don't, everything.
-        git(&["fetch", "--quiet", "--depth", "1", "--", repository, commit])
-            .or_else(|_| git(&["fetch", "--quiet", "--tags", "--", repository]))
-            .and_then(|()| git(&["checkout", "--quiet", commit]))
-            .and_then(|()| {
-                git(&[
-                    "submodule",
-                    "update",
-                    "--quiet",
-                    "--init",
-                    "--recursive",
-                    "--depth",
-                    "1",
-                ])
-            })
-            .map_err(|e| format!("{url}: {e}"))
-            .and_then(|()| pack(&checkout, &[".".to_owned()], &[], &partial, uid))
+        let fetch = || {
+            git(&["fetch", "--quiet", "--depth", "1", "--", repository, commit])
+                .or_else(|_| git(&["fetch", "--quiet", "--tags", "--", repository]))
+                .and_then(|()| git(&["checkout", "--quiet", commit]))
+                .and_then(|()| {
+                    git(&[
+                        "submodule",
+                        "update",
+                        "--quiet",
+                        "--init",
+                        "--recursive",
+                        "--depth",
+                        "1",
+                    ])
+                })
+                .map_err(|e| format!("{url}: {e}"))
+                .and_then(|()| pack(&checkout, &[".".to_owned()], &[], &partial, uid))
+        };
+        crate::progress::fetching_source(last_part(repository), None, fetch)
             .and_then(|()| untrusted::take(&partial, uid))
             .inspect_err(|_| drop(remove(&work)))?;
         let hash = sha256_of(&partial)?;
@@ -1620,6 +1624,7 @@ impl Sources {
             return Err(format!("{url}: a source is fetched over https or http"));
         }
         // The whole URL: its last part alone, such as a Go module's `v1.2.9.zip`, says little.
+        crate::progress::clear();
         eprintln!(
             "  fetch  {}",
             url.split_once("://").map_or(url, |(_, rest)| rest)
@@ -1629,25 +1634,26 @@ impl Sources {
         let uid = untrusted::uid(&work);
         untrusted::give(&work, uid)?;
         let partial = work.join("download");
-        run_host(
-            untrusted::command(
-                Command::new("curl")
-                    .args(["-q", "--fail", "--location", "--silent", "--show-error"])
-                    // Never a local file, SSH or another protocol, even where a redirect points.
-                    .args(["--proto", &format!("={WEB_PROTOCOLS}")])
-                    .args(["--proto-redir", &format!("={WEB_PROTOCOLS}")])
-                    // Five tries over about half a minute outlast a network still coming up.
-                    .args(["--max-time", "1800", "--retry", "5", "--output"])
-                    .arg(&partial)
-                    .arg(url)
-                    .env("HOME", &work),
-                uid,
-            ),
-            &format!("downloading {url}"),
-        )
-        .map_err(gone)
-        .and_then(|()| untrusted::take(&partial, uid))
-        .inspect_err(|_| drop(remove(&work)))?;
+        let mut curl = Command::new("curl");
+        curl.args(["-q", "--fail", "--location", "--silent", "--show-error"])
+            // Never a local file, SSH or another protocol, even where a redirect points.
+            .args(["--proto", &format!("={WEB_PROTOCOLS}")])
+            .args(["--proto-redir", &format!("={WEB_PROTOCOLS}")])
+            // Five tries over about half a minute outlast a network still coming up.
+            .args(["--max-time", "1800", "--retry", "5", "--output"])
+            .arg(&partial)
+            .arg(url)
+            .env("HOME", &work);
+        let download = || {
+            run_host(
+                untrusted::command(&mut curl, uid),
+                &format!("downloading {url}"),
+            )
+        };
+        crate::progress::fetching_source(last_part(url), Some(&partial), download)
+            .map_err(gone)
+            .and_then(|()| untrusted::take(&partial, uid))
+            .inspect_err(|_| drop(remove(&work)))?;
         if is_web_page(&partial)? {
             remove(&work)?;
             return Err(format!(
@@ -1678,6 +1684,11 @@ impl Sources {
         remove(&work)?;
         Ok((path, hash))
     }
+}
+
+/// The last part of `url`, which is enough to say what's still being fetched.
+fn last_part(url: &str) -> &str {
+    url.trim_end_matches('/').rsplit('/').next().unwrap_or(url)
 }
 
 /// A failed download's error, saying what to do when the file is gone from where the recipe
@@ -3830,6 +3841,7 @@ fn build_lock(lab: &Lab, out: &StorePath, id: &str) -> Result<fs::File, String> 
     let path = lock_file(lab, out);
     let lock = fs::File::create(&path).map_err(with_path(&path))?;
     if lock.try_lock().is_err() {
+        crate::progress::clear();
         eprintln!("  wait   {id}, which another build is building");
         lock.lock().map_err(with_path(&path))?;
     }
