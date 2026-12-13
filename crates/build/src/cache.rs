@@ -1749,14 +1749,37 @@ fn push_seeds(lab: &Lab, dir: &Path, only: Option<&str>) -> Result<usize, String
     Ok(pushed)
 }
 
-/// Fetches the seed tarball whose SHA-256 is `sha256` into `file` from the first cache in use
-/// that has it, which the caller checks against the hash. Whether one had it.
-pub fn fetch_seed(sha256: &str, file: &Path) -> Result<bool, String> {
-    fetch_seed_from(&caches_in_use(), sha256, file)
+/// Fetches the seed tarball whose SHA-256 is `sha256` into `file`, from `url` or else the first
+/// cache in use that has it. Whether one had it.
+pub fn fetch_seed(url: Option<&str>, sha256: &str, file: &Path) -> Result<bool, String> {
+    fetch_seed_or(&caches_in_use(), url, sha256, file)
+}
+
+fn fetch_seed_or(
+    caches: &[Location],
+    url: Option<&str>,
+    sha256: &str,
+    file: &Path,
+) -> Result<bool, String> {
+    let Some(url) = url else {
+        return fetch_seed_from(caches, sha256, file);
+    };
+    let found = match download_seed(url, file) {
+        // An address can answer with something else, such as a page that says the file moved.
+        Ok(true) if sha256_of(file)? != sha256 => {
+            Err(format!("downloading the seed: {url} has another file"))
+        }
+        found => found,
+    };
+    if found == Ok(true) || fetch_seed_from(caches, sha256, file) == Ok(true) {
+        return Ok(true);
+    }
+    // The seed should be at its address, so an error is about that and not the caches.
+    found
 }
 
 /// Downloads the seed's tarball from `url` into `file`, or says there's nothing there.
-pub(crate) fn download_seed(url: &str, file: &Path) -> Result<bool, String> {
+fn download_seed(url: &str, file: &Path) -> Result<bool, String> {
     let found = match url.strip_prefix("file://") {
         Some(path) => Location::Dir(PathBuf::from("/")).download(path, file, SEED_LIMIT, true),
         None => crate::http::object(url, file, SEED_LIMIT, true),
@@ -1775,7 +1798,8 @@ fn fetch_seed_from(caches: &[Location], sha256: &str, file: &Path) -> Result<boo
     let mut failed = Vec::new();
     for cache in caches.iter().filter(|cache| !is_down(cache)) {
         match cache.download(&seed_name(sha256), file, SEED_LIMIT, true) {
-            Ok(Object::Got) => return Ok(true),
+            Ok(Object::Got) if sha256_of(file)? == sha256 => return Ok(true),
+            Ok(Object::Got) => failed.push(format!("{} has another file", cache.shown())),
             Ok(Object::Missing) => {}
             Err(e) => failed.push(format!("{}: {e}", cache.shown())),
         }
@@ -2394,6 +2418,28 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "compilers");
         assert!(!fetch_seed_from(std::slice::from_ref(&cache), &wrong, &file).unwrap());
         assert!(!fetch_seed_from(&[], &sha256, &file).unwrap());
+
+        // When the address no longer has it or doesn't answer, a cache gives it.
+        let caches = std::slice::from_ref(&cache);
+        let gone = format!("file://{}", dir.path().join("gone").display());
+        fs::remove_file(&file).unwrap();
+        assert_eq!(fetch_seed_or(caches, Some(&gone), &sha256, &file), Ok(true));
+        assert!(file.exists());
+        let away = "http://127.0.0.1:1/seed.tar.xz";
+        assert_eq!(fetch_seed_or(caches, Some(away), &sha256, &file), Ok(true));
+        assert_eq!(fetch_seed_or(&[], Some(&gone), &sha256, &file), Ok(false));
+        assert!(fetch_seed_or(&[], Some(away), &sha256, &file).is_err());
+
+        // Nor is something else at the address taken for it.
+        let moved = dir.path().join("moved");
+        fs::write(&moved, "this file has moved").unwrap();
+        let moved = format!("file://{}", moved.display());
+        assert_eq!(
+            fetch_seed_or(caches, Some(&moved), &sha256, &file),
+            Ok(true)
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "compilers");
+        assert!(fetch_seed_or(&[], Some(&moved), &sha256, &file).is_err());
     }
 
     #[test]

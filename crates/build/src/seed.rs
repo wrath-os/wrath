@@ -126,10 +126,7 @@ fn tarball(lab: &Lab, sha256: &str, url: Option<&str>) -> Result<PathBuf, String
     if !path.exists() {
         crate::progress::fetching_seed();
         let partial = dir.join("download");
-        let found = match url {
-            Some(url) => crate::cache::download_seed(url, &partial),
-            None => crate::cache::fetch_seed(sha256, &partial),
-        };
+        let found = crate::cache::fetch_seed(url, sha256, &partial);
         crate::progress::fetched();
         if !found? {
             return Err(match url {
@@ -257,6 +254,18 @@ mod tests {
             error,
             "making it: it needs `wrath-not-a-program`, which isn't on PATH"
         );
+    }
+
+    #[test]
+    fn a_wrong_download_isnt_kept_as_the_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path().join("work"));
+        let wrong = dir.path().join("wrong");
+        fs::write(&wrong, "this file has moved").unwrap();
+        let url = format!("file://{}", wrong.display());
+        let sha256 = "0".repeat(64);
+        assert!(tarball(&lab, &sha256, Some(&url)).is_err());
+        assert!(!tarball_path(&lab, &sha256).exists());
     }
 
     #[test]
