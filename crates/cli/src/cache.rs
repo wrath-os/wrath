@@ -153,8 +153,11 @@ pub fn run(
                     pushed.withheld.join(", ")
                 );
             }
-            // What no cache carries is built on each machine from what this one holds.
-            build_as_a_machine(&cache, &key, &withheld, work)?;
+            // What no cache carries is built on each machine from what this one holds, when it's
+            // given all that grapes builds.
+            if current {
+                build_as_a_machine(&cache, &key, &withheld, work)?;
+            }
             Ok(ExitCode::SUCCESS)
         }
         CacheCommand::Clean {
@@ -204,7 +207,10 @@ fn build_as_a_machine(
     ids: &BTreeSet<String>,
     work: &Path,
 ) -> Result<(), String> {
-    let grapes = crate::places::grapes()?;
+    // It runs in a directory of its own, where paths from here wouldn't lead.
+    let absolute =
+        |path: &Path| std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()));
+    let grapes = absolute(&crate::places::grapes()?)?;
     let keys = wrath_build::graph::keys_of(&grapes, work, ids)?;
     let passed = work.join("built-as-a-machine");
     let unchecked: Vec<&String> = ids
@@ -214,7 +220,11 @@ fn build_as_a_machine(
     if unchecked.is_empty() {
         return Ok(());
     }
-    let root = work.join("as-a-machine");
+    let root = absolute(&work.join("as-a-machine"))?;
+    let cache = match cache {
+        Location::Dir(dir) => Location::Dir(absolute(dir)?),
+        url @ Location::Http(_) => url.clone(),
+    };
     let fresh = || match std::fs::remove_dir_all(&root) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {e}", root.display()))
@@ -228,7 +238,7 @@ fn build_as_a_machine(
     made(&lab)?;
     made(&passed)?;
     // Downloads are kept by their hash, so a machine's fetch of a vendor's file finds ours.
-    let sources = work.join("sources");
+    let sources = absolute(&work.join("sources"))?;
     made(&sources)?;
     let shared = lab.join("sources");
     std::os::unix::fs::symlink(&sources, &shared)
