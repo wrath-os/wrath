@@ -1,0 +1,7 @@
+include = ["../native-etcd/node.toml"]
+
+[system]
+hostname = "m3"
+
+[networking.networks.lan]
+addresses = ["10.89.0.3/24"]

@@ -1,0 +1,18 @@
+# What four machines share that can be in an etcd cluster. Which, they're told while they run.
+packages = ["jq"]
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+
+[services.etcd]
+enable = true
+networks = ["10.89.0.0/24"]
+
+[services.ssh]
+enable = true
+
+# The machine the test runs its commands from reaches the others as a person would. The key was
+# made for tests only.
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOCLalU0NpHD6z/AhYq76Sf4VkmMFmNfRIIJ2AIYNJ7M made for tests only\n"

@@ -1,0 +1,5 @@
+# m1 with another file, so there's a generation to go back from.
+include = ["../native-etcd-m1/system.toml"]
+
+[files."/etc/hello"]
+text = "the second generation\n"

@@ -1,0 +1,72 @@
+title = "machines built alike are made into an etcd cluster while they run, and change which they're in"
+notes = "Four VMs on a network of their own, whose configurations differ in their names and addresses only. m1 runs the commands on the others over SSH, as a person would. A trial of decision 0061."
+
+[vm]
+config = "scenarios/fixtures/native-etcd-m1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+peers = [
+  { name = "m2", config = "scenarios/fixtures/native-etcd-m2" },
+  { name = "m3", config = "scenarios/fixtures/native-etcd-m3" },
+  { name = "m4", config = "scenarios/fixtures/native-etcd-m4" },
+]
+steps = [
+  { run = "wrath etcd status; systemctl is-active etcd; systemctl --failed --no-legend | wc -l", stdout_contains = "in no cluster, and free to join one\ninactive\n0" },
+  { run = '''
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+install -m 600 /run/wrath-share/configs/native-etcd-m1/operator.key ~/.ssh/id_ed25519
+install -m 755 /run/wrath-share/configs/native-etcd-m1/cluster.sh ~/cluster
+for n in 1 2 3 4; do printf 'Host m%s\n  HostName 10.89.0.%s\n' $n $n; done > ~/.ssh/config
+printf 'Host *\n  User root\n  StrictHostKeyChecking accept-new\n' >> ~/.ssh/config
+for n in 1 2 3 4; do ssh m$n hostname; done
+''', stdout_contains = "m1\nm2\nm3\nm4" },
+  # One command makes three machines a cluster, and another adds a fourth.
+  { run = "began=$(date +%s); ~/cluster create prod m1 m2 m3 2>&1; echo \"created in $(($(date +%s) - began))s\"", stdout_contains = "m3 joined prod" },
+  { run = "cd /var/lib/etcd-member/pki && ETCDCTL_CACERT=ca.crt ETCDCTL_CERT=node.crt ETCDCTL_KEY=node.key etcdctl put greeting hello", stdout_contains = "OK" },
+  { run = "began=$(date +%s); ~/cluster add m4 m1 2>&1; echo \"added in $(($(date +%s) - began))s\"", stdout_contains = "m4 joined prod" },
+  { on = "m4", run = "cd /var/lib/etcd-member/pki && ETCDCTL_CACERT=ca.crt ETCDCTL_CERT=node.crt ETCDCTL_KEY=node.key etcdctl get greeting --print-value-only; jq -r '.cluster, .by' ../assignment.json", stdout_contains = "hello\nprod" },
+  { run = "~/cluster status m1 m2 m3 m4; wrath etcd status", stdout_contains = "prod: goes on, led by m" },
+  # Nothing was evaluated or built for any of it.
+  { on = "m4", run = "ls -d /wrath/system/generations/*/ 2>/dev/null | wc -l; wrath status 2>/dev/null | head -1", stdout_contains = "generation 1" },
+  # What goes between machines works for the one it was made for only.
+  { run = "wrath --host m2 etcd request 2>&1; echo exit=$?", stdout_contains = "this machine is in `prod` already" },
+  { run = "wrath etcd admit nonsense 2>&1; echo exit=$?", stdout_contains = "that isn't what `wrath etcd request` prints" },
+  # One leaves with what it held kept aside, can't see the cluster any more, and comes back.
+  { run = "wrath --host m2 etcd leave 2>&1", stdout_contains = "m2 left prod" },
+  { on = "m2", run = "wrath etcd status; ls /var/lib/etcd | grep -c left-prod; systemctl is-active etcd", exit = 3, stdout_contains = "in no cluster, and free to join one\n1\ninactive" },
+  { run = '''
+ssh m3 wrath etcd leave >/dev/null 2>&1
+ssh m3 wrath etcd request >/dev/null
+asked=$(wrath --host m2 etcd request 2>/dev/null)
+answer=$(wrath etcd admit "$asked")
+echo "$answer" | base64 -d | grep -c 'PRIVATE KEY'
+ssh m3 wrath etcd join "$answer" 2>&1 | head -1
+changed=$(echo "$answer" | base64 -d | jq -c '.name = "$(reboot)"' | base64 -w0)
+ssh m2 wrath etcd join "$changed" 2>&1 | head -1
+ssh m2 wrath etcd join "$answer"
+''', stdout_contains = "0\nerror: that answer was made for another machine, or for an older request of this one\nerror: that isn't what `wrath etcd admit` prints\nm2 joined prod" },
+  # One let in that never joins holds up the next, until it's forgotten.
+  { run = '''
+ssh m3 systemctl is-active etcd
+asked=$(wrath --host m3 etcd request 2>/dev/null)
+wrath etcd admit "$asked" >/dev/null && wrath etcd forget 10.89.0.3 | head -1
+''', stdout_contains = "inactive\nforgot 10.89.0.3" },
+  { run = "~/cluster add m3 m2 2>&1 | tail -1; wrath --host m4 etcd leave 2>&1 | tail -1", stdout_contains = "m3 joined prod\nm4 left prod" },
+  { until = "wrath etcd status | grep '3 of 3 members answer'" },
+  # What a machine is part of isn't in its generations.
+  { apply_config = "scenarios/fixtures/native-etcd-m1-changed" },
+  { run = "cat /etc/hello; wrath rollback 2>&1; test -e /etc/hello || echo back; wrath etcd status", stdout_contains = "m1 in prod" },
+  { reboot = true },
+  { until = "wrath etcd status | grep '3 of 3 members answer'" },
+  # With two of three gone, the one that's left still says what there was and what's wrong.
+  { on = "m2", run = "systemctl stop etcd; echo stopped", stdout_contains = "stopped" },
+  { on = "m3", run = "systemctl stop etcd; echo stopped", stdout_contains = "stopped" },
+  { until = "wrath etcd status | grep '1 of 3 members answer, too few to go on'" },
+  { run = "wrath etcd status; until jq -e '.healthy == false' /run/wrath/status/etcd/status.json; do sleep 1; done; jq -c '[.cluster, .leader, .members, .sees]' /run/wrath/status/etcd/status.json", stdout_contains = "[\"prod\",null,[\"m1\",\"m2\",\"m3\"],[\"m1\"]]" },
+  { run = "~/cluster status m1 m2 m3 m4", stdout_contains = "prod: stopped, as too few members are left" },
+  { run = "wrath etcd leave 2>&1; echo exit=$?", stdout_contains = "`wrath etcd leave --force` leaves without them" },
+  { on = "m2", run = "systemctl start etcd; echo started", stdout_contains = "started" },
+  { until = "wrath etcd status | grep '2 of 3 members answer$'" },
+  { run = "cd /var/lib/etcd-member/pki && export ETCDCTL_CACERT=ca.crt ETCDCTL_CERT=node.crt ETCDCTL_KEY=node.key && etcdctl get greeting --print-value-only; wrath etcd forget m3 2>&1", stdout_contains = "hello\nforgot m3" },
+]
+timeout_secs = 600
