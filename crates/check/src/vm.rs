@@ -1277,10 +1277,12 @@ impl VmRun<'_> {
         deadline: Instant,
     ) -> Result<(), String> {
         loop {
-            match run_shell(agent, argv(&["/bin/sh", "-c", run]), deadline) {
+            // When the VM loses power in a command, the connection stays open and never answers.
+            let answer_by = deadline.min(Instant::now() + UNTIL_ANSWERS);
+            match run_shell(agent, argv(&["/bin/sh", "-c", run]), answer_by) {
                 Ok((Some(0), ..)) => return Ok(()),
                 Ok(_) => {}
-                // The VM went down with the agent: wait for the next boot's.
+                // The VM went down with the agent, or the try took too long: connect again.
                 Err(_) => *agent = self.connect(cid, &mut qemu.0, deadline)?,
             }
             if Instant::now() >= deadline {
@@ -1858,6 +1860,9 @@ fn pick_cid() -> u32 {
         .unwrap_or_default();
     1000 + (std::process::id().wrapping_mul(7919) ^ nanos) % 1_000_000_000
 }
+
+/// How long one try of an `until` may take before the agent is connected to again.
+const UNTIL_ANSWERS: Duration = Duration::from_secs(300);
 
 fn request(
     agent: &mut Client<VsockStream>,
