@@ -17,6 +17,7 @@ dhcp = "no"
 [services.kubernetes]
 enable = true
 cluster = "four"
+version = "1.36"
 node_networks = ["10.88.0.0/24"]
 control_planes = { cp1 = "10.88.0.1", cp2 = "10.88.0.2", cp3 = "10.88.0.3" }
 

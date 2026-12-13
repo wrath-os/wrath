@@ -122,6 +122,8 @@ pub enum Step {
     /// Runs a command in the VM until it succeeds, reconnecting whenever the VM reboots on its
     /// own, as a boot that fails its checks does.
     Until(String),
+    /// As [`Self::Until`], in one of the scenario's peers.
+    UntilOn { peer: String, run: String },
     /// The VM has not rebooted since it booted for the scenario.
     ExpectNoReboot,
 }
@@ -165,7 +167,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
             .map(Step::try_from)
             .collect::<Result<_, _>>()?;
         for step in &steps {
-            if let Step::RunOn { peer, .. } = step
+            if let Step::RunOn { peer, .. } | Step::UntilOn { peer, .. } = step
                 && !raw.peers.iter().any(|p| p.name == *peer)
             {
                 return Err(format!(
@@ -265,12 +267,13 @@ impl TryFrom<RawStep> for Step {
 
     fn try_from(mut raw: RawStep) -> Result<Self, Self::Error> {
         if let Some(peer) = raw.on.take() {
-            if raw.run.is_none() || raw.run_as.is_some() {
-                return Err("only a `run` step, without `run_as`, can say `on`".into());
+            if (raw.run.is_none() && raw.until.is_none()) || raw.run_as.is_some() {
+                return Err("only a `run` or `until` step, without `run_as`, can say `on`".into());
             }
             return match Self::try_from(raw)? {
                 Self::Run(expect) => Ok(Self::RunOn { peer, expect }),
-                _ => Err("only a `run` step can say `on`".into()),
+                Self::Until(run) => Ok(Self::UntilOn { peer, run }),
+                _ => Err("only a `run` or `until` step can say `on`".into()),
             };
         }
         if let Some(config) = raw.prepare_build {
@@ -1143,6 +1146,22 @@ impl VmRun<'_> {
                 Step::Until(run) => {
                     self.until(agent, qemu, cid, run, deadline)?;
                     booted = boot_id(agent, deadline)?;
+                }
+                Step::UntilOn { peer: name, run } => {
+                    let peer = peers.iter_mut().find(|peer| peer.name == *name);
+                    let PeerVm {
+                        vm,
+                        cid,
+                        qemu,
+                        agent: Some(agent),
+                        ..
+                    } = peer.ok_or_else(|| format!("there's no peer called `{name}`"))?
+                    else {
+                        return Err(format!("{name} was never reached"));
+                    };
+                    vm.run(self.host)
+                        .until(agent, qemu, *cid, run, deadline)
+                        .map_err(|e| format!("on {name}: {e}"))?;
                 }
                 Step::ExpectNoReboot => {
                     if boot_id(agent, deadline)? != booted {
@@ -2274,12 +2293,12 @@ mod tests {
             (
                 "peers = [{ name = \"server\", config = \"b\" }]\n\
                  steps = [{ reboot = true, on = \"server\" }]",
-                "only a `run` step",
+                "only a `run` or `until` step",
             ),
             (
                 "peers = [{ name = \"server\", config = \"b\" }]\n\
                  steps = [{ run = \"x\", run_as = \"john\", on = \"server\" }]",
-                "only a `run` step",
+                "only a `run` or `until` step",
             ),
             (
                 "peers = [{ name = \"a\", config = \"b\" }, { name = \"a\", config = \"c\" }]",

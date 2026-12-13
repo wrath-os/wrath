@@ -1,0 +1,6 @@
+error: say which Kubernetes the cluster runs, such as `version = "1.37"`, so an update doesn't bring it a newer one before you want it
+ --> fixtures/bad-configs/kubernetes-without-a-version/system.toml:8:26
+  |
+8 | control_planes = { cp1 = "10.0.0.1", cp2 = "10.0.0.2", cp3 = "10.0.0.3" }
+  |                          ^^^^^^^^^^ `services.kubernetes` is set here
+  = reported by modules/kubernetes.star

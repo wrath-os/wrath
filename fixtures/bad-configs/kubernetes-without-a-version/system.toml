@@ -1,0 +1,8 @@
+[system]
+hostname = "cp1"
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[services.kubernetes]
+enable = true
+node_networks = ["10.0.0.0/24"]
+control_planes = { cp1 = "10.0.0.1", cp2 = "10.0.0.2", cp3 = "10.0.0.3" }

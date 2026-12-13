@@ -3,7 +3,7 @@
 A few machines can form a Kubernetes cluster, or one machine can be a small one of its own.
 Everything a node runs is a package the lock pins, started by systemd: there's no installer, and
 nothing that makes a node a node comes from a registry. An upgrade of Kubernetes shows in
-`wrath plan` like any other, and a rollback takes it back.
+`wrath plan` like any other.
 
 ## Say which machines
 
@@ -14,6 +14,7 @@ Each machine in the cluster has the same few options. With
 # cluster.toml
 [services.kubernetes]
 enable = true
+version = "1.37"
 cluster = "prod"
 node_networks = ["10.0.0.0/24"]
 control_planes = { cp1 = "10.0.0.1", cp2 = "10.0.0.2", cp3 = "10.0.0.3" }
@@ -31,6 +32,9 @@ control_plane = true
 # roles/worker.toml
 include = ["common.toml", "cluster.toml"]
 ```
+
+`version` is the minor version every node runs. The newest three are there, and patch versions come
+with updates of grapes.
 
 `control_planes` names the machines that hold the cluster's state and answer its API, by hostname.
 Use one, or three to lose any one of them and go on. Workers aren't listed anywhere, so another
@@ -165,12 +169,58 @@ would go on with it. Keep it off the network until you've removed its `/var/lib/
 What was made since the snapshot is gone. Secrets in it are encrypted with a key from
 `kubernetes-control-plane`, so keep that secret as long as the snapshots.
 
-Upgrade one control plane at a time, and check `kube status` before the next, then the workers.
-With more than one control plane, wrath refuses `updates.automatic` for them, as they could all
-restart at once. `updates.switch = "boot"` is fine: each has its new system ready, and changes to it
-when you reboot it.
-Pods go on while the node's own programs restart. A reboot stops them, so move them away first
-with `kubectl drain`.
+## Upgrade it
+
+Nodes upgrade one at a time by themselves, so they can all follow the same repository:
+
+```toml
+[updates]
+from = "github:you/machines"
+automatic = "daily"
+reboot = true
+```
+
+They look for a new system when their timer says. To have them all look now, and watch how they get
+on:
+
+```sh
+wrath --host cp1 kube upgrade
+```
+
+Stopping that stops nothing, as the nodes do it themselves.
+
+A change that restarts nothing of Kubernetes goes ahead on every node at once. For anything else a
+node waits until:
+
+- no other node is upgrading
+- etcd is healthy on the other control planes
+- every control plane has the Kubernetes version it would get, if it's a worker
+
+Before a reboot or a new minor version it also moves its pods to other nodes, as far as their
+disruption budgets allow, and gives up after 30 minutes. Pods nothing would make again elsewhere
+stay. When only Kubernetes' own programs restart, pods go on.
+
+Once the node is ready again it lets pods back, and the next one goes. If it doesn't get ready, the
+others wait, so a system that doesn't work stops at the first node. `kube health` says what's wrong
+in the whole cluster, and with `--wait` it waits until nothing is, for scripts:
+
+```console
+$ wrath --host cp1 kube health
+w1 isn't ready: Kubelet stopped posting node status.
+w1 is upgrading, since 2026-12-13 10:24 UTC
+```
+
+Repair the node and the others go on by themselves. To go on without it, take its turn from it with
+`wrath --host cp1 kube upgrade --resume`.
+
+`wrath apply` by hand waits the same way, and `--no-guards` doesn't, for a cluster that's down
+anyway. Nodes you reboot by hand ask nobody, so do those one at a time after `kubectl drain`.
+
+For a newer Kubernetes, change `version` everywhere at once. Control planes go first and workers
+wait for them. It goes up one minor version at a time and control planes can't go back one, so an
+upgrade that would do either is refused. A rollback isn't checked, so don't roll a control plane
+back past a new minor version. Before the first control plane gets a new minor version, it saves the
+cluster's state as `before-1.38`, or whichever it is.
 
 ## The network between pods
 

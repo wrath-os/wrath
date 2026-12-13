@@ -1,0 +1,111 @@
+# What the machines of the cluster that upgrades have besides the cluster itself: where to upgrade
+# from, the files the scenario makes that from, and on w1 something that watches whether the cluster
+# goes on meanwhile.
+packages = ["curl"]
+
+# The machines have no way out of their network, and something on a node only reaches a service's
+# address if there's a route for it.
+[[networking.networks.lan.routes]]
+to = "10.96.0.0/12"
+via = "10.88.0.254"
+
+[services.kubernetes]
+workloads = true
+
+# The Kubernetes the cluster goes to, since there's nowhere to fetch it from. As someone's own
+# packages it's beside the one the machine runs.
+[users.next]
+packages = ["kubectl", "kubelet", "kube-proxy", "kubernetes-control-plane"]
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "*-01-01"
+reboot = true
+switch = "boot"
+
+[units."wrath-upgrade.service.d/test.conf"]
+Service = { Environment = "WRATH_GRAPES=/run/system/grapes", RestartSec = 3 }
+
+# What each upgrades to, with its own name and address filled in by the scenario. What changes is an
+# option of the kubelet, which restarts it. The last unit lets the harness reach a system the
+# machine built itself, once it boots.
+[files."/etc/next.toml"]
+text = '''
+packages = ["curl", "jq"]
+
+[system]
+hostname = "NAME"
+secret_identities = ["/run/system/etc/wrath-test/identity.txt"]
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[files."/etc/wrath-test/identity.txt"]
+text = "IDENTITY\n"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+addresses = ["ADDRESS/24"]
+routes = [{ to = "10.96.0.0/12", via = "10.88.0.254" }]
+
+[services.kubernetes]
+enable = true
+cluster = "four"
+version = "1.37"
+node_networks = ["10.88.0.0/24"]
+control_planes = { cp1 = "10.88.0.1", cp2 = "10.88.0.2", cp3 = "10.88.0.3" }
+workloads = true
+kubelet = { maxPods = 99 }
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "*-01-01"
+reboot = true
+switch = "boot"
+
+[units."wrath-upgrade.service.d/test.conf"]
+Service = { Environment = "WRATH_GRAPES=/run/system/grapes", RestartSec = 3 }
+
+[units."test-agent.service"]
+Unit.X-RestartIfChanged = "false"
+Service = { ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"
+
+[files."/etc/watch.sh"]
+mode = 0o755
+source = "watch.sh"
+
+[units."watch.service"]
+Unit = { Description = "Watch whether the cluster goes on", After = ["kubernetes-api.service", "kube-proxy.service", "flanneld.service", "kubelet.service"], ConditionHost = "w1" }
+Service = { ExecStart = "/etc/watch.sh", Environment = "PATH=/run/system/bin" }
+Install.WantedBy = "multi-user.target"
+'''
+
+# Asks the API through the node's own way to it, and a service whose pods move, once both have
+# answered, and notes when one doesn't for longer than a few seconds.
+[files."/etc/watch.sh"]
+mode = 0o755
+text = '''
+#!/bin/sh
+export KUBECONFIG=/var/lib/kubelet/kubeconfig
+ask() {
+  case $1 in
+    api) kubectl --request-timeout=2s get node w1 >/dev/null 2>&1 ;;
+    web) curl -sf --max-time 2 "http://10.96.0.80/health" >/dev/null ;;
+  esac
+}
+until ask api && ask web; do sleep 1; done
+mkdir -p /srv
+touch /srv/watching
+api=0 web=0
+while sleep 1; do
+  for what in api web; do
+    if ask $what; then eval $what=0; else eval "$what=\$(($what + 1))"; fi
+    eval "[ \$$what -lt 5 ]" || echo "$what didn't answer at $(date +%T)" >> /srv/down
+  done
+done
+'''
+
+[units."watch.service"]
+Unit = { Description = "Watch whether the cluster goes on", After = ["kubernetes-api.service", "kube-proxy.service", "flanneld.service", "kubelet.service"], ConditionHost = "w1" }
+Service = { ExecStart = "/etc/watch.sh", Environment = "PATH=/run/system/bin" }
+Install.WantedBy = "multi-user.target"

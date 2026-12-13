@@ -1,0 +1,109 @@
+title = "the machines of a cluster all upgrade at once, and take turns restarting while the cluster goes on"
+notes = "Four VMs on a network of their own. Each upgrades from a configuration on its own disk, which changes an option of the kubelet and reboots it. The cluster's keys were made for tests only."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-upgrade-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-cluster-upgrade-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cluster-upgrade-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cluster-upgrade-w1" },
+]
+steps = [
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 4 ]" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  # Two pods, one of which always has to be there, behind a service something on w1 watches.
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+coredns=$(readlink -f /run/system/bin/coredns)
+kubectl create configmap web --from-literal=Corefile='. {
+  health :8080
+}'
+jq -n --arg coredns "$coredns" '{apiVersion: "v1", kind: "List", items: [
+  {
+    apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "web"},
+    spec: {
+      replicas: 2, selector: {matchLabels: {app: "web"}},
+      template: {metadata: {labels: {app: "web"}}, spec: {
+        topologySpreadConstraints: [{
+          maxSkew: 1, topologyKey: "kubernetes.io/hostname", whenUnsatisfiable: "DoNotSchedule",
+          labelSelector: {matchLabels: {app: "web"}}
+        }],
+        containers: [{
+          name: "web", image: "wrath.local/pause:system", imagePullPolicy: "Never",
+          command: [$coredns, "-conf", "/etc/web/Corefile"],
+          readinessProbe: {httpGet: {path: "/health", port: 8080}, periodSeconds: 1},
+          volumeMounts: [{name: "store", mountPath: "/wrath/store", readOnly: true}, {name: "web", mountPath: "/etc/web"}]
+        }],
+        volumes: [{name: "store", hostPath: {path: "/wrath/store"}}, {name: "web", configMap: {name: "web"}}]
+      }}
+    }
+  },
+  {apiVersion: "policy/v1", kind: "PodDisruptionBudget", metadata: {name: "web"},
+    spec: {minAvailable: 1, selector: {matchLabels: {app: "web"}}}},
+  {apiVersion: "v1", kind: "Service", metadata: {name: "web"},
+    spec: {clusterIP: "10.96.0.80", selector: {app: "web"}, ports: [{port: 80, targetPort: 8080}]}}
+]}' | kubectl apply -f -
+''', stdout_contains = "service/web created" },
+  { on = "w1", until = "test -e /srv/watching" },
+  # All of them at once.
+  { on = "w1", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && rm -f /srv/watching && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && cat /proc/sys/kernel/random/boot_id > /srv/was && echo ready
+''', stdout_contains = "ready" },
+  { on = "cp3", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && rm -f /srv/watching && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && cat /proc/sys/kernel/random/boot_id > /srv/was && echo ready
+''', stdout_contains = "ready" },
+  { on = "cp2", run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && rm -f /srv/watching && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && cat /proc/sys/kernel/random/boot_id > /srv/was && echo ready
+''', stdout_contains = "ready" },
+  { run = '''
+mkdir -p /srv/m/box /srv/m/native-cluster && cp -r /run/system/secrets /srv/m/native-cluster/ && { [ $(hostname) != w1 ] || rm -f /srv/m/native-cluster/secrets/kubernetes-control-plane.age; } && cp /etc/watch.sh /srv/m/box/ && rm -f /srv/watching && key=$(grep AGE-SECRET /run/system/etc/wrath-test/identity.txt) && . /run/kubernetes/node.env && sed -e "s/NAME/$NODE_NAME/; s/ADDRESS/$NODE_IP/; s/IDENTITY/$key/" /etc/next.toml > /srv/m/box/system.toml && for secret in $(ls /srv/m/native-cluster/secrets); do printf '\n[secrets.%s]\nfile = "../native-cluster/secrets/%s"\n' "${secret%.age}" "$secret" >> /srv/m/box/system.toml; done && cat /proc/sys/kernel/random/boot_id > /srv/was && echo ready
+''', stdout_contains = "ready" },
+  { run = "wrath kube health && systemd-run --quiet --unit=asking -p StandardOutput=append:/srv/asked /run/system/bin/wrath kube upgrade && echo asked", stdout_contains = "4 nodes run Kubernetes v1.36" },
+  # Each comes back with the new system, well, and gives up its turn.
+  { until = '''
+! cmp -s /proc/sys/kernel/random/boot_id /srv/was && [ "$(systemctl is-active kubernetes-upgraded.service)" = inactive ] && [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 99 ]
+''' },
+  { on = "cp2", until = '''
+! cmp -s /proc/sys/kernel/random/boot_id /srv/was && [ "$(systemctl is-active kubernetes-upgraded.service)" = inactive ] && [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 99 ]
+''' },
+  { on = "cp3", until = '''
+! cmp -s /proc/sys/kernel/random/boot_id /srv/was && [ "$(systemctl is-active kubernetes-upgraded.service)" = inactive ] && [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 99 ]
+''' },
+  { on = "w1", until = '''
+! cmp -s /proc/sys/kernel/random/boot_id /srv/was && [ "$(systemctl is-active kubernetes-upgraded.service)" = inactive ] && [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 99 ]
+''' },
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+until [ "$(kubectl -n kube-system get configmap wrath-upgrade -o json | jq -r .data.node)" = null ]; do sleep 1; done
+kubectl get nodes -o json | jq -c '.items[] | [.metadata.name, .status.capacity.pods, .spec.unschedulable]'
+''', stdout_contains = "[\"cp1\",\"99\",null]\n[\"cp2\",\"99\",null]\n[\"cp3\",\"99\",null]\n[\"w1\",\"99\",null]" },
+  { run = "wrath kube health --wait; cat /srv/asked", stdout_contains = "is upgrading" },
+  { run = "wrath kube health", stdout_contains = "4 nodes run Kubernetes v1.37" },
+  # Neither the API nor the service was away for longer than moments, as w1 saw it before its own
+  # reboot and after.
+  { on = "w1", until = "test -e /srv/watching" },
+  { on = "w1", run = "cat /srv/down 2>/dev/null || echo always there", stdout_contains = "always there" },
+  # A node whose kubelet doesn't start keeps its turn, so the next one waits until someone takes it.
+  { on = "w1", run = '''
+sed -i 's/maxPods = 99/maxPods = -1/; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml && systemctl start --no-block wrath-upgrade.service && echo started
+''', stdout_contains = "started" },
+  { until = '''
+[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -r .data.node)" = w1 ] && wrath kube health | grep "w1 isn't ready"
+''' },
+  { on = "cp3", run = '''
+sed -i 's/maxPods = 99/maxPods = 98/; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml && systemctl start --no-block wrath-upgrade.service && echo started
+''', stdout_contains = "started" },
+  { on = "cp3", until = "wrath status | grep 'waited.*w1 is upgrading'" },
+  { run = "wrath kube health", exit = 1, stdout_contains = "w1 is upgrading, since" },
+  { run = "wrath kube upgrade --resume", stdout_contains = "took the turn from w1" },
+  { on = "cp3", until = '''
+[ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 98 ] && systemctl is-active kubelet.service && ! systemctl is-active wrath-upgrade.service
+''' },
+  { until = '''
+[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -r .data.node)" = null ]
+''' },
+]
+timeout_secs = 1800
