@@ -41,7 +41,9 @@
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo run --quiet --package wrath-cli -- dev test fixtures/bad-configs
-    cargo run --quiet --package wrath-cli -- dev test "$WRATH_GRAPES/modules/tests"
+    # From grapes, since an expected error names its file as it's reached from there.
+    (cd "$WRATH_GRAPES" && cargo run --quiet --manifest-path "$DEVENV_ROOT/Cargo.toml" \
+      --package wrath-cli -- --root . dev test modules/tests)
     cargo run --quiet --package wrath-cli -- dev docs --check
   '';
 }

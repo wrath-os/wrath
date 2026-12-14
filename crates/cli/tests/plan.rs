@@ -143,7 +143,13 @@ fn a_bad_config_whose_error_changed_fails_until_blessed() {
 
 #[test]
 fn the_modules_write_what_their_cases_expect() {
-    let output = wrath(&["dev", "test", &in_grapes("modules/tests")]);
+    // From grapes, since an expected error names its file as it's reached from there.
+    let output = Command::new(env!("CARGO_BIN_EXE_wrath"))
+        .args(["--offline", "--root", ".", "dev", "test", "modules/tests"])
+        .current_dir(grapes())
+        .env("WRATH_GRAPES", grapes())
+        .output()
+        .unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("PASS  firewall"), "{stdout}");
