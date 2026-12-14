@@ -5,13 +5,112 @@ Everything a node runs is a package the lock pins, started by systemd: there's n
 nothing that makes a node a node comes from a registry. An upgrade of Kubernetes shows in
 `wrath plan` like any other.
 
-## Say which machines
+## Make a cluster
 
-Each machine in the cluster has the same few options. With
-[roles](setting-up.md#several-machines-from-one-configuration), they go in a file the roles share:
+Say what a Kubernetes machine is, once. The configuration doesn't say which cluster it's for:
 
 ```toml
-# cluster.toml
+# kubernetes.toml
+[services.kubernetes]
+enable = true
+version = "1.37"
+node_networks = ["10.0.0.0/24"]
+```
+
+```toml
+# roles/control-plane.toml
+include = ["common.toml", "kubernetes.toml"]
+
+[services.kubernetes]
+control_plane = true
+```
+
+```toml
+# roles/worker.toml
+include = ["common.toml", "kubernetes.toml"]
+```
+
+[Roles](setting-up.md#several-machines-from-one-configuration) are one way to share it, and a
+machine with a `system.toml` of its own has the same options. `version` is the minor version every
+node runs. The newest three are there, and patch versions come with updates of grapes.
+`node_networks` is where the nodes' addresses are. It picks which of a machine's addresses its node
+uses, and who the firewall lets reach what only nodes talk to.
+
+Install the machines, or apply that to them, and they wait to be given a cluster. Then name them:
+
+```sh
+wrath cluster create prod cp1 cp2 cp3 w1 w2 --keys-for ~/.ssh/id_ed25519.pub
+```
+
+It shows what it's about to do and asks first. One control plane is enough for a small cluster, and
+with three you can lose any one of them and go on. wrath reaches each machine with `ssh MACHINE`,
+or through starmole when you have it.
+
+The cluster's keys are made on the first control plane, and you get a copy in `prod-keys.age`,
+which only the key you named opens. Keep it somewhere safe: without it a snapshot of the cluster is
+no good, and there's no other copy once every control plane is gone.
+
+Machines come and go the same way:
+
+```sh
+wrath cluster status prod
+wrath cluster add prod w3
+wrath cluster remove prod w1          # once its pods have moved
+wrath cluster remove prod w2 --gone   # it's broken, so don't ask it
+```
+
+Each machine gets a certificate for its own name and no other, and there's no token that would let
+another machine in. A machine that was taken out can't come back by itself. If one was stolen, give
+its replacement a new name: until the old one's certificate ends, within 30 days, it works for a
+node of that name. A stolen control plane has the keys of the whole cluster, which then needs to be
+made again.
+
+A machine that's off for more than 30 days has to be added again. After installing one again, add
+it with `--replace`.
+
+## Use it
+
+```sh
+wrath cluster kubeconfig prod > ~/.kube/config
+```
+
+The kubeconfig has an admin's certificate in your name that ends in 12 hours (`--hours` gives it up
+to a week), so nobody has an admin's keys lying around, and the cluster's audit log says who did
+what. Set `endpoint` to a name that leads to the control planes if you have one; otherwise it has
+the address of the machine that made it.
+
+To let people in without making them admins, say who they are and which of the cluster's roles they
+have, on the control planes:
+
+```toml
+[services.kubernetes]
+access = { "user:ann" = "cluster-admin", "group:dev" = "view" }
+```
+
+Callers are named as in
+[`[agent] allow`](installing.md#managing-it-from-somewhere-else), and reach a control plane's agent
+through starmole. They set kubectl up once, and from then on it's signed in as them:
+
+```console
+$ wrath cluster login prod
+kubectl now uses prod, as you
+$ kubectl get pods
+```
+
+Nothing lasting is kept on their machine. kubectl has wrath ask for a certificate when it needs one,
+and each works for 15 minutes. Take the line away and the role goes with it. For roles in one
+namespace, make a `RoleBinding` for the group `caller:group:dev`.
+
+None of this is in the way of signing in as you do elsewhere: a cluster takes service accounts and
+certificates you sign yourself as any other does.
+
+## Or write the cluster down
+
+When the machines and their addresses are settled, the configuration can hold the cluster too. Then
+a machine is in it as soon as it has its configuration, also one you reinstalled:
+
+```toml
+# kubernetes.toml
 [services.kubernetes]
 enable = true
 version = "1.37"
@@ -20,31 +119,9 @@ node_networks = ["10.0.0.0/24"]
 control_planes = { cp1 = "10.0.0.1", cp2 = "10.0.0.2", cp3 = "10.0.0.3" }
 ```
 
-```toml
-# roles/control-plane.toml
-include = ["common.toml", "cluster.toml"]
-
-[services.kubernetes]
-control_plane = true
-```
-
-```toml
-# roles/worker.toml
-include = ["common.toml", "cluster.toml"]
-```
-
-`version` is the minor version every node runs. The newest three are there, and patch versions come
-with updates of grapes.
-
-`control_planes` names the machines that hold the cluster's state and answer its API, by hostname.
-Use one, or three to lose any one of them and go on. Workers aren't listed anywhere, so another
-machine with the worker's role is another worker. A machine with a `system.toml` of its own
-doesn't need `control_plane`: its hostname is in `control_planes` or it isn't.
-
-`node_networks` is where the nodes' addresses are. It picks which of a machine's addresses its node
-uses, and who the firewall lets reach what only nodes talk to.
-
-## Make its keys
+`control_planes` names them by hostname. Workers aren't listed anywhere, so another machine with the
+worker's role is another worker. Changing who's in the cluster means applying to every machine.
+`wrath cluster create`, `add` and `remove` aren't for these.
 
 A cluster has two secrets. Every node has `kubernetes-node`, which holds what a machine joins with.
 `kubernetes-control-plane` holds the keys to the whole cluster, so first say that only the control
@@ -65,8 +142,6 @@ wrath secret generate --role control-plane
 
 They're encrypted next to the configuration like any [secret](setting-up.md#secrets), and nothing
 happens to those that are there already. Commit them: reinstalling a machine needs them.
-
-## Start the cluster
 
 Apply the configuration on each machine, in any order, and then make the cluster on one of the
 control planes:
@@ -102,17 +177,6 @@ console, to a machine whose rule has `get:kubernetes`.
 
 `--host` runs the command on that machine through its agent, for a caller whose rule in
 `[agent] allow` has `command:kube status`, or over SSH.
-
-## Use it
-
-```sh
-wrath --host cp1 kube kubeconfig > ~/.kube/config
-```
-
-The kubeconfig has a certificate in your name that ends in 12 hours (`--hours` gives it up to a
-week), so nobody has an admin's keys lying around, and the cluster's audit log says who did what.
-Set `endpoint` to a name that leads to the control planes if you have one; otherwise it has the
-address of the machine that made it.
 
 ## Look after it
 
@@ -166,8 +230,9 @@ wrath --host cp1 kube bootstrap --from 2026-12-13T020000Z
 A control plane that's off while you do this still has the old cluster, and two of them together
 would go on with it. Keep it off the network until you've removed its `/var/lib/etcd/member` too.
 
-What was made since the snapshot is gone. Secrets in it are encrypted with a key from
-`kubernetes-control-plane`, so keep that secret as long as the snapshots.
+What was made since the snapshot is gone. Secrets in it are encrypted with one of the
+cluster's keys, so keep your copy of those, or the secret `kubernetes-control-plane`, as long as the
+snapshots.
 
 A disk can also change what it was given without a word. With three control planes or more, they
 compare their data soon after a start and every two hours, and one that differs from most of them
@@ -282,7 +347,8 @@ kubectl label namespace web pod-security.kubernetes.io/enforce=restricted
 
 `network = "flannel"`, the default, carries pods' packets between nodes in VXLAN. On a network that
 isn't yours, `tunnel = "wireguard"` encrypts them. `network = "none"` leaves it out, along with
-kube-proxy, for one you install in the cluster, such as Cilium.
+kube-proxy, for one you install in the cluster, such as Cilium. The firewall then also accepts what
+the kernel hands to a proxy on the node, which such networks put between pods.
 
 On each node, DNS for pods and the way to the API are local: a node finds a control plane that
 answers by itself, so the cluster needs no load balancer or shared address.

@@ -1,0 +1,29 @@
+title = "kubectl on a laptop signs in to a cluster with who it is on the starmole network"
+notes = "A control plane and a laptop with no SSH between them. The keys in the fixtures were made for tests only. Decision 0063."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-login-laptop"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [{ name = "server", config = "scenarios/fixtures/native-cluster-login-server" }]
+steps = [
+  { on = "server", run = "k=/run/wrath-share/configs/native-cluster-login-server/test-keys && install -m 600 $k/identity.key $k/network.key /etc/starmole/ && systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done && starmole net sign --name server --tags server | starmole cert install - && echo certified", stdout_contains = "certified" },
+  { run = "until starmole status >/dev/null 2>&1; do sleep 1; done; mkdir -p /tmp/net && install -m 600 /run/wrath-share/configs/native-cluster-login-laptop/test-keys/network.key /tmp/net/ && starmole net sign --config-dir /tmp/net --name laptop --tags admin $(starmole id | awk '/^node/ {print $2}') | starmole cert install - && echo certified", stdout_contains = "certified" },
+  { on = "server", run = "systemctl is-active starmole; nft list ruleset | grep -c 7777; uptime", stdout_contains = "active" },
+  { until = "timeout 20 starmole services server --json | grep -q wrath" },
+  # Before there's a cluster, it says so.
+  { run = "export HOME=/root; wrath cluster login home 2>&1", exit = 1, stdout_contains = "home" },
+  { on = "server", run = "wrath kube create home --keys-for 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOCLalU0NpHD6z/AhYq76Sf4VkmMFmNfRIIJ2AIYNJ7M' > /root/home-keys.age && wrath kube bootstrap 2>&1" },
+  { on = "server", until = "wrath kube health" },
+  # Nobody said where the cluster is: starmole knows the machines, and the machines know it.
+  { run = "export HOME=/root; wrath cluster login home 2>&1", stdout_contains = "kubectl now uses home, as you" },
+  { until = "HOME=/root kubectl get namespaces 2>&1 | grep kube-system" },
+  { run = "export HOME=/root; kubectl auth whoami -o json | jq -c '[.status.userInfo.username, (.status.userInfo.groups | sort)]'", stdout_contains = "[\"caller:name:laptop\",[\"caller:name:laptop\",\"caller:tag:admin\",\"system:authenticated\"]]" },
+  # Its roles are those the configuration gives, and no more.
+  { run = "export HOME=/root; kubectl create configmap mine --from-literal=a=b; kubectl auth can-i create clusterrolebindings 2>/dev/null; kubectl get nodes 2>&1", exit = 1, stdout_contains = "configmap/mine created\nno\nError from server (Forbidden)" },
+  # The certificate is kept for this user alone, works for 15 minutes, and isn't in the kubeconfig.
+  { run = "export HOME=/root; f=$(find / -xdev -name cluster-home.json 2>/dev/null; find /run /root -name cluster-home.json 2>/dev/null); set -- $f; stat -c %a $1; jq -r .status.clientCertificateData $1 | openssl x509 -noout -checkend 900; grep -c 'PRIVATE KEY\\|client-key' /root/.kube/config", exit = 1, stdout_contains = "600\nCertificate will expire" },
+  # The agent lets it ask for that and nothing else of the cluster's.
+  { run = '''printf '{"verb":"command","name":"kube forget","args":["server"]}\n' | timeout 30 starmole open --stdio server/wrath 2>&1 | grep -c "may not\|not allowed\|isn't allowed"''', stdout_contains = "1" },
+]
+timeout_secs = 900

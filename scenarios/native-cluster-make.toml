@@ -1,0 +1,60 @@
+title = "one command makes a cluster of machines that are told nothing of it, and others change it"
+notes = "A person's machine, three control planes and a worker. No configuration names a cluster. Decision 0062."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-make-desk"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [
+  { name = "cp1", config = "scenarios/fixtures/native-cluster-make-cp1" },
+  { name = "cp2", config = "scenarios/fixtures/native-cluster-make-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cluster-make-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cluster-make-w1" },
+]
+steps = [
+  { run = '''
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+install -m 600 /run/wrath-share/configs/native-cluster-make-desk/operator.key /root/.ssh/id_ed25519
+ssh-keygen -y -f /root/.ssh/id_ed25519 > /root/.ssh/id_ed25519.pub
+for n in 1 2 3; do printf 'Host cp%s\n  HostName 10.88.0.%s\n' $n $n; done > /root/.ssh/config
+printf 'Host w1\n  HostName 10.88.0.21\nHost *\n  User root\n  StrictHostKeyChecking accept-new\n' >> /root/.ssh/config
+for n in cp1 cp2 cp3 w1; do until HOME=/root ssh $n true 2>/dev/null; do sleep 1; done; done; echo reached
+''', stdout_contains = "reached" },
+  { on = "cp1", run = "wrath kube status; wrath kube health 2>&1; systemctl --failed --no-legend | wc -l", stdout_contains = "in no cluster, and free to join one\nerror: this machine is in no cluster" },
+  # What can't work is said before anything's made.
+  { run = "cd /root; export HOME=/root; wrath cluster create four w1 --keys-for .ssh/id_ed25519.pub --yes 2>&1; ls *.age 2>/dev/null; echo end", stdout_contains = "none of these can be a control plane" },
+  { run = "cd /root; export HOME=/root; began=$(date +%s); out=$(wrath cluster create four w1 cp1 cp2 cp3 --keys-for .ssh/id_ed25519.pub --yes 2>&1); e=$?; echo \"$out\" | tail -n 6; echo \"exit=$e in $(($(date +%s) - began))s\"", stdout_contains = "exit=0" },
+  { until = "cd /root; HOME=/root wrath cluster status four 2>&1 | grep 'the cluster is well'" },
+  # A worker let in just after the control planes soon knows them all, as the first may go.
+  { on = "w1", until = "[ \"$(jq -c . /var/lib/kubernetes/control-planes.json)\" = '{\"cp1\":\"10.88.0.1\",\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
+  { run = "cd /root; export HOME=/root; wrath cluster status four 2>&1; wrath cluster kubeconfig four > /root/kubeconfig; kubectl --kubeconfig /root/kubeconfig get nodes --no-headers | grep -cw Ready", stdout_contains = "4" },
+  # There's no token to steal, and the copy of the keys opens for its owner only.
+  { on = "cp1", run = "ls /run/kubernetes/tokens.csv 2>&1; kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get clusterrolebinding -o name | grep -c 'node-join\\|node-approve\\|node-renew'", exit = 1, stdout_contains = "No such file" },
+  { run = "cd /root; stat -c %a four-keys.age; age -d -i .ssh/id_ed25519 four-keys.age | jq -r 'keys | join(\" \")'", stdout_contains = "600\nca.crt ca.key encryption etcd-ca.crt etcd-ca.key" },
+  # The machine that made the cluster is one like the others.
+  { on = "cp1", run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-machines -o json | jq -c '[.data | to_entries[] | .key + \"=\" + (.value | fromjson | .part)]'", stdout_contains = "[\"machine.cp1=control-plane\",\"machine.cp2=control-plane\",\"machine.cp3=control-plane\",\"machine.w1=worker\"]" },
+  # A worker's request doesn't get the keys, and the wrong door says which is right.
+  { run = "export HOME=/root; asked=$(ssh cp1 cat /etc/hostname); wrath cluster add four w1 --yes 2>&1", exit = 1, stdout_contains = "this machine is in `four` already" },
+  # Control planes leave and come back, the one that made the cluster too.
+  { run = "export HOME=/root; wrath cluster remove four cp1 --yes 2>&1", stdout_contains = "four no longer has cp1" },
+  { on = "cp1", run = "wrath kube status; ls -A /var/lib/kubernetes; test ! -e /var/lib/etcd/member && echo nothing left", stdout_contains = "in no cluster, and free to join one\nnothing left" },
+  { on = "cp2", until = "[ $(wrath kube status | grep -cw votes) = 2 ]" },
+  { on = "cp2", until = "[ \"$(jq -c .control_planes /run/kubernetes/cluster.json)\" = '{\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
+  { on = "w1", until = "[ \"$(jq -c . /var/lib/kubernetes/control-planes.json)\" = '{\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
+  { run = "export HOME=/root; wrath cluster add four cp1 --yes 2>&1", stdout_contains = "cp1 joined four" },
+  { until = "HOME=/root wrath cluster status four 2>&1 | grep 'the cluster is well'" },
+  # One that's broken is taken out without asking it, and then can't come back by itself.
+  { on = "cp3", run = "systemctl stop kubernetes.service; echo stopped", stdout_contains = "stopped" },
+  { run = "export HOME=/root; wrath cluster remove four cp3 --gone --yes 2>&1", stdout_contains = "four no longer has cp3" },
+  { on = "cp3", run = "systemctl start kubernetes.service; sleep 30; wrath kube leave --force 2>&1", stdout_contains = "cp3 left four" },
+  { run = "export HOME=/root; wrath cluster add four cp3 --yes 2>&1", stdout_contains = "cp3 joined four" },
+  { until = "HOME=/root wrath cluster status four 2>&1 | grep 'the cluster is well'" },
+  # Restarts and reboots change nothing of it.
+  { on = "cp2", run = "touch /run/before && systemctl reboot --no-block; echo rebooting", stdout_contains = "rebooting" },
+  { on = "cp2", until = "test ! -e /run/before" },
+  { until = "HOME=/root wrath cluster status four 2>&1 | grep 'the cluster is well'" },
+  # The last control plane doesn't go by accident.
+  { run = "export HOME=/root; wrath cluster remove four cp2 cp3 --at cp1 --yes 2>&1", stdout_contains = "four no longer has cp3" },
+  { on = "cp1", run = "wrath kube leave --force 2>&1", exit = 2, stdout_contains = "only control plane" },
+]
+timeout_secs = 1500

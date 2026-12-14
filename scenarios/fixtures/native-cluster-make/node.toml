@@ -1,0 +1,11 @@
+# A machine that isn't told which cluster it's for. Control planes and workers differ in a line.
+include = ["../native-cluster-join/ssh.toml"]
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+
+[services.kubernetes]
+enable = true
+version = "1.37"
+node_networks = ["10.88.0.0/24"]

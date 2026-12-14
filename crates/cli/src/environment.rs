@@ -304,7 +304,7 @@ fn project_name(dir: &Path) -> String {
 }
 
 /// The user's state directory: `XDG_STATE_HOME`, or `~/.local/state`. Tests get their own.
-fn state_home() -> Option<PathBuf> {
+pub(crate) fn state_home() -> Option<PathBuf> {
     if cfg!(test) {
         return Some(std::env::temp_dir().join(format!("wrath-test-state-{}", std::process::id())));
     }

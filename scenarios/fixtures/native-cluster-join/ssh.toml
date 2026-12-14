@@ -1,0 +1,9 @@
+# The machine the test runs its commands from reaches the others as a person would. The key was
+# made for tests only.
+packages = ["curl", "jq", "openssl"]
+
+[services.ssh]
+enable = true
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOCLalU0NpHD6z/AhYq76Sf4VkmMFmNfRIIJ2AIYNJ7M made for tests only\n"

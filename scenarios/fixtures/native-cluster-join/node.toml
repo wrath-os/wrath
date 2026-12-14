@@ -1,0 +1,12 @@
+# A worker that isn't told which cluster it's for. Both workers have this, and differ in their names
+# and addresses only.
+include = ["../native-cluster-join/ssh.toml"]
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+
+[services.kubernetes]
+enable = true
+version = "1.36"
+node_networks = ["10.88.0.0/24"]

@@ -1,0 +1,13 @@
+# A control plane that a laptop signs in to over starmole. Who may, and as what, is in `access`,
+# and nothing in `[agent]` names the laptop.
+include = ["../native-starmole-server/system.toml"]
+
+[networking.firewall]
+allowed_tcp_ports = [6443]
+
+[services.kubernetes]
+enable = true
+version = "1.37"
+control_plane = true
+node_networks = ["10.77.0.0/24"]
+access = { "tag:admin" = "view", "name:laptop" = "edit" }

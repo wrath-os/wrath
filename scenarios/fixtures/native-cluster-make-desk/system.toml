@@ -1,0 +1,11 @@
+# The machine a person sits at, which is in no cluster.
+include = ["../native-cluster-join/ssh.toml"]
+packages = ["age", "kubectl"]
+
+[system]
+hostname = "desk"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+addresses = ["10.88.0.100/24"]

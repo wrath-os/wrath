@@ -1925,16 +1925,12 @@ fn check_expect(
             || "killed by a signal".to_owned(),
             |c| format!("exit code {c}"),
         );
-        // What it said last, as a command that sends errors to stdout says them.
-        let context = stderr
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .or_else(|| stdout.lines().map(str::trim).rfind(|l| !l.is_empty()));
-        return Err(match context {
-            Some(line) => format!("`{}`: {got}, expected {}: {line}", expect.run, expect.exit),
-            None => format!("`{}`: {got}, expected {}", expect.run, expect.exit),
-        });
+        return Err(format!(
+            "`{}`: {got}, expected {}{}",
+            expect.run,
+            expect.exit,
+            said(&stdout, &stderr)
+        ));
     }
     match &expect.stdout_contains {
         Some(needle) if !stdout.contains(needle.as_str()) => Err(format!(
@@ -1943,6 +1939,22 @@ fn check_expect(
             truncate(&stdout, 500)
         )),
         _ => Ok(()),
+    }
+}
+
+/// What a command that failed said: its first error, and the last of what it printed, where a script
+/// of several commands says which one went wrong.
+fn said(stdout: &str, stderr: &str) -> String {
+    const LINES: usize = 30;
+    let error = stderr.lines().map(str::trim).find(|l| !l.is_empty());
+    let printed: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    let last = &printed[printed.len().saturating_sub(LINES)..];
+    match (error, last) {
+        (None, []) => String::new(),
+        (Some(error), []) => format!(": {error}"),
+        (None, [line]) => format!(": {}", line.trim()),
+        (None, last) => format!("; it printed:\n{}", last.join("\n")),
+        (Some(error), last) => format!(": {error}; it printed:\n{}", last.join("\n")),
     }
 }
 
@@ -2016,6 +2028,21 @@ fn stuck(console: &Path) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_step_shows_its_error_and_the_last_it_printed() {
+        assert_eq!(said("", ""), "");
+        assert_eq!(said("\n", "\nerror: no\nmore\n"), ": error: no");
+        assert_eq!(said("only this\n", ""), ": only this");
+        assert_eq!(said("a\n\nb\n", "oops"), ": oops; it printed:\na\nb");
+
+        let many: String = (0..40).map(|n| format!("line {n}\n")).collect();
+        let shown = said(&many, "");
+        assert!(
+            !shown.contains("line 9\n") && shown.ends_with("line 39"),
+            "{shown}"
+        );
+    }
 
     #[test]
     fn every_wrath_the_harness_runs_gets_its_sources() {

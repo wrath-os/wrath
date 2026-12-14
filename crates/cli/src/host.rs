@@ -107,14 +107,19 @@ impl Remote {
         let starmole = command_from("WRATH_STARMOLE", "starmole");
         match offers_agent(&starmole, name) {
             Ok(()) => {
-                eprintln!("reaching {name} through starmole");
+                say_how(&format!("reaching {name} through starmole"));
                 remote.agent = Some(RefCell::new(open_agent(&starmole, name)?));
                 remote.starmole = Some(starmole);
             }
-            Err(Some(why)) => eprintln!("reaching {name} over SSH: {why}"),
+            Err(Some(why)) => say_how(&format!("reaching {name} over SSH: {why}")),
             Err(None) => {}
         }
         Ok(remote)
+    }
+
+    /// Whether starmole reaches the agent on `name`, for asking machines nobody named.
+    pub fn offers_agent(name: &str) -> bool {
+        offers_agent(&command_from("WRATH_STARMOLE", "starmole"), name).is_ok()
     }
 
     /// Sends `request` to the machine's agent, printing what it says unless quiet, and returns
@@ -134,7 +139,12 @@ impl Remote {
     /// Runs `request`, a switch, as an operation on the machine and follows it to its end. When
     /// the stream to the agent breaks, as it does when the switch restarts starmole or the agent,
     /// it reaches the agent again and follows the operation on from what it already printed.
-    fn operate(&self, agent: &RefCell<Reached>, mut request: Value) -> Result<(), String> {
+    fn operate(
+        &self,
+        agent: &RefCell<Reached>,
+        mut request: Value,
+        out: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
         let verb = request["verb"].as_str().unwrap_or_default().to_owned();
         let id = crate::agent::operation::new_id();
         request["id"] = json!(id);
@@ -142,9 +152,7 @@ impl Remote {
         let mut print = |said: Said| match said {
             Said::Out(line) => {
                 seen.set(seen.get() + 1);
-                if !self.quiet {
-                    println!("{line}");
-                }
+                out(&line);
             }
             Said::Err(line) if !self.quiet => eprintln!("{line}"),
             Said::Err(_) | Said::Data(_) => {}
@@ -266,6 +274,11 @@ impl Remote {
             None => self.output(&format!("cat {file} 2>/dev/null || true"))?,
         };
         crate::machine::Given::parse(&text, &format!("{}:{file}", self.name))
+    }
+
+    /// The machine as it was named, for a command that names it again.
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     /// The machine's name as `ssh` is given it, without a user or port: `root@framework` is
@@ -416,7 +429,9 @@ impl Remote {
     /// with the system's own wrath. Asks for a password when sudo wants one.
     fn switch(&self, sent: Option<&str>, system: &StorePath, how: Switch) -> Result<(), String> {
         if let Some(agent) = &self.agent {
-            return self.operate(agent, apply_request(system, how));
+            return self.operate(agent, apply_request(system, how), &mut |line| {
+                self.say(line)
+            });
         }
         if self.run_as_root(&switch_steps(sent, system, how))? {
             Ok(())
@@ -444,7 +459,7 @@ impl Remote {
         if let Some(agent) = &self.agent {
             let request = json!({ "verb": args });
             return if matches!(args, "keep" | "rollback") {
-                self.operate(agent, request)
+                self.operate(agent, request, &mut |line| self.say(line))
             } else {
                 self.call(agent, &request).map(drop)
             };
@@ -465,13 +480,47 @@ impl Remote {
     /// which the machine, who knows its commands, tells apart.
     pub fn command(&self, words: &[String]) -> Result<(), String> {
         if let Some(agent) = &self.agent {
-            return self.operate(agent, json!({ "verb": "command", "words": words }));
+            let request = json!({ "verb": "command", "words": words });
+            return self.operate(agent, request, &mut |line| self.say(line));
         }
         // What it prints may be going to a file, where a terminal's password prompt doesn't belong.
         if !std::io::stdout().is_terminal() {
             self.hold_root()?;
         }
         self.wrath_over_ssh(&shell_words(words))
+    }
+
+    /// Runs a module's command on the machine, as [`Remote::command`] does, and returns what it
+    /// prints. What it says of errors goes to the terminal.
+    pub fn ask(&self, words: &[String]) -> Result<String, String> {
+        let mut said = String::new();
+        let mut keep = |line: &str| {
+            said.push_str(line);
+            said.push('\n');
+        };
+        if let Some(agent) = &self.agent {
+            let request = json!({ "verb": "command", "words": words });
+            self.operate(agent, request, &mut keep)?;
+            return Ok(said);
+        }
+        if self.held.borrow().is_none() {
+            self.hold_root()?;
+        }
+        let mut held = self.held.borrow_mut();
+        let shell = held.as_mut().expect("hold_root opened it");
+        let args = shell_words(words);
+        if shell.run(&format!("/run/system/bin/wrath {args}"), &mut keep)? {
+            Ok(said)
+        } else {
+            Err(format!("`wrath {}` on {} failed", short(words), self.name))
+        }
+    }
+
+    /// Prints a line the machine said, unless quiet.
+    fn say(&self, line: &str) {
+        if !self.quiet {
+            println!("{line}");
+        }
     }
 
     /// Keeps a root shell open on the machine for what's run as root from now on, so sudo asks
@@ -525,7 +574,7 @@ impl Remote {
     /// terminal, when there is one, so sudo can ask for a password. Whether they succeeded.
     fn run_as_root(&self, steps: &str) -> Result<bool, String> {
         if let Some(shell) = self.held.borrow_mut().as_mut() {
-            return shell.run(steps, self.quiet);
+            return shell.run(steps, &mut |line| self.say(line));
         }
         let root = self.output("id -u")?.trim() == "0";
         // Only errors from ssh itself, not that the shared connection closed.
@@ -576,14 +625,14 @@ impl RootShell {
             stdin,
             stdout,
         };
-        if !shell.run("true", true)? {
+        if !shell.run("true", &mut |_| ())? {
             return Err("the root shell on the machine didn't start".into());
         }
         Ok(shell)
     }
 
-    /// Runs `steps`, printing what they print unless `quiet`. Whether they succeeded.
-    fn run(&mut self, steps: &str, quiet: bool) -> Result<bool, String> {
+    /// Runs `steps`, handing `out` each line they print. Whether they succeeded.
+    fn run(&mut self, steps: &str, out: &mut dyn FnMut(&str)) -> Result<bool, String> {
         let closed = || "the root shell on the machine closed".to_owned();
         writeln!(self.stdin, "( {steps} ); printf '{DONE}%s\\n' $?").map_err(|_| closed())?;
         self.stdin.flush().map_err(|_| closed())?;
@@ -596,9 +645,7 @@ impl RootShell {
             if let Some(status) = line.trim_end().strip_prefix(DONE) {
                 return Ok(status == "0");
             }
-            if !quiet {
-                print!("{line}");
-            }
+            out(line.trim_end_matches('\n'));
         }
     }
 }
@@ -631,6 +678,20 @@ pub(crate) fn read_password(prompt: &str) -> Result<String, String> {
     let _ = writeln!(out);
     read.map_err(|e| format!("terminal: {e}"))?;
     Ok(password.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// Whether [`say_nothing_of_how`] was called.
+static SILENT: AtomicBool = AtomicBool::new(false);
+
+/// From now on, leaves out how each machine is reached, for a command another program runs.
+pub fn say_nothing_of_how() {
+    SILENT.store(true, Ordering::Relaxed);
+}
+
+fn say_how(how: &str) {
+    if !SILENT.load(Ordering::Relaxed) {
+        eprintln!("{how}");
+    }
 }
 
 /// The command in the environment variable `variable`, with its options, or else `default`.
@@ -842,6 +903,14 @@ fn as_root(steps: &str, root: bool) -> String {
 fn shell_words(words: &[String]) -> String {
     let words: Vec<String> = words.iter().map(|word| in_quotes(word)).collect();
     words.join(" ")
+}
+
+/// A command's name and arguments for a message, without the long ones, such as a request.
+fn short(words: &[String]) -> String {
+    let shown = words
+        .iter()
+        .map(|word| if word.len() > 60 { "…" } else { word });
+    shown.collect::<Vec<_>>().join(" ")
 }
 
 fn in_quotes(text: &str) -> String {
@@ -1126,10 +1195,13 @@ mod tests {
         let mut sh = Command::new("sh");
         sh.arg("-c");
         let mut shell = RootShell::open(sh, "sh", None).unwrap();
-        assert_eq!(shell.run("echo noise; true", true), Ok(true));
-        assert_eq!(shell.run("false", true), Ok(false));
-        assert_eq!(shell.run("exit 3", true), Ok(false));
-        assert_eq!(shell.run("printf '%s\\n' still here", true), Ok(true));
+        assert_eq!(shell.run("echo noise; true", &mut |_| ()), Ok(true));
+        assert_eq!(shell.run("false", &mut |_| ()), Ok(false));
+        assert_eq!(shell.run("exit 3", &mut |_| ()), Ok(false));
+        assert_eq!(
+            shell.run("printf '%s\\n' still here", &mut |_| ()),
+            Ok(true)
+        );
     }
 
     #[test]

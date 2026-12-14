@@ -1,0 +1,103 @@
+title = "workers built alike are let into a cluster while they run, each under its own name"
+notes = "Three control planes, and two workers whose configurations name no cluster. cp1 runs the commands on the others over SSH, as a person would. The cluster's keys were made for tests only. Decision 0062."
+
+[vm]
+config = "scenarios/fixtures/native-cluster-join-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-cluster-join-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cluster-join-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cluster-join-w1" },
+  { name = "w2", config = "scenarios/fixtures/native-cluster-join-w2" },
+]
+steps = [
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  # A worker waits, has nothing of any cluster, and says so.
+  { on = "w1", run = "wrath kube status; ls /run/wrath/secrets 2>/dev/null | wc -l; systemctl --failed --no-legend | wc -l", stdout_contains = "in no cluster, and free to join one\n0\n0" },
+  { on = "w1", until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep 'free to join one'" },
+  { run = '''
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+install -m 600 /run/wrath-share/configs/native-cluster-join-cp1/operator.key ~/.ssh/id_ed25519
+printf 'Host w1\n  HostName 10.88.0.21\nHost w2\n  HostName 10.88.0.22\n' > ~/.ssh/config
+printf 'Host *\n  User root\n  StrictHostKeyChecking accept-new\n' >> ~/.ssh/config
+cat > ~/add <<'ADD'
+#!/bin/sh
+# add MACHINE [--replace]: lets MACHINE into the cluster
+set -e
+asked=$(wrath --host "$1" kube request)
+answer=$(wrath kube admit ${2:-} "$asked")
+wrath --host "$1" kube join "$answer"
+ADD
+chmod +x ~/add; for n in w1 w2; do ssh $n hostname; done
+''', stdout_contains = "w1\nw2" },
+  # It joins in seconds, with nothing evaluated or switched to.
+  { run = "began=$(date +%s); ~/add w1 2>&1; echo \"added in $(($(date +%s) - began))s\"", stdout_contains = "w1 joined four" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node w1 --no-headers | grep -w Ready" },
+  { on = "w1", run = "ls -d /wrath/system/generations/*/ 2>/dev/null | wc -l; wrath kube request 2>&1 | grep -v 'ended with'", stdout_contains = "1\nerror: this machine is in `four` already" },
+  # It can't ask for another node's certificate, nor be let in under a name or with a request that isn't its own.
+  { run = '''
+asked=$(wrath --host w2 kube request 2>/dev/null)
+change() { echo "$asked" | base64 -d | jq -c ".request |= (fromjson | $1 | tojson)" | base64 -w0; }
+{ wrath kube admit "$(change '.name = "w1"')"; } 2>&1 | grep -v 'ended with'
+{ wrath kube admit nonsense; } 2>&1 | grep -v 'ended with'
+# Signed again by another host key, it's w2 to itself, and another machine to the cluster.
+forge() {
+  dir=$(mktemp -d); ssh-keygen -q -t ed25519 -N '' -f $dir/host
+  echo "$asked" | base64 -d | jq -r .request | jq -c --arg host "$(cut -d' ' -f1,2 $dir/host.pub)" ".host = \$host | $1" > $dir/request
+  ssh-keygen -q -Y sign -f $dir/host -n wrath-kubernetes $dir/request
+  jq -nc --rawfile request $dir/request --rawfile signature $dir/request.sig '$ARGS.named' | base64 -w0
+}
+{ wrath kube admit "$(forge '.name = "w1" | .address = "10.88.0.30"')"; } 2>&1 | grep -v 'ended with'
+{ wrath kube admit "$(forge '.name = "cp2" | .address = "10.88.0.30"')"; } 2>&1 | grep -v 'ended with'
+{ wrath kube admit --replace "$(forge '.name = "cp2" | .address = "10.88.0.30"')"; } 2>&1 | grep -v 'ended with'
+{ wrath kube admit "$(forge '.address = "10.88.0.21"')"; } 2>&1 | grep -v 'ended with'
+{ wrath kube admit "$(forge '.runs = "1.37"')"; } 2>&1 | grep -v 'ended with'
+{ wrath kube admit "$(forge '.shares.pod_cidr = "10.1.0.0/16"')"; } 2>&1 | grep -v 'ended with'
+kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-machines -o json | jq -c '.data | keys'
+''', stdout_contains = "isn't signed by the host key it names\nerror: that isn't what `wrath kube request` prints\nerror: w1 was another machine, with another host key; `--replace` gives this one its name\nerror: cp2 is one of the cluster's control planes; `wrath kube forget cp2` takes it out first\nerror: cp2 is one of the cluster's control planes; `wrath kube forget cp2` takes it out first\nerror: w1 has the address 10.88.0.21 already\nerror: w2 has Kubernetes 1.37, newer than the cluster's 1.36\nerror: w2 isn't set up as this cluster's nodes are: `pod_cidr` is 10.1.0.0/16 there and 10.244.0.0/16 in the cluster\n[\"machine.w1\"]" },
+  # An answer is only good for the machine that asked.
+  { run = "asked=$(wrath --host w2 kube request); answer=$(wrath kube admit \"$asked\"); ssh w2 'rm /var/lib/kubernetes/node.key; wrath kube request >/dev/null'; wrath --host w2 kube join \"$answer\" 2>&1; echo exit=$?", stdout_contains = "made for another machine, or for an older request" },
+  { run = "~/add w2 2>&1", stdout_contains = "w2 joined four" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get nodes --no-headers | grep -cw Ready) = 5 ]" },
+  # A node renews its own certificate and no other's: Kubernetes refuses what w1 asks for w2.
+  { on = "w1", run = '''
+export KUBECONFIG=/var/lib/kubelet/kubeconfig
+for node in w1 w2; do
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /dev/null -subj "/O=system:nodes/CN=system:node:$node" 2>/dev/null > /tmp/csr
+  jq -n --rawfile csr /tmp/csr --arg name "asks-$node" '{apiVersion: "certificates.k8s.io/v1", kind: "CertificateSigningRequest", metadata: {name: $name}, spec: {
+    request: ($csr | @base64), signerName: "kubernetes.io/kube-apiserver-client-kubelet", usages: ["digital signature", "client auth"]}}' | kubectl create -f - 2>&1
+done
+''', exit = 1, stdout_contains = "asks-w1 created\nError from server (Forbidden)" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get csr asks-w1 --no-headers | grep Approved,Issued" },
+  { run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get csr asks-w1 -o json | jq -r .status.certificate | base64 -d | openssl x509 -noout -checkend 2678400", exit = 1, stdout_contains = "Certificate will expire" },
+  # A restart and a reboot leave it where it was.
+  { on = "w1", run = "touch /run/before && systemctl reboot --no-block; echo rebooting", stdout_contains = "rebooting" },
+  { on = "w1", until = "test ! -e /run/before" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node w1 --no-headers | grep -w Ready" },
+  { on = "w1", until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep -x ready" },
+  # Workers go on with any control plane gone, also the first.
+  { on = "cp2", run = "systemctl stop kubernetes.service; echo stopped", stdout_contains = "stopped" },
+  { on = "w1", run = "for i in 1 2 3 4; do kubectl --kubeconfig /var/lib/kubelet/kubeconfig --request-timeout 10s get node w1 --no-headers || exit 1; done; jq -c keys /var/lib/kubernetes/control-planes.json", stdout_contains = "[\"cp1\",\"cp2\",\"cp3\"]" },
+  { on = "cp2", run = "systemctl start kubernetes.service; echo started", stdout_contains = "started" },
+  { until = "wrath kube health" },
+  # One that's taken out while it runs can't come back with the certificate it has.
+  { run = "wrath kube forget w1", stdout_contains = "deleted" },
+  { on = "w1", run = "systemctl restart kubelet.service --no-block; sleep 20; journalctl -u kubelet --since -20s | grep -c 'taken out of the cluster' | grep -vx 0 >/dev/null && echo refused", stdout_contains = "refused" },
+  { run = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node w1 2>&1 | grep -c NotFound", stdout_contains = "1" },
+  # Pods move before one leaves, and it's as it was before it joined. The same machine can join again.
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig
+jq -n '{apiVersion: "apps/v1", kind: "Deployment", metadata: {name: "idle"}, spec: {replicas: 2, selector: {matchLabels: {app: "idle"}},
+  template: {metadata: {labels: {app: "idle"}}, spec: {containers: [{name: "idle", image: "wrath.local/pause:system", imagePullPolicy: "Never"}]}}}}' | kubectl apply -f -
+kubectl rollout status deployment idle --timeout 60s
+''', stdout_contains = "successfully rolled out" },
+  { on = "w1", run = "wrath kube leave --force; wrath kube status; ls /var/lib/kubernetes; ip link show cni0 2>&1; systemctl --failed --no-legend | wc -l", stdout_contains = "in no cluster, and free to join one" },
+  { run = "~/add w1 2>&1", stdout_contains = "w1 joined four" },
+  { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node w1 --no-headers | grep -w Ready" },
+  { run = "wrath --host w2 kube leave 2>&1 && wrath kube forget w2 && kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get pods -o wide --no-headers", stdout_contains = "w2 left four" },
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get pods -o wide --no-headers | grep w1 | grep -cw Running) = 2 ]" },
+  { until = "wrath kube health" },
+]
+timeout_secs = 1200

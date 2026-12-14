@@ -54,6 +54,10 @@ const TRY_TIMER: &str = "wrath-try";
 /// Who asked for a change, when the agent runs wrath for another machine's caller.
 pub(crate) const CALLER: &str = "WRATH_CALLER";
 
+/// Every name a rule could have for that caller, as a JSON list such as `["name:home", "tag:ops"]`,
+/// or `["root"]`. A module's command that decides by who asks goes by these.
+pub(crate) const CALLER_IS: &str = "WRATH_CALLER_IS";
+
 /// Waits for any other change to the generations of the machine at `root`, saying whose it is,
 /// then holds them until the returned file is dropped.
 fn lock(root: &Path) -> Result<fs::File, String> {

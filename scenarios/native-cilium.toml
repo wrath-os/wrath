@@ -1,0 +1,37 @@
+title = "Cilium carries pods' traffic, and takes kube-proxy's place"
+notes = "Four VMs on a network of their own, each with a second NIC that has a way out, as Cilium's images come from a registry. The cluster's keys were made for tests only. Cilium's own tests take a while, so it isn't one to run each time."
+
+[vm]
+config = "scenarios/fixtures/native-cilium-cp1"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+internet = true
+disk = "24G"
+peers = [
+  { name = "cp2", config = "scenarios/fixtures/native-cilium-cp2" },
+  { name = "cp3", config = "scenarios/fixtures/native-cilium-cp3" },
+  { name = "w1", config = "scenarios/fixtures/native-cilium-w1" },
+]
+steps = [
+  { run = "wrath kube bootstrap", stdout_contains = "the API answers" },
+  { until = "[ $(wrath kube status | grep -cw votes) = 3 ]" },
+  # It reaches the API through each node's own way there, and uses what the system has mounted.
+  # Its chart and images come from outside.
+  { until = "curl -sSI --max-time 10 https://quay.io/v2/ 2>&1 | grep HTTP" },
+  { run = '''
+export KUBECONFIG=/run/kubernetes/admin.kubeconfig HOME=/root
+set -o pipefail
+cilium install --version 1.20.5 --set ipam.mode=kubernetes --set kubeProxyReplacement=true \
+  --set k8sServiceHost=localhost --set k8sServicePort=7445 \
+  --set cgroup.autoMount.enabled=false --set cgroup.hostRoot=/sys/fs/cgroup 2>&1 | tail -15 || exit 3
+timeout 900 cilium status --wait --wait-duration 14m 2>&1 | tail -40
+kubectl get nodes,pods -A -o wide
+kubectl -n kube-system logs ds/cilium --tail=40 2>&1 | grep -iE 'level=(error|fatal|warn)' | tail -20
+kubectl wait --for=condition=Ready nodes --all --timeout=60s
+''', stdout_contains = "w1 condition met" },
+  { until = "wrath kube health" },
+  { run = "systemd-run --quiet --unit=tests sh -c 'cd /var/lib; KUBECONFIG=/run/kubernetes/admin.kubeconfig PATH=/run/system/bin HOME=/root cilium connectivity test > tests.log 2>&1; echo $? > tests.result'" },
+  { until = "test -e /var/lib/tests.result" },
+  { run = "grep -aE '❌|tests? (successful|failed)|\\[.\\] Test' /var/lib/tests.log | tail -60; exit $(cat /var/lib/tests.result)" },
+]
+timeout_secs = 7200

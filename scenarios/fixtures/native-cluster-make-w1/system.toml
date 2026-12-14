@@ -1,0 +1,7 @@
+include = ["../native-cluster-make/node.toml"]
+
+[system]
+hostname = "w1"
+
+[networking.networks.lan]
+addresses = ["10.88.0.21/24"]

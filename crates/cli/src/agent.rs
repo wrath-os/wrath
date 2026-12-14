@@ -227,6 +227,29 @@ impl Caller {
         }
     }
 
+    /// Every `from` that [`Caller::is`] takes for this caller, as JSON.
+    fn names(&self) -> String {
+        if self.root {
+            return json!(["root"]).to_string();
+        }
+        let each = |kind: &str, names: &[String]| -> Vec<String> {
+            names.iter().map(|name| format!("{kind}:{name}")).collect()
+        };
+        let mut names = vec![self.rule_name()];
+        if self.uid.is_some() {
+            names.extend(each("local-group", &self.groups));
+        } else {
+            let node = format!("node:{}", self.node);
+            if names[0] != node {
+                names.push(node);
+            }
+            names.extend(self.user.iter().map(|user| format!("user:{user}")));
+            names.extend(each("group", &self.groups));
+            names.extend(each("tag", &self.tags));
+        }
+        json!(names).to_string()
+    }
+
     fn describe(&self) -> String {
         if self.root {
             return if self.name.is_empty() {
@@ -549,7 +572,9 @@ impl Agent {
     /// The wrath at `program`, told who asked for what it does.
     fn wrath_at(&self, program: PathBuf) -> Command {
         let mut command = Command::new(program);
-        command.env(crate::switching::CALLER, self.caller.describe());
+        command
+            .env(crate::switching::CALLER, self.caller.describe())
+            .env(crate::switching::CALLER_IS, self.caller.names());
         command
     }
 
@@ -737,6 +762,11 @@ impl Agent {
             // What it builds waits for what the machine is for.
             .args(["--property=CPUWeight=20", "--property=IOWeight=20"])
             .arg(format!("--setenv={}={caller}", crate::switching::CALLER))
+            .arg(format!(
+                "--setenv={}={}",
+                crate::switching::CALLER_IS,
+                self.caller.names()
+            ))
             .arg(format!(
                 "--property=ExecStopPost={} agent --ended {id}",
                 wrath.display()
@@ -1758,6 +1788,15 @@ pub(crate) mod tests {
              {\"v\":2,\"node\":\"abc\"}"
         );
         assert!(Caller::from_identity(r#"{"v":1,"node":"abc"}"#).is_ok());
+        let line =
+            r#"{"v":1,"node":"abc","name":"desk","tags":["ops"],"user":"ann","groups":["dev"]}"#;
+        let caller = Caller::from_identity(line).unwrap();
+        let names: Vec<String> = serde_json::from_str(&caller.names()).unwrap();
+        assert_eq!(
+            names,
+            ["name:desk", "node:abc", "user:ann", "group:dev", "tag:ops"]
+        );
+        assert!(names.iter().all(|name| caller.is(name)));
     }
 
     #[test]
@@ -1945,6 +1984,7 @@ pub(crate) mod tests {
             format!(
                 "--quiet --collect --service-type=exec --unit=wrath-op-retry-1.service \
                  --property=CPUWeight=20 --property=IOWeight=20 --setenv=WRATH_CALLER=root \
+                 --setenv=WRATH_CALLER_IS=[\"root\"] \
                  --property=ExecStopPost={wrath} agent --ended retry-1 \
                  -- {wrath} keep\n",
                 wrath = wrath.display()
@@ -2271,6 +2311,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_the_agent_runs_says_who_asked_for_it() {
+        use std::ffi::OsStr;
         let root = machine();
         let agent = Agent {
             root: root.path().to_owned(),
@@ -2282,10 +2323,16 @@ pub(crate) mod tests {
         let envs: Vec<_> = command.get_envs().collect();
         assert_eq!(
             envs,
-            [(
-                std::ffi::OsStr::new(crate::switching::CALLER),
-                Some(std::ffi::OsStr::new("laptop (mr9k)"))
-            )]
+            [
+                (
+                    OsStr::new(crate::switching::CALLER),
+                    Some(OsStr::new("laptop (mr9k)"))
+                ),
+                (
+                    OsStr::new(crate::switching::CALLER_IS),
+                    Some(OsStr::new(r#"["name:laptop","node:abcd","user:mr9k"]"#))
+                ),
+            ]
         );
     }
 

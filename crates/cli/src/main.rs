@@ -25,6 +25,7 @@ mod boot_failed;
 mod boot_trial;
 mod cache;
 mod checks;
+mod cluster;
 mod commands;
 mod config_from;
 mod edit;
@@ -399,6 +400,11 @@ enum Command {
     /// A command a module adds, as `wrath --help` lists the running system's
     #[command(external_subcommand)]
     External(Vec<String>),
+    /// Make clusters of machines that are running, and let machines in or take them out
+    Cluster {
+        #[command(subcommand)]
+        command: cluster::ClusterCommand,
+    },
     /// How the machine's encrypted disks unlock, such as enrolling its TPM again
     Unlock {
         #[command(subcommand)]
@@ -1222,6 +1228,7 @@ fn run() -> ExitCode {
         Command::Secret { command } => {
             config().and_then(|config| secret::run(command, &config, &modules))
         }
+        Command::Cluster { command } => cluster::run(command),
         Command::Unlock { command } => unlock::run(command),
         Command::External(args) => match &cli.on {
             Some(host) => host::Remote::new(host)
@@ -2011,6 +2018,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Install { .. }
         | Command::Update { .. }
         | Command::Secret { .. }
+        | Command::Cluster { .. }
         | Command::Unlock { .. }
         | Command::External(_)
         | Command::Cache { .. }

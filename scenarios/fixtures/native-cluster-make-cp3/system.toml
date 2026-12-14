@@ -1,0 +1,10 @@
+include = ["../native-cluster-make/node.toml"]
+
+[system]
+hostname = "cp3"
+
+[networking.networks.lan]
+addresses = ["10.88.0.3/24"]
+
+[services.kubernetes]
+control_plane = true
