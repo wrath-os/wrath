@@ -1,0 +1,16 @@
+# A server whose starmole config.toml is kept by hand, before its configuration has it. The
+# scenario writes that file and puts the test keys in place, copies of native-starmole-server's.
+[system]
+hostname = "server"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.77.0.2/24"]
+
+[networking.firewall]
+allowed_udp_ports = [7777]
+
+[services.starmole]
+enable = true

@@ -1,0 +1,26 @@
+# native-starmole-by-hand with its config.toml in the configuration, the tunnel included.
+[system]
+hostname = "server"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.77.0.2/24"]
+
+[services.starmole]
+enable = true
+allow = [{ from = ["tag:admin"], caps = ["tun"] }]
+settings = { tun = { enable = true } }
+
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777
+
+[agent]
+allow = [
+  { from = "tag:admin", verbs = ["status"] },
+  { from = "name:home", verbs = ["status", "push"] },
+]

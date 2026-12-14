@@ -1,0 +1,35 @@
+title = "a starmole config kept by hand moves into the configuration, and its tunnel keeps working"
+notes = "Two VMs on a link of their own, with native-starmole's test keys. The other machine may push by its name, which starmole offers it once the configuration writes config.toml."
+
+[vm]
+config = "scenarios/fixtures/native-starmole-by-hand"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [{ name = "home", config = "scenarios/fixtures/native-starmole-home" }]
+steps = [
+  { run = '''cat > /etc/starmole/config.toml <<'EOF'
+# by hand
+[network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777
+firewall = false
+[[allow]]
+from = ["tag:admin"]
+caps = ["tun", "service:status"]
+[tun]
+enable = true
+EOF
+k=/run/wrath-share/configs/native-starmole-by-hand/test-keys && install -m 600 $k/identity.key $k/network.key /etc/starmole/ && systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done && starmole net sign --name server --tags server --ipv4 100.64.0.2 | starmole cert install - && starmole id''', stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
+  { on = "home", run = "until starmole status >/dev/null 2>&1; do sleep 1; done; mkdir -p /tmp/net && install -m 600 /run/wrath-share/configs/native-starmole-home/test-keys/network.key /tmp/net/ && starmole net sign --config-dir /tmp/net --name home --tags admin --ipv4 100.64.0.1 $(starmole id | awk '/^node/ {print $2}') | starmole cert install - >/dev/null 2>&1; echo installed $?", stdout_contains = "installed 0" },
+  # Nothing is routed to a machine before the two have met, which `starmole ping` has them do.
+  { on = "home", until = "timeout 5 starmole ping server >/dev/null 2>&1; ping -c 1 -W 2 100.64.0.2" },
+  { on = "home", run = "starmole services server 2>&1", stdout_contains = "offers no services" },
+  { prepare_build = "scenarios/fixtures/native-starmole-managed" },
+  { run = "wrath apply -y $(cat /run/wrath-share/system) 2>&1 && test -L /etc/starmole/config.toml && test -f /etc/starmole/cert && echo managed", stdout_contains = "managed" },
+  { on = "home", until = "starmole services server | grep -qx wrath" },
+  { on = "home", until = "timeout 5 starmole ping server >/dev/null 2>&1; ping -c 1 -W 2 100.64.0.2" },
+  { on = "home", run = '''printf '{"verb":"hello"}\n' | timeout 30 starmole open --stdio server/wrath''', stdout_contains = '"apply"' },
+]
+timeout_secs = 900
