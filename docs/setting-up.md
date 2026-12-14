@@ -582,6 +582,30 @@ recipients = ["age1..."]          # the build server's key, and yours
 
 `wrath secret rekey` encrypts what's there again, to whoever the configuration says now.
 
+## Completion in your editor
+
+```sh
+wrath options --editor
+```
+
+Run in a configuration, this lets an editor complete its options, explain them and mark mistakes
+as you type. The editor needs a TOML language server, such as [taplo](https://taplo.tamasfe.dev).
+Each file gets a first line that names its schema:
+
+```toml
+#:schema ./.wrath-schema/config.json
+[system]
+hostname = "framework"
+```
+
+Commit that line. The schemas in `.wrath-schema` stay out of version control, so run the command
+again in a fresh checkout, or after adding a file. `wrath check` and `wrath update` keep them up to
+date with the options your grapes has. A file you include from elsewhere in the configuration can
+have the same line, with the path from where it is.
+
+Programs' own settings, such as `programs.git.settings`, aren't completed, since wrath passes them
+on as they are. It works the same for a project's `wrath.toml` and a home's `home.toml`.
+
 ## Checking before applying
 
 `wrath check` evaluates the configuration and reports every error with its file and line,

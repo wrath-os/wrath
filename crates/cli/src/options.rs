@@ -12,6 +12,21 @@ use crate::system::{self, ModuleOrder};
 /// the whole configuration, or a file whose options start at `prefix`, such as `users.john` for
 /// `users/john.toml`.
 pub fn schema(modules: &Path, kind: ConfigKind, prefix: Option<&str>) -> Result<ExitCode, String> {
+    let frame = prefix.is_none().then_some(kind);
+    let schema = schema_json(modules, kind, prefix, frame)?;
+    let text = serde_json::to_string_pretty(&schema).map_err(|e| e.to_string())?;
+    println!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The schema of the options under `prefix` in a `kind` of configuration, or of all of them, with
+/// the tables only a file of the configuration itself has when `frame` says which kind that is.
+pub fn schema_json(
+    modules: &Path,
+    kind: ConfigKind,
+    prefix: Option<&str>,
+    frame: Option<ConfigKind>,
+) -> Result<serde_json::Value, String> {
     let mut sources = Sources::default();
     let mut modules = system::load_modules(modules, &mut sources, ModuleOrder::Sorted)?;
     modules.retain(|module| module.configurations().contains(&kind));
@@ -23,20 +38,13 @@ pub fn schema(modules: &Path, kind: ConfigKind, prefix: Option<&str>) -> Result<
     for (path, spec) in options {
         schema.declare_at(&path, spec)?;
     }
-    let (root, frame) = match prefix {
-        Some(prefix) => {
-            let path = OptionPath::parse(prefix)?;
-            let spec = schema
-                .lookup(&path)
-                .ok_or_else(|| format!("there are no options under `{prefix}`"))?;
-            (spec, None)
-        }
-        None => (schema.root(), Some(kind)),
+    let root = match prefix {
+        Some(prefix) => schema
+            .lookup(&OptionPath::parse(prefix)?)
+            .ok_or_else(|| format!("there are no options under `{prefix}`"))?,
+        None => schema.root(),
     };
-    let text = serde_json::to_string_pretty(&crate::schema::document(root, frame))
-        .map_err(|e| e.to_string())?;
-    println!("{text}");
-    Ok(ExitCode::SUCCESS)
+    Ok(crate::schema::document(root, frame))
 }
 
 /// Prints every option under `prefix`, such as `services.nginx` or `users.john.programs`.

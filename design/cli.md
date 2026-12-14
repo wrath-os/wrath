@@ -207,19 +207,14 @@ With `[unlock]`, install enrolls the TPM, and the initrd can be unlocked over SS
   changes, is planned but not built.
 - `apply` asks before switching unless `-y`. Without a terminal, it refuses rather than
   guessing.
-- `wrath options --schema` prints the options as a JSON Schema, so an editor completes, checks
-  and explains the TOML as you write it. `--schema users.john` is the one for files in `users/`,
-  and `--project` the one for `wrath.toml`. With taplo, in the configuration's `.taplo.toml`:
-
-  ```toml
-  [[rule]]
-  include = ["system.toml", "services/*.toml", "roles/*.toml"]
-  schema.path = "./wrath.schema.json"
-
-  [[rule]]
-  include = ["users/*.toml"]
-  schema.path = "./users.schema.json"
-  ```
+- `wrath options --editor` has an editor complete, check and explain a configuration's TOML. It
+  writes the options as JSON Schemas to `.wrath-schema`, which version control leaves out, and
+  names each file's in its first line, `#:schema ./.wrath-schema/config.json`. An editor running a
+  TOML language server such as taplo reads them from there, wherever it was opened. Once set up,
+  `check` and `update` keep the schemas at what the configuration's grapes has. A fresh checkout
+  runs it again. Nothing is written for editors until it's asked for.
+- `wrath options --schema` prints a schema instead: of the whole configuration, of a file in
+  `users/` with `users.john`, or of `wrath.toml` with `--project`.
 
 - Each command is a call on a library, and later on a local daemon. The CLI, a GUI installer,
   editor plugins and a remote API all use the same calls.

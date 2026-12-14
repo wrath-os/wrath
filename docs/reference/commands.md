@@ -227,6 +227,7 @@ wrath options [OPTIONS] [PREFIX]
 
 - `[PREFIX]`: Only the options under this one, such as `services.nginx` or `users.john`
 - `--schema`: Print them as a JSON Schema for editors, of the whole configuration or of a file whose options start at the prefix, such as `users.john` for `users/john.toml`
+- `--editor`: Set editors up to complete, check and explain this configuration's files: write its schemas to `.wrath-schema` and name them in each file's first line. Needs an editor that runs a TOML language server, such as taplo
 - `--project`: The options of a project, `wrath.toml`, instead of a system's
 
 ## `wrath search`

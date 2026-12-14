@@ -28,6 +28,7 @@ mod checks;
 mod commands;
 mod config_from;
 mod edit;
+mod editor;
 mod environment;
 mod facts;
 mod fetch;
@@ -367,6 +368,11 @@ enum Command {
         /// options start at the prefix, such as `users.john` for `users/john.toml`
         #[arg(long)]
         schema: bool,
+        /// Set editors up to complete, check and explain this configuration's files: write its
+        /// schemas to `.wrath-schema` and name them in each file's first line. Needs an editor that
+        /// runs a TOML language server, such as taplo
+        #[arg(long, conflicts_with_all = ["schema", "project", "prefix"])]
+        editor: bool,
         /// The options of a project, `wrath.toml`, instead of a system's
         #[arg(long)]
         project: bool,
@@ -1162,7 +1168,11 @@ fn run() -> ExitCode {
         Command::Update {
             sources,
             list: false,
-        } => config().and_then(|config| lock(&config, &modules, Some(&sources))),
+        } => config().and_then(|config| {
+            let code = lock(&config, &modules, Some(&sources))?;
+            editor::refresh(&config, &modules);
+            Ok(code)
+        }),
         // What the lock pins, read without evaluating or fetching anything.
         Command::Update { list: true, .. } => config().and_then(|config| {
             let mut model = Model {
@@ -1179,11 +1189,19 @@ fn run() -> ExitCode {
                 generations::sources(&model)
             }
         }),
-        Command::Check => config().and_then(|config| check_config(&config, &modules)),
+        Command::Check => config().and_then(|config| {
+            let code = check_config(&config, &modules)?;
+            editor::refresh(&config, &modules);
+            Ok(code)
+        }),
+        Command::Options { editor: true, .. } => {
+            config().and_then(|config| editor::set_up(&config, &modules))
+        }
         Command::Options {
             prefix,
             schema,
             project,
+            ..
         } => {
             let kind = if project {
                 ConfigKind::Project

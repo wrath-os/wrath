@@ -627,6 +627,73 @@ fn check_pins_whats_new_and_with_locked_refuses_to() {
 }
 
 #[test]
+fn editors_are_set_up_once_and_kept_up_to_date() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |path: &str| dir.path().join(path);
+    let read = |path: &str| std::fs::read_to_string(at(path)).unwrap();
+    let config = dir.path().to_str().unwrap();
+    std::fs::create_dir(at("users")).unwrap();
+    std::fs::create_dir(at("services")).unwrap();
+    let system = "# A box.\n[system]\nhostname = \"box\"\n";
+    std::fs::write(at("system.toml"), system).unwrap();
+    std::fs::write(at("users/bo.toml"), "shell = \"zsh\"\n").unwrap();
+    let other = "#:schema ./mine.json\n";
+    std::fs::write(at("services/web.toml"), other).unwrap();
+
+    // Nothing is written for editors until it's asked for.
+    stdout(&wrath(&["-C", config, "check"]));
+    assert!(!at(".wrath-schema").exists());
+
+    let said = stdout(&wrath(&["-C", config, "options", "--editor"]));
+    assert!(
+        said.contains("services/web.toml names another schema"),
+        "{said}"
+    );
+    let marked = format!("#:schema ./.wrath-schema/config.json\n{system}");
+    assert_eq!(read("system.toml"), marked);
+    assert!(read("users/bo.toml").starts_with("#:schema ../.wrath-schema/user.json\n"));
+    assert_eq!(read("services/web.toml"), other);
+    assert_eq!(read(".wrath-schema/.gitignore"), "*\n");
+    let schema = |name: &str| -> serde_json::Value {
+        serde_json::from_str(&read(&format!(".wrath-schema/{name}"))).unwrap()
+    };
+    assert!(schema("config.json")["properties"]["services"].is_object());
+    assert!(schema("user.json")["properties"]["shell"].is_object());
+
+    // Again changes nothing, and `check` writes schemas that are behind.
+    stdout(&wrath(&["-C", config, "options", "--editor"]));
+    assert_eq!(read("system.toml"), marked);
+    std::fs::write(at(".wrath-schema/user.json"), "{}").unwrap();
+    stdout(&wrath(&["-C", config, "check"]));
+    assert!(schema("user.json")["properties"]["shell"].is_object());
+}
+
+#[test]
+fn editors_are_set_up_for_a_project_and_a_home_too() {
+    for (file, option) in [("wrath.toml", "services"), ("home.toml", "programs")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(file);
+        std::fs::write(&path, "packages = [\"jq\"]\n").unwrap();
+        stdout(&wrath(&[
+            "-C",
+            dir.path().to_str().unwrap(),
+            "options",
+            "--editor",
+        ]));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.starts_with("#:schema ./.wrath-schema/config.json\n"),
+            "{text}"
+        );
+        let schema = std::fs::read_to_string(dir.path().join(".wrath-schema/config.json")).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+        for key in [option, "packages", "caches"] {
+            assert!(schema["properties"][key].is_object(), "{file}: {key}");
+        }
+    }
+}
+
+#[test]
 fn the_reference_pages_say_what_the_code_does() {
     let output = wrath(&["dev", "docs", "--check"]);
     assert!(
