@@ -29,9 +29,9 @@ pub fn schema(modules: &Path, kind: ConfigKind, prefix: Option<&str>) -> Result<
             let spec = schema
                 .lookup(&path)
                 .ok_or_else(|| format!("there are no options under `{prefix}`"))?;
-            (spec, false)
+            (spec, None)
         }
-        None => (schema.root(), true),
+        None => (schema.root(), Some(kind)),
     };
     let text = serde_json::to_string_pretty(&crate::schema::document(root, frame))
         .map_err(|e| e.to_string())?;
