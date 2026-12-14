@@ -61,6 +61,15 @@ wrath kube bootstrap --from before && kubectl --kubeconfig /run/kubernetes/admin
   { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get node solo | grep -w Ready" },
   # Pods go on while what runs them restarts.
   { run = "systemctl restart containerd kubelet && kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get pod web -o jsonpath='{.status.phase} {.status.containerStatuses[0].restartCount}'", stdout_contains = "Running 0" },
+  # The proxy keeps the services it finds in the kernel, each time it starts. It looks again once
+  # an hour by itself.
+  { run = '''
+for _ in 1 2; do
+  systemctl restart kube-proxy
+  until curl -sf -o /dev/null http://127.0.0.1:10256/healthz; do sleep 1; done
+  sleep 5; curl -sk -m 5 -o /dev/null -w '%{http_code} ' https://10.96.0.1/api
+done; true
+''', stdout_contains = "401 401" },
   # Asked again with nothing to replace, no certificate is.
   { run = "before=$(cat /var/lib/kubernetes/pki/*.crt | sha256sum); wrath kube prepare --restart; [ \"$before\" = \"$(cat /var/lib/kubernetes/pki/*.crt | sha256sum)\" ] && echo kept", stdout_contains = "kept" },
   # One that's due is, and what uses it starts again by itself, and nothing else does.
