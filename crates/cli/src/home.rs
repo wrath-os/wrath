@@ -632,7 +632,22 @@ fn switch(
         Err(e) => crate::style::warning(&e),
     }
     services(before.map(|model| entry(model, user)), entry(after, user));
+    tell_programs(before, after, user);
     Ok(number)
+}
+
+/// Tells programs running in the session about the files that changed in the home, as each says
+/// it reads them again. Models that don't read back, as from an older wrath, tell nothing.
+fn tell_programs(before: Option<&Value>, after: &Value, user: &str) {
+    let read = |model: &Value| Model::from_json(&model.to_string()).ok();
+    let (Some(before), Some(after)) = (before.and_then(read), read(after)) else {
+        return;
+    };
+    let due = crate::reload::due(&before, &after, user);
+    let uid = rustix::process::getuid().as_raw();
+    for failed in crate::reload::tell(user, uid, &due, false) {
+        crate::style::warning(&failed);
+    }
 }
 
 /// Tells the user's service manager about the home's units: it reloads them, stops those gone,

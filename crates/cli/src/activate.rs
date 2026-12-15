@@ -1233,9 +1233,9 @@ fn user_unit_changes(before: &Model, after: &Model) -> (Vec<String>, Vec<String>
     (added, dropped)
 }
 
-/// The names of the users whose service managers `listing` shows running, as
+/// The names and uids of the users whose service managers `listing` shows running, as
 /// `systemctl list-units --plain 'user@*.service'` prints them, by their uid in `passwd`.
-fn running_users(listing: &str, passwd: &str) -> Vec<String> {
+fn running_users(listing: &str, passwd: &str) -> Vec<(String, u32)> {
     let names: BTreeMap<&str, &str> = passwd
         .lines()
         .filter_map(|line| {
@@ -1248,14 +1248,15 @@ fn running_users(listing: &str, passwd: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.split_whitespace().next()?.strip_prefix("user@"))
         .filter_map(|unit| unit.strip_suffix(".service"))
-        .filter_map(|uid| names.get(uid).map(|name| (*name).to_owned()))
+        .filter_map(|uid| Some(((*names.get(uid)?).to_owned(), uid.parse().ok()?)))
         .collect()
 }
 
 /// Brings the service managers of users logged in to the new generation: each reloads, starts the
 /// user units newly enabled for a target it has reached, such as a shell for the graphical session,
-/// and stops those no longer enabled. A user's session going wrong doesn't fail the switch, so
-/// failures are warnings.
+/// and stops those no longer enabled. Programs running in the session are told of changed files
+/// in the home that say how. A user's session going wrong doesn't fail the switch, so failures
+/// are warnings.
 fn switch_user_managers(root: &Path, before: &Model, after: &Model) {
     let (added, dropped) = user_unit_changes(before, after);
     let listing = Command::new("systemctl")
@@ -1271,7 +1272,7 @@ fn switch_user_managers(root: &Path, before: &Model, after: &Model) {
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
         .unwrap_or_default();
     let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap_or_default();
-    for user in running_users(&listing, &passwd) {
+    for (user, uid) in running_users(&listing, &passwd) {
         let manager = format!("{user}@");
         let user_systemctl = |args: &[&str]| {
             Command::new("systemctl")
@@ -1297,6 +1298,10 @@ fn switch_user_managers(root: &Path, before: &Model, after: &Model) {
             if reached {
                 warn(&format!("start {unit}"), &["start", "--no-block", unit]);
             }
+        }
+        let due = crate::reload::due(before, after, &user);
+        for failed in crate::reload::tell(&user, uid, &due, true) {
+            eprintln!("wrath: {user}'s session: {failed}");
         }
     }
 }
@@ -2601,7 +2606,7 @@ mod tests {
                        user@1001.service loaded active running User Manager for UID 1001\n";
         let passwd = "root:x:0:0::/root:/bin/sh\ndemo:x:1000:100::/home/demo:/bin/sh\n";
         // A uid with no account, as for a user gone since, is left out.
-        assert_eq!(running_users(listing, passwd), ["demo"]);
+        assert_eq!(running_users(listing, passwd), [("demo".to_owned(), 1000)]);
     }
 
     #[test]

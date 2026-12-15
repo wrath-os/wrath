@@ -1,0 +1,3 @@
+[files."~/.config/app/config"]
+text = "two\n"
+reload = ["sh", "-c", "cat \"$HOME/.config/app/config\" >> \"$HOME/reloaded\""]

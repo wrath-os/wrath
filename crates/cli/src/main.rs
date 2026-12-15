@@ -53,6 +53,7 @@ mod platforms;
 mod project;
 mod recovery;
 mod reference;
+mod reload;
 mod roots;
 mod run;
 mod schema;

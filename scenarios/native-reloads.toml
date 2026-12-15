@@ -1,0 +1,17 @@
+title = "a program running in a user's session is told when a file it reads changes"
+
+[vm]
+config = "scenarios/fixtures/native-reloads"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "systemctl start user@$(id -u john).service && echo up", stdout_contains = "up" },
+  # Nothing is told when a file is first written: whatever reads it starts after.
+  { run = "test -e /home/john/reloaded || echo untold", stdout_contains = "untold" },
+  { apply_config = "scenarios/fixtures/native-reloads-changed" },
+  { run = "for i in $(seq 50); do test -s /home/john/reloaded && break; sleep 0.1; done; cat /home/john/reloaded; stat -c %U /home/john/reloaded", stdout_contains = "two\njohn" },
+  # Without a change to the file, nothing runs again.
+  { apply_config = "scenarios/fixtures/native-reloads-changed" },
+  { run = "sleep 1; wc -l < /home/john/reloaded", stdout_contains = "1" },
+]
+timeout_secs = 600
