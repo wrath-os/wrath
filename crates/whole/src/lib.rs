@@ -7,6 +7,11 @@
 //! Everything in this workspace writes through this module, and `clippy.toml` refuses the plain
 //! calls. What's still being made, or is thrown away after, says so by using [`draft`].
 
+#![cfg_attr(
+    test,
+    allow(clippy::disallowed_methods, reason = "tests lose no power")
+)]
+
 use std::fs::{self, File, Permissions};
 use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown, symlink};

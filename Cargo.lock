@@ -3358,6 +3358,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "ureq",
  "wrath-starlark",
+ "wrath-whole",
  "zip",
  "zstd",
 ]
@@ -3442,6 +3443,14 @@ dependencies = [
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
  "wrath-eval",
+]
+
+[[package]]
+name = "wrath-whole"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]

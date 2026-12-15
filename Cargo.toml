@@ -31,6 +31,7 @@ wrath-check = { path = "crates/check" }
 wrath-eval = { path = "crates/eval" }
 wrath-model = { path = "crates/model" }
 wrath-starlark = { path = "crates/starlark" }
+wrath-whole = { path = "crates/whole" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

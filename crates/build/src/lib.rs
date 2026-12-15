@@ -42,7 +42,7 @@ pub mod uki;
 pub mod untrusted;
 pub mod upstream;
 pub mod view;
-pub mod whole;
+pub use wrath_whole as whole;
 
 #[cfg(test)]
 mod sim;

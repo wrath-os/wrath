@@ -1,0 +1,19 @@
+[package]
+name = "wrath-whole"
+description = "Writing files so that what has a name is whole on the disk, through a power cut"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "wrath_whole"
+
+[dependencies]
+rustix = { version = "1.1", features = ["fs", "process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
