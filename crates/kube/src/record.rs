@@ -20,6 +20,17 @@ pub enum Part {
     Worker,
 }
 
+impl Part {
+    /// The part the configuration gives this node.
+    pub fn of(input: &Input) -> Self {
+        if input.control_plane {
+            Self::ControlPlane
+        } else {
+            Self::Worker
+        }
+    }
+}
+
 /// Where a node's record came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -57,11 +68,7 @@ impl Membership {
     pub fn from_configuration(input: &Input, name: &str, address: &str, ca: &str) -> Self {
         Self {
             cluster: input.cluster.clone(),
-            part: if input.control_plane {
-                Part::ControlPlane
-            } else {
-                Part::Worker
-            },
+            part: Part::of(input),
             name: name.to_owned(),
             address: address.to_owned(),
             control_planes: input.control_planes.clone(),

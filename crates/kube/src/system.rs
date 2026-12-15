@@ -72,6 +72,11 @@ pub fn active(unit: &str) -> bool {
     output("systemctl", &["-q", "is-active", unit]).is_ok()
 }
 
+/// Whether `unit` failed.
+pub fn failed(unit: &str) -> bool {
+    output("systemctl", &["-q", "is-failed", unit]).is_ok()
+}
+
 /// Now, as the cluster writes times down, to the second.
 pub fn now_text() -> String {
     let now = time::OffsetDateTime::now_utc();

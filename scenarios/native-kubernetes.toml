@@ -15,6 +15,8 @@ steps = [
   # The node says how it is, for the agent and the console, and here.
   { until = "wrath status 2>/dev/null | grep 'kubernetes: ready, 1 of 1 control planes up'" },
   { run = "printf '{\"verb\":\"get\",\"kind\":\"kubernetes\"}\\n' | wrath agent | head -n 1", stdout_contains = '"healthy":true' },
+  # In the fields every kind of cluster has.
+  { run = "wrath kube status --json | jq -c '[.kind, .cluster, .part, .votes, .leader, .sees]'", stdout_contains = '["kubernetes","solo","control-plane",true,"solo",["solo"]]' },
   # Two pods and a service before one of them. The pause image holds no programs, so they run the
   # machine's, from its store.
   { run = '''

@@ -113,7 +113,7 @@ fn wrong(record: &Membership, api: &Api) -> Vec<String> {
 }
 
 /// The members whose etcd is out of space.
-fn out_of_space(etcd: &Etcd, members: &[Member]) -> Vec<String> {
+pub fn out_of_space(etcd: &Etcd, members: &[Member]) -> Vec<String> {
     let alarms = etcd.json(&["alarm", "list"]).unwrap_or_default();
     let alarms = alarms["alarms"].as_array().into_iter().flatten();
     alarms

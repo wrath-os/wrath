@@ -20,6 +20,7 @@ mod leaving;
 mod paths;
 mod pki;
 mod record;
+mod report;
 mod system;
 mod turns;
 mod upgrade;
@@ -138,6 +139,16 @@ enum Verb {
     /// Save the cluster's state in /var/lib/kubernetes/snapshots
     Snapshot { name: Option<String> },
     /// Make a new cluster, starting here, or bring one back from a snapshot
+    /// Show this node, and from a control plane etcd's members and the cluster's nodes.
+    Status {
+        /// The fields the agent reads, as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Keep what the agent and the console say of this node.
+    Report,
+    /// Print which cluster this machine is in, and as what, as JSON.
+    Membership,
     Bootstrap {
         /// The snapshot to start from, by name
         #[arg(long, value_name = "NAME")]
@@ -210,6 +221,9 @@ fn main() -> ExitCode {
             Verb::Health { wait } => health::health(&layout, &input, wait)?,
             Verb::Compare => data::compare(&layout)?,
             Verb::Snapshot { name } => data::snapshot(&layout, name, data::kept())?,
+            Verb::Status { json } => report::status(&layout, &input, json)?,
+            Verb::Report => report::report(&layout, &input)?,
+            Verb::Membership => report::membership(&layout, &input)?,
             Verb::Bootstrap { from } => data::bootstrap(&layout, from.as_deref())?,
         };
         if !said.is_empty() {
