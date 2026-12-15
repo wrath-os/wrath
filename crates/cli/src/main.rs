@@ -165,7 +165,8 @@ enum Command {
         /// Switch without asking first
         #[arg(short, long)]
         yes: bool,
-        /// Keep watching: try each save, by itself when it only changes settings, until Ctrl-C
+        /// Keep watching: try each save, by itself when it only changes settings (for a home, its
+        /// files), until Ctrl-C
         #[arg(long, conflicts_with_all = ["system", "yes", "boot"])]
         watch: bool,
         /// Make it the system booted next, without switching to it now
@@ -2567,13 +2568,20 @@ fn on_host(
     host::apply(&config, model, &remote, how, yes)
 }
 
-/// Watches the configuration and tries each save on this machine, or `host`.
+/// Watches the configuration and tries each save on this machine, or `host`, or applies it when
+/// it's a home.
 fn watching(
     host: Option<&str>,
     config: &impl Fn() -> Result<PathBuf, String>,
     modules: &Path,
 ) -> Result<ExitCode, String> {
     let config = config()?;
+    if is_home(&config) {
+        if host.is_some() {
+            return Err("a home is watched where it's applied, without `--host`".into());
+        }
+        return home::watch(&config, || model_as(&config, modules, role(&config)));
+    }
     match host {
         Some(host) => {
             let remote = host::Remote::new(host)?.quietly();

@@ -47,7 +47,7 @@ wrath apply [OPTIONS] [SYSTEM]
 - `[SYSTEM]`: A system that is already built, such as one `build` made for this machine elsewhere
 - `--host <NAME>`: Build here and switch another machine, reached through starmole or `ssh NAME`
 - `-y, --yes`: Switch without asking first
-- `--watch`: Keep watching: try each save, by itself when it only changes settings, until Ctrl-C
+- `--watch`: Keep watching: try each save, by itself when it only changes settings (for a home, its files), until Ctrl-C
 - `--boot`: Make it the system booted next, without switching to it now
 - `--automatic`: Upgrade from what the system follows, as `updates.switch` says, and keep how it went; what `wrath-upgrade.timer` runs
 - `--no-guards`: Switch without asking the modules that have a say first, such as Kubernetes, which waits for other nodes

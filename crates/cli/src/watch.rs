@@ -3,6 +3,7 @@
 //! Nothing becomes a generation until it's kept: stopping asks whether to keep what runs, and a
 //! watcher that dies leaves a trial that switches back on its own.
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -80,34 +81,49 @@ pub fn watch(
     machine: Machine<'_>,
     evaluate: impl Fn() -> Option<Model>,
 ) -> Result<ExitCode, String> {
-    let stopping = Arc::new(AtomicBool::new(false));
-    let flag = stopping.clone();
-    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
-        .map_err(|e| format!("cannot watch for Ctrl-C: {e}"))?;
-    let mut watching = Watching {
+    let watching = RefCell::new(Watching {
         config,
         running: machine.running()?,
         machine,
         tried: None,
-    };
+    });
     println!(
         "watching {}: a save that only changes settings is tried at once, anything more asks \
          first; Ctrl-C stops",
         config.display()
     );
+    saves(
+        config,
+        || watching.borrow_mut().save(&evaluate),
+        || {
+            let mut watching = watching.borrow_mut();
+            if watching.tried.is_some_and(|at| at.elapsed() > BEAT) {
+                watching.beat();
+            }
+        },
+    )?;
+    watching.into_inner().stop()
+}
+
+/// Calls `save` now and after each save in `config`, and `idle` between, until Ctrl-C.
+pub fn saves(config: &Path, mut save: impl FnMut(), mut idle: impl FnMut()) -> Result<(), String> {
+    let stopping = Arc::new(AtomicBool::new(false));
+    let flag = stopping.clone();
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
+        .map_err(|e| format!("cannot watch for Ctrl-C: {e}"))?;
     let mut seen = fingerprint(config);
-    watching.save(&evaluate);
+    save();
     while !stopping.load(Ordering::SeqCst) {
         std::thread::sleep(POLL);
         let now = fingerprint(config);
         if now != seen {
             seen = now;
-            watching.save(&evaluate);
-        } else if watching.tried.is_some_and(|at| at.elapsed() > BEAT) {
-            watching.beat();
+            save();
+        } else {
+            idle();
         }
     }
-    watching.stop()
+    Ok(())
 }
 
 impl Watching<'_> {

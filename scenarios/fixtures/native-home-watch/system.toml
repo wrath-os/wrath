@@ -1,0 +1,9 @@
+# A machine where people in `users` keep homes of their own, stored through the agent.
+[system]
+hostname = "native-home-watch"
+
+[networking]
+dhcp = true
+
+[agent]
+allow = [{ from = "local-group:users", verbs = ["provide", "store"] }]

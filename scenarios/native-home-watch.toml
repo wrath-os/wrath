@@ -1,0 +1,26 @@
+title = "a watched home applies each save of its files, and keeps only what it's told to"
+
+[vm]
+config = "scenarios/fixtures/native-home-watch"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = '''useradd -m -s /bin/sh -u 1000 -g users ada && loginctl enable-linger ada && mkdir -p /home/ada/.config/wrath && cat > /home/ada/.config/wrath/home.toml <<'END'
+[files."~/.config/app/config"]
+text = "one\n"
+reload = ["sh", "-c", "cat \"$HOME/.config/app/config\" >> \"$HOME/reloaded\""]
+END
+chown -R ada:users /home/ada/.config && echo ready''', stdout_contains = "ready" },
+  { run_as = "ada", run = "cd && wrath --source grapes=/run/system/grapes apply -y 2>&1 | tail -1", stdout_contains = "home generation 1 is current" },
+  # The watch has a terminal of its own, which answers what's written to /run/answer.
+  { run = '''mkfifo /run/answer && systemd-run --quiet --unit=answers --setenv=PATH sh -c "exec sleep infinity > /run/answer" && systemd-run --quiet --unit=home-watch-1 --collect --setenv=PATH --uid=ada --gid=users -p WorkingDirectory=/home/ada --setenv=HOME=/home/ada --setenv=USER=ada --setenv=XDG_RUNTIME_DIR=/run/user/1000 -p StandardInput=file:/run/answer script -qfc "wrath --source grapes=/run/system/grapes apply --watch" /home/ada/watch.log && for i in $(seq 100); do grep -q "nothing to change" /home/ada/watch.log 2>/dev/null && break; sleep 0.2; done; grep -o "watching .*" /home/ada/watch.log | head -1''', stdout_contains = "watching /home/ada/.config/wrath" },
+  # A save that only changes a file applies by itself, and the program reading it is told.
+  { run = '''sed -i 's/one/two/' /home/ada/.config/wrath/home.toml && for i in $(seq 100); do test -s /home/ada/reloaded && break; sleep 0.2; done; grep -o "applied as home generation 2" /home/ada/watch.log; cat /home/ada/.config/app/config /home/ada/reloaded''', stdout_contains = "applied as home generation 2\ntwo\ntwo" },
+  { run = '''sed -i 's/two/three/' /home/ada/.config/wrath/home.toml && for i in $(seq 100); do grep -q "generation 3" /home/ada/watch.log && break; sleep 0.2; done; cat /home/ada/.config/app/config''', stdout_contains = "three" },
+  # Kept, only the last generation the watch made stays.
+  { run = '''pkill -INT -u ada -x wrath && for i in $(seq 50); do grep -q "keep what runs" /home/ada/watch.log && break; sleep 0.2; done; printf y > /run/answer; for i in $(seq 50); do pgrep -u ada -x wrath >/dev/null || break; sleep 0.2; done; ls /home/ada/.local/state/wrath/home/generations | tr '\n' ' '; readlink /home/ada/.local/state/wrath/home/current''', stdout_contains = "1 3 generations/3" },
+  # Not kept, the home goes back to where the watch began.
+  { run = ''': > /home/ada/watch.log && systemd-run --quiet --unit=home-watch-2 --collect --setenv=PATH --uid=ada --gid=users -p WorkingDirectory=/home/ada --setenv=HOME=/home/ada --setenv=USER=ada --setenv=XDG_RUNTIME_DIR=/run/user/1000 -p StandardInput=file:/run/answer script -qfc "wrath --source grapes=/run/system/grapes apply --watch" /home/ada/watch.log && for i in $(seq 100); do grep -q "nothing to change" /home/ada/watch.log 2>/dev/null && break; sleep 0.2; done; sed -i 's/three/four/' /home/ada/.config/wrath/home.toml && for i in $(seq 100); do grep -q "generation 4" /home/ada/watch.log && break; sleep 0.2; done; cat /home/ada/.config/app/config''', stdout_contains = "four" },
+  { run = '''pkill -INT -u ada -x wrath && for i in $(seq 50); do grep -q "keep what runs" /home/ada/watch.log && break; sleep 0.2; done; printf n > /run/answer; for i in $(seq 50); do pgrep -u ada -x wrath >/dev/null || break; sleep 0.2; done; ls /home/ada/.local/state/wrath/home/generations | tr '\n' ' '; readlink /home/ada/.local/state/wrath/home/current; cat /home/ada/.config/app/config''', stdout_contains = "1 3 generations/3\nthree" },
+]
+timeout_secs = 900

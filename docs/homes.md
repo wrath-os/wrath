@@ -78,6 +78,12 @@ A home has the same verbs as the system:
 
 `try` and `--boot` are for the system; a home switches with `apply`.
 
+`wrath apply --watch` follows your edits: a save that only changes files applies at once, and
+programs that read them again on a reload or a signal are told. Anything more, a package, a
+service, a secret, shows the plan and asks first. Ctrl-C asks whether to keep what runs; if not,
+the home goes back to the generation it had when watching began. Either way, only the
+generation you keep stays in `wrath history`.
+
 ## Where things go
 
 Each apply makes a generation, linked under `~/.local/state/wrath/home/generations`, with

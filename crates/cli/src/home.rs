@@ -191,17 +191,119 @@ pub fn apply(config: &Path, model: &Model, yes: bool) -> Result<ExitCode, String
     if !crate::generations::confirmed(yes, "switch to it?")? {
         return Ok(ExitCode::FAILURE);
     }
+    let number = make_current(config, &here, model, &after)?;
+    println!("home generation {number} is current");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Builds the next generation of the home from `model`, shown as `after`, and switches to it.
+/// Returns its number.
+fn make_current(config: &Path, here: &Here, model: &Model, after: &Value) -> Result<u64, String> {
     let link = build(
         config,
         model,
         &to_value(model)?,
-        &after,
+        after,
         &here.user,
         &here.state,
     )?;
-    let number = switch(&here.state, &link, &here.user, here.before.as_ref(), &after)?;
-    println!("home generation {number} is current");
+    switch(&here.state, &link, &here.user, here.before.as_ref(), after)
+}
+
+/// `apply --watch` for a home: applies each save of `config`, evaluated by `evaluate`, by itself
+/// when it only changes files and after asking otherwise, until Ctrl-C. Stopping asks whether to
+/// keep what runs, or else switches back to the generation in use when watching began; the
+/// generations made on the way are let go either way.
+pub fn watch(config: &Path, evaluate: impl Fn() -> Option<Model>) -> Result<ExitCode, String> {
+    let state = state()?;
+    let began = current(&state).map(|(number, _)| number);
+    let mut made = Vec::new();
+    println!(
+        "watching {}: a save that only changes files is applied at once, anything more asks \
+         first; Ctrl-C stops",
+        config.display()
+    );
+    let save = || match evaluate().map(|model| offer(config, model)) {
+        Some(Ok(number)) => made.extend(number),
+        Some(Err(message)) => {
+            crate::style::error(&message);
+            println!("waiting for the next save");
+        }
+        None => println!("waiting for the next save"),
+    };
+    crate::watch::saves(config, save, || {})?;
+    println!();
+    let Some(&last) = made.last() else {
+        println!("stopped watching");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let kept = match began {
+        None => {
+            println!("it's the home's first generation, so it stays");
+            Some(last)
+        }
+        Some(began) => {
+            if crate::generations::confirmed(false, "keep what runs as a generation?")? {
+                Some(last)
+            } else {
+                switch_to(config, began)?;
+                None
+            }
+        }
+    };
+    for number in made.iter().filter(|number| Some(**number) != kept) {
+        let link = state.join("generations").join(number.to_string());
+        if let Err(e) = fs::remove_file(&link) {
+            crate::style::warning(&at(&link, e));
+        }
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Applies one save of a watched home, shown as a plan, by itself when it only changes files and
+/// otherwise after asking. Returns the generation it made, if it made one.
+fn offer(config: &Path, model: Model) -> Result<Option<u64>, String> {
+    let model = &crate::generations::locked(config, model)?;
+    let here = Here::find(config)?;
+    let after = shown_value(model)?;
+    if !show(&here, model, &after)? {
+        return Ok(None);
+    }
+    let by_itself = here
+        .before
+        .as_ref()
+        .is_some_and(|before| only_files(before, &after, &here.user));
+    if !by_itself && !crate::generations::confirmed(false, "more than files changed; apply it?")? {
+        println!("not applied");
+        return Ok(None);
+    }
+    let number = make_current(config, &here, model, &after)?;
+    println!("applied as home generation {number}");
+    Ok(Some(number))
+}
+
+/// Whether going from the home model `before` to `after` changes nothing but `user`'s files and
+/// how programs read them again, which a watch applies without asking. The options a save
+/// changes are left out, since anything they do shows elsewhere in the model.
+fn only_files(before: &Value, after: &Value, user: &str) -> bool {
+    let rest = |model: &Value| {
+        let mut model = model.clone();
+        if let Some(home) = model
+            .get_mut("homes")
+            .and_then(|homes| homes.get_mut(user))
+            .and_then(Value::as_object_mut)
+        {
+            home.remove("files");
+            home.remove("templates");
+        }
+        if let Some(fields) = model.as_object_mut() {
+            for field in ["options", "reloads", "setting_files"] {
+                fields.remove(field);
+            }
+        }
+        model
+    };
+    rest(before) == rest(after)
 }
 
 /// Which home generation is in use, and what it has.
@@ -242,26 +344,34 @@ pub fn history(config: &Path) -> Result<ExitCode, String> {
 
 /// Switches the home back to generation `to`, or the one before the one in use.
 pub fn rollback(config: &Path, to: Option<u32>) -> Result<ExitCode, String> {
-    let here = Here::find(config)?;
-    let all = generations(&here.state);
-    let now = current(&here.state).map(|(number, _)| number);
     let to = match to {
         Some(to) => u64::from(to),
-        None => *all
-            .keys()
-            .rev()
-            .find(|number| now.is_some_and(|now| **number < now))
-            .ok_or("there's no home generation before this one to go back to")?,
+        None => {
+            let state = state()?;
+            let now = current(&state).map(|(number, _)| number);
+            *generations(&state)
+                .keys()
+                .rev()
+                .find(|number| now.is_some_and(|now| **number < now))
+                .ok_or("there's no home generation before this one to go back to")?
+        }
     };
-    let path = all
-        .get(&to)
+    switch_to(config, to)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Switches the home to its generation `to`.
+fn switch_to(config: &Path, to: u64) -> Result<(), String> {
+    let here = Here::find(config)?;
+    let path = generations(&here.state)
+        .remove(&to)
         .ok_or_else(|| format!("there's no home generation {to}; `wrath history` lists them"))?;
     let after =
-        model_at(path).ok_or_else(|| format!("home generation {to} is no longer in the store"))?;
+        model_at(&path).ok_or_else(|| format!("home generation {to} is no longer in the store"))?;
     let link = here.state.join("generations").join(to.to_string());
     switch(&here.state, &link, &here.user, here.before.as_ref(), &after)?;
     println!("home generation {to} is current");
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 /// How the sources a home is built from move between the model `before` and the one `after`, as
@@ -747,6 +857,27 @@ fn at(path: &Path, e: std::io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_that_only_changes_files_applies_by_itself() {
+        let model = |files: Value, packages: Value, secrets: Value| {
+            json!({
+                "homes": {"john": {"packages": packages, "files": files}},
+                "secrets": secrets,
+                "reloads": {"~john/.config/a": "watched"},
+                "options": {"files": files},
+            })
+        };
+        let before = model(json!({"~/.a": "1"}), json!(["jq"]), json!({}));
+        let files = json!({"~/.a": "2", "~/.b": "3"});
+        let mut after = model(files.clone(), json!(["jq"]), json!({}));
+        after["reloads"] = json!({});
+        assert!(only_files(&before, &after, "john"));
+        let packages = model(files.clone(), json!(["jq", "helix"]), json!({}));
+        assert!(!only_files(&before, &packages, "john"));
+        let secrets = model(files, json!(["jq"]), json!({"token": {}}));
+        assert!(!only_files(&before, &secrets, "john"));
+    }
 
     #[test]
     fn a_plan_says_what_changes_in_the_home_and_when() {
