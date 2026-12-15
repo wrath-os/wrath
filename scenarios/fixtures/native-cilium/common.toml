@@ -1,11 +1,12 @@
 # What the machines of the cluster with Cilium have besides the cluster: no network of wrath's own
-# between pods, the ports Cilium's nodes talk to each other on, and a second NIC with a way out, as
-# its images come from a registry.
+# between pods and no kube-proxy, the ports Cilium's nodes talk to each other on, and a second NIC
+# with a way out, as its images come from a registry.
 packages = ["cilium-cli", "curl"]
 
 [services.kubernetes]
 version = { value = "1.37", force = "the newest" }
 network = "none"
+services = "none"
 workloads = true
 
 [networking.networks.out]

@@ -364,9 +364,19 @@ kubectl label namespace web pod-security.kubernetes.io/enforce=restricted
 ## The network between pods
 
 `network = "flannel"`, the default, carries pods' packets between nodes in VXLAN. On a network that
-isn't yours, `tunnel = "wireguard"` encrypts them. `network = "none"` leaves it out, along with
-kube-proxy, for one you install in the cluster, such as Cilium. The firewall then also accepts what
-the kernel hands to a proxy on the node, which such networks put between pods.
+isn't yours, `tunnel = "wireguard"` encrypts them. `network = "none"` leaves it out, for one you
+install in the cluster, such as Cilium. The firewall then also accepts what the kernel hands to a
+proxy on the node, which such networks put between pods.
+
+kube-proxy gives services their addresses on each node, whichever network you have.
+`services = "none"` leaves it out, for a network that does that itself, such as Cilium with
+`kubeProxyReplacement=true`:
+
+```toml
+[services.kubernetes]
+network = "none"
+services = "none"
+```
 
 On each node, DNS for pods and the way to the API are local: a node finds a control plane that
 answers by itself, so the cluster needs no load balancer or shared address.
