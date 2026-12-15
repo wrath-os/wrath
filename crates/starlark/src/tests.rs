@@ -142,6 +142,58 @@ module(name = "typo", options = {}, render = render)
 }
 
 #[test]
+fn a_file_says_how_running_programs_read_it_again() {
+    let evaluation = run(r#"
+def render(ctx: Context):
+    ctx.file("/etc/xdg/foot/foot.ini", "x\n", reload = "watched")
+    ctx.file("~/.config/niri/config.kdl", "x\n", user = "john", reload = "watched")
+    ctx.file("~/.config/mako/config", "x\n", user = "john", reload = ["makoctl", "reload"])
+    ctx.file("~/.config/kitty/kitty.conf", "x\n", user = "john",
+             reload = {"signal": "USR1", "program": "kitty"})
+    ctx.file("~/.config/bat/config", "x\n", user = "john")
+
+module(name = "desktop", options = {}, render = render)
+"#)
+    .unwrap();
+
+    let reloads = &output_of(&evaluation, "desktop").reloads;
+    let shown: Vec<String> = reloads
+        .iter()
+        .map(|(path, reload)| format!("{path}: {}", reload.describe()))
+        .collect();
+    insta::assert_snapshot!(shown.join("\n"), @"
+    /etc/xdg/foot/foot.ini: read again on its own
+    ~john/.config/kitty/kitty.conf: read again when kitty gets SIGUSR1
+    ~john/.config/mako/config: read again with `makoctl reload`
+    ~john/.config/niri/config.kdl: read again on its own
+    ");
+}
+
+#[test]
+fn a_reload_is_a_way_programs_read_files_again() {
+    let error_of = |call: &str| {
+        run(&format!(
+            "def render(ctx: Context):\n    {call}\n\n\
+             module(name = \"m\", options = {{}}, render = render)\n"
+        ))
+        .unwrap_err()
+    };
+
+    let system = error_of(r#"ctx.file("/etc/mako", "x", reload = ["makoctl", "reload"])"#);
+    assert!(system.contains("runs in a user's session"), "{system}");
+    let word = error_of(r#"ctx.file("~/.a", "x", user = "j", reload = "sometimes")"#);
+    assert!(word.contains("`\"watched\"`"), "{word}");
+    let empty = error_of(r#"ctx.file("~/.a", "x", user = "j", reload = [])"#);
+    assert!(empty.contains("an empty command"), "{empty}");
+    let signal = error_of(
+        r#"ctx.file("~/.a", "x", user = "j", reload = {"signal": "KILL", "program": "a"})"#,
+    );
+    assert!(signal.contains("HUP, USR1 or USR2"), "{signal}");
+    let program = error_of(r#"ctx.file("~/.a", "x", user = "j", reload = {"signal": "USR1"})"#);
+    assert!(program.contains("`program`"), "{program}");
+}
+
+#[test]
 fn values_read_are_copies() {
     let evaluation = run(r#"
 def render(ctx: Context):

@@ -12,7 +12,7 @@ mod read;
 use std::collections::{BTreeMap, BTreeSet};
 
 use wrath_eval::{
-    Evaluation, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper, formats,
+    Evaluation, Reload, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper, formats,
 };
 
 pub use configuration::Configuration;
@@ -52,6 +52,8 @@ pub struct Model {
     /// Programs' own settings, which a bad edit can't lock anyone out with, so watching applies
     /// changes to them without asking, by path as plans show them.
     pub setting_files: BTreeSet<String>,
+    /// How running programs pick up changes to the files they read, by path as plans show them.
+    pub reloads: BTreeMap<String, Reload>,
     /// Packages whose units, users, tmpfiles, udev rules and D-Bus services join the system.
     pub service_packages: BTreeSet<String>,
     /// Units the service packages ship that the system enables, with the targets that want each,
@@ -265,6 +267,7 @@ impl Model {
             model.templates.extend(output.templates.clone());
             model.next_login.extend(output.next_login.clone());
             model.setting_files.extend(output.setting_files.clone());
+            model.reloads.extend(output.reloads.clone());
             model
                 .service_packages
                 .extend(output.service_packages.clone());
@@ -530,8 +533,8 @@ impl Model {
                 Value::List(self.machine.iter().cloned().map(Value::Str).collect()),
             ),
         ]);
-        // Settings, commands, guards, caches, and a platform other than wrath's, are only written
-        // when there are any, so models built before them keep their hash.
+        // Settings, reloads, commands, guards, caches, and a platform other than wrath's, are only
+        // written when there are any, so models built before them keep their hash.
         if !self.setting_files.is_empty()
             && let Value::Table(fields) = &mut model
         {
@@ -544,6 +547,13 @@ impl Model {
             let commands = self.commands.iter();
             let commands = commands.map(|(name, command)| (name.clone(), command.to_value()));
             fields.insert("commands".to_owned(), Value::Table(commands.collect()));
+        }
+        if !self.reloads.is_empty()
+            && let Value::Table(fields) = &mut model
+        {
+            let reloads = self.reloads.iter();
+            let reloads = reloads.map(|(path, reload)| (path.clone(), reload.to_value()));
+            fields.insert("reloads".to_owned(), Value::Table(reloads.collect()));
         }
         if !self.guards.is_empty()
             && let Value::Table(fields) = &mut model

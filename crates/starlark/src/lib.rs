@@ -31,7 +31,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 9;
+pub const HOST_API: u32 = 10;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -60,8 +60,8 @@ use starlark_derive::starlark_value;
 use wrath_eval::{
     Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Generator, Guard,
     Level, ListMerge, MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses,
-    Output, ReadError, RenderError, RuntimePart, Secret, Setting, Sources, Span, Template, Type,
-    Unit, UnitAction, Value, Wrapper, formats, home_path,
+    Output, RELOAD_SIGNALS, ReadError, Reload, RenderError, RuntimePart, Secret, Setting, Sources,
+    Span, Template, Type, Unit, UnitAction, Value, Wrapper, formats, home_path,
 };
 
 /// The module variable that holds the render function after `module(...)` runs.
@@ -304,6 +304,41 @@ fn spec_of(value: StarValue<'_>) -> anyhow::Result<OptionSpec> {
     match value.downcast_ref::<StarOption>() {
         Some(option) => Ok(option.0.clone()),
         None => type_of(value).map(OptionSpec::new),
+    }
+}
+
+/// How a program reads a file again, from what a module passed as `reload`.
+fn reload_of(value: StarValue<'_>) -> Result<Reload, String> {
+    match convert::from_starlark(value) {
+        Ok(Value::Str(word)) if word == "watched" => Ok(Reload::Watched),
+        Ok(Value::List(_)) => {
+            let command = strings(value).map_err(|e| format!("reload: {e}"))?;
+            if command.is_empty() {
+                return Err("reload is an empty command".to_owned());
+            }
+            Ok(Reload::Command(command))
+        }
+        Ok(Value::Table(mut fields)) => {
+            let mut take = |key: &str| match fields.remove(key) {
+                Some(Value::Str(text)) => Ok(text),
+                _ => Err(format!("a reload signal has `{key}`, a string")),
+            };
+            let (signal, program) = (take("signal")?, take("program")?);
+            if let Some(key) = fields.keys().next() {
+                return Err(format!("a reload signal has no `{key}`"));
+            }
+            if !RELOAD_SIGNALS.contains(&signal.as_str()) {
+                return Err(format!(
+                    "a reload signal is HUP, USR1 or USR2, not `{signal}`"
+                ));
+            }
+            Ok(Reload::Signal { signal, program })
+        }
+        _ => Err(
+            "reload is `\"watched\"`, a command as a list of strings, or \
+                  `{\"signal\": ..., \"program\": ...}`"
+                .to_owned(),
+        ),
     }
 }
 
@@ -987,7 +1022,10 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
     /// the store that anyone can read. `next_login` says the file is only read when a user logs
     /// in, so changing it takes effect at the next login. `setting` says it's a program's own
     /// settings, which a bad edit can't lock anyone out with, so watching applies a change to it
-    /// without asking.
+    /// without asking. `reload` says how a program that's running picks up a change: `"watched"`
+    /// when it reads the file again on its own, a command such as `["makoctl", "reload"]`, or a
+    /// signal such as `{"signal": "USR1", "program": "kitty"}`. A command or a signal is for a
+    /// file in a home, since it's run or sent in the user's session.
     #[allow(clippy::too_many_arguments)]
     fn file<'v>(
         #[starlark(this)] _this: StarValue<'v>,
@@ -999,10 +1037,27 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = NoneOr::None)] group: NoneOr<&str>,
         #[starlark(require = named, default = false)] next_login: bool,
         #[starlark(require = named, default = false)] setting: bool,
+        #[starlark(require = named, default = NoneOr::None)] reload: NoneOr<StarValue<'v>>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         let (rendering, at) = rendering(eval)?;
         let (mode, owner, group) = (mode.into_option(), owner.into_option(), group.into_option());
+        let reload = reload
+            .into_option()
+            .map(|value| {
+                reload_of(value)
+                    .map_err(|message| rendering.invalid(at, format!("file `{path}`: {message}")))
+            })
+            .transpose()?;
+        if user.is_none() && matches!(reload, Some(Reload::Command(_) | Reload::Signal { .. })) {
+            return Err(rendering.invalid(
+                at,
+                format!(
+                    "file `{path}`: a reload command or signal runs in a user's session, so it's \
+                     for a file in a home"
+                ),
+            ));
+        }
         let mut guard = rendering.output.borrow_mut();
         let output = &mut *guard;
         if user.is_some() && !path.starts_with("~/") {
@@ -1036,6 +1091,9 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             };
             if files.contains_key(path) || templates.insert(path.to_owned(), template).is_some() {
                 return Err(rendering.invalid(at, format!("file `{shown}` is rendered twice")));
+            }
+            if let Some(reload) = reload {
+                output.reloads.insert(shown.clone(), reload);
             }
             if next_login {
                 output.next_login.insert(shown);
@@ -1076,6 +1134,9 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         }
         if setting {
             output.setting_files.insert(shown.clone());
+        }
+        if let Some(reload) = reload {
+            output.reloads.insert(shown.clone(), reload);
         }
         if next_login {
             output.next_login.insert(shown);

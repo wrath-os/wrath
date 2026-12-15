@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrath_eval::{RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
+use wrath_eval::{Reload, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
 
 use crate::{
     Cache, Change, ChangeKind, File, Lock, Model, Plan, Secret, Source, WRATH_SOURCE, plan,
@@ -518,6 +518,20 @@ fn full_model() -> Model {
         },
     );
     model.next_login.insert("~john/.config/app".into());
+    model
+        .reloads
+        .insert("/etc/xdg/app.toml".into(), Reload::Watched);
+    model.reloads.insert(
+        "~john/.config/app".into(),
+        Reload::Command(vec!["app".into(), "reload".into()]),
+    );
+    model.reloads.insert(
+        "~john/.config/kitty/kitty.conf".into(),
+        Reload::Signal {
+            signal: "USR1".into(),
+            program: "kitty".into(),
+        },
+    );
     let template = model.templates["/etc/app.env"].clone();
     let home = model.homes.get_mut("john").unwrap();
     home.files.insert("~/.config/app".into(), file);
@@ -703,6 +717,43 @@ fn files_read_at_login_change_at_the_next_login() {
     files
       ~ ~john/.config/environment.d/60-wrath.conf (tier: next-login)
     1 change, tier: next-login
+    ");
+}
+
+#[test]
+fn a_changed_setting_says_how_running_programs_read_it() {
+    let desktop = |gaps: &str| {
+        let mut model = Model::default();
+        let file = |text: &str| File {
+            mode: 0o644,
+            text: text.into(),
+        };
+        let home = model.homes.entry("john".into()).or_default();
+        for path in ["niri/config.kdl", "mako/config", "bat/config"] {
+            home.files.insert(format!("~/.config/{path}"), file(gaps));
+            model.setting_files.insert(format!("~john/.config/{path}"));
+        }
+        model
+            .reloads
+            .insert("~john/.config/niri/config.kdl".into(), Reload::Watched);
+        model.reloads.insert(
+            "~john/.config/mako/config".into(),
+            Reload::Command(vec!["makoctl".into(), "reload".into()]),
+        );
+        model
+    };
+
+    let plan = plan(&desktop("gaps 4\n"), &desktop("gaps 8\n"));
+
+    insta::assert_snapshot!(plan.to_string(), @"
+    files
+      ~ ~john/.config/bat/config (tier: live)
+          running programs read it again when they start
+      ~ ~john/.config/mako/config (tier: live)
+          read again with `makoctl reload`
+      ~ ~john/.config/niri/config.kdl (tier: live)
+          read again on its own
+    3 changes, tier: live
     ");
 }
 

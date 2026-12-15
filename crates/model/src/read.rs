@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrath_eval::{RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
+use wrath_eval::{Reload, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
 
 use crate::{Build, Cache, Command, File, Guard, Home, Model, Secret, Source, VERSION};
 
@@ -47,6 +47,17 @@ impl Model {
             setting_files: match fields.get("setting_files") {
                 None => BTreeSet::new(),
                 Some(value) => strings(value)?,
+            },
+            reloads: match fields.get("reloads") {
+                None => BTreeMap::new(),
+                Some(value) => table(value, "reloads")?
+                    .iter()
+                    .map(|(path, reload)| {
+                        let reload = Reload::from_value(reload)
+                            .ok_or(format!("the reload of `{path}` isn't one"))?;
+                        Ok((path.clone(), reload))
+                    })
+                    .collect::<Result<_, String>>()?,
             },
             service_packages: strings(field("service_packages")?)?,
             enabled: read_enabled(field("enabled")?)?,

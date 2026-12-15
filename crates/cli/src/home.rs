@@ -118,7 +118,7 @@ fn shown_value(model: &Model) -> Result<Value, String> {
 }
 
 /// Prints what applying `after` would change in the home, and says whether anything would.
-fn show(here: &Here, after: &Value) -> Result<bool, String> {
+fn show(here: &Here, model: &Model, after: &Value) -> Result<bool, String> {
     let system =
         crate::activate::files_in(&crate::homes::through_running(&here.user)).unwrap_or_default();
     if let Some(both) = clashes(&system, entry(after, &here.user)).first() {
@@ -139,8 +139,14 @@ fn show(here: &Here, after: &Value) -> Result<bool, String> {
         &secrets(here.before.as_ref()),
         &secrets(Some(after)),
         "live",
+        &BTreeMap::new(),
     ));
-    changes.extend(self::changes(here.running(), entry(after, &here.user)));
+    let notes = reload_notes(model, &here.user);
+    changes.extend(self::changes(
+        here.running(),
+        entry(after, &here.user),
+        &notes,
+    ));
     if changes.is_empty() && here.before.is_some() {
         println!("nothing to change");
         return Ok(false);
@@ -169,7 +175,7 @@ fn clashes(system: &BTreeSet<PathBuf>, home: &Value) -> Vec<String> {
 
 /// What applying the home whose model is `model` would change.
 pub fn plan(config: &Path, model: &Model) -> Result<ExitCode, String> {
-    show(&Here::find(config)?, &shown_value(model)?)?;
+    show(&Here::find(config)?, model, &shown_value(model)?)?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -179,7 +185,7 @@ pub fn apply(config: &Path, model: &Model, yes: bool) -> Result<ExitCode, String
     let model = &crate::generations::locked(config, model.clone())?;
     let here = Here::find(config)?;
     let after = shown_value(model)?;
-    if !show(&here, &after)? {
+    if !show(&here, model, &after)? {
         return Ok(ExitCode::SUCCESS);
     }
     if !crate::generations::confirmed(yes, "switch to it?")? {
@@ -372,9 +378,32 @@ fn summary(home: &Value) -> String {
     )
 }
 
+/// What a plan notes under each of `user`'s files in `model`, by path as `~/.config/mako/config`:
+/// how a program already running reads it again.
+fn reload_notes(model: &Model, user: &str) -> BTreeMap<String, String> {
+    let prefix = format!("~{user}/");
+    let in_home = |path: &str| path.strip_prefix(&prefix).map(|rest| format!("~/{rest}"));
+    let reloads = model
+        .reloads
+        .iter()
+        .filter_map(|(path, reload)| Some((in_home(path)?, reload.describe())));
+    let settings = model
+        .setting_files
+        .iter()
+        .filter_map(|path| Some((in_home(path)?, wrath_eval::READ_AT_START.to_owned())));
+    // A file with a reload says how; any other setting is read when its program starts.
+    let mut notes: BTreeMap<String, String> = settings.collect();
+    notes.extend(reloads);
+    notes
+}
+
 /// What changes in a home going from `before` to `after`, the model's entries for it, as lines a
 /// plan shows, with when each takes effect.
-pub fn changes(before: Option<&Value>, after: &Value) -> Vec<String> {
+pub fn changes(
+    before: Option<&Value>,
+    after: &Value,
+    notes: &BTreeMap<String, String>,
+) -> Vec<String> {
     let empty = json!({});
     let before = before.unwrap_or(&empty);
     let mut lines = Vec::new();
@@ -401,30 +430,44 @@ pub fn changes(before: Option<&Value>, after: &Value) -> Vec<String> {
         files
     };
     let units = |home: &Value| home["units"].as_object().cloned().unwrap_or_default();
-    lines.extend(section("files", &files(before), &files(after), "live"));
+    lines.extend(section(
+        "files",
+        &files(before),
+        &files(after),
+        "live",
+        notes,
+    ));
     lines.extend(section(
         "services",
         &units(before),
         &units(after),
         "restart",
+        &BTreeMap::new(),
     ));
     lines
 }
 
 /// The lines a plan shows under `header` for what's added, changed and gone between `old` and
-/// `new`, each taking effect as `tier` says.
+/// `new`, each taking effect as `tier` says, and a changed one followed by its note in `notes`.
 fn section(
     header: &str,
     old: &Map<String, Value>,
     new: &Map<String, Value>,
     tier: &str,
+    notes: &BTreeMap<String, String>,
 ) -> Vec<String> {
     let mut lines: Vec<String> = new
         .iter()
-        .filter_map(|(name, value)| match old.get(name) {
-            None => Some(format!("  + {name} (tier: {tier})")),
-            Some(was) if was != value => Some(format!("  ~ {name} (tier: {tier})")),
-            Some(_) => None,
+        .flat_map(|(name, value)| match old.get(name) {
+            None => vec![format!("  + {name} (tier: {tier})")],
+            Some(was) if was != value => {
+                let note = notes.get(name).map(|note| format!("      {note}"));
+                [format!("  ~ {name} (tier: {tier})")]
+                    .into_iter()
+                    .chain(note)
+                    .collect()
+            }
+            Some(_) => Vec::new(),
         })
         .collect();
     lines.extend(
@@ -702,24 +745,67 @@ mod tests {
             "files": {"~/.gitconfig": {"text": "b"}, "~/.new": {"text": "y"}},
             "units": {},
         });
+        let notes = BTreeMap::from([(
+            "~/.gitconfig".to_owned(),
+            "read again on its own".to_owned(),
+        )]);
         assert_eq!(
-            changes(Some(&before), &after),
+            changes(Some(&before), &after, &notes),
             [
                 "packages",
                 "  + helix (tier: live)",
                 "  - ripgrep (tier: live)",
                 "files",
                 "  ~ ~/.gitconfig (tier: live)",
+                "      read again on its own",
                 "  + ~/.new (tier: live)",
                 "  - ~/.old (tier: live)",
                 "services",
                 "  - syncthing.service (tier: restart)",
             ]
         );
-        assert!(changes(Some(&after), &after).is_empty());
+        assert!(changes(Some(&after), &after, &notes).is_empty());
         assert_eq!(
-            changes(None, &json!({"packages": ["jq"]})),
+            changes(None, &json!({"packages": ["jq"]}), &notes),
             ["packages", "  + jq (tier: live)"]
+        );
+    }
+
+    #[test]
+    fn a_home_plan_says_how_running_programs_read_changed_settings() {
+        let mut model = Model::default();
+        for path in ["mako/config", "bat/config", "git/config"] {
+            model.homes.entry("john".into()).or_default().files.insert(
+                format!("~/.config/{path}"),
+                wrath_model::File {
+                    text: String::new(),
+                    mode: 0o644,
+                },
+            );
+        }
+        model
+            .setting_files
+            .insert("~john/.config/mako/config".into());
+        model
+            .setting_files
+            .insert("~john/.config/bat/config".into());
+        model.reloads.insert(
+            "~john/.config/mako/config".into(),
+            wrath_eval::Reload::Command(vec!["makoctl".into(), "reload".into()]),
+        );
+
+        assert_eq!(
+            reload_notes(&model, "john"),
+            BTreeMap::from([
+                (
+                    "~/.config/bat/config".to_owned(),
+                    "running programs read it again when they start".to_owned()
+                ),
+                (
+                    "~/.config/mako/config".to_owned(),
+                    "read again with `makoctl reload`".to_owned()
+                ),
+            ])
         );
     }
 

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use wrath_eval::{Template, Unit, UnitAction, Value, Wrapper, home_path};
+use wrath_eval::{READ_AT_START, Template, Unit, UnitAction, Value, Wrapper, home_path};
 
 use crate::{Cache, File, Model, Secret, Source};
 
@@ -357,12 +357,22 @@ pub fn plan(before: &Model, after: &Model) -> Plan {
     let (before, after) = (&before.redacted(), &after.redacted());
     // A file only read at login changes for a user when they log in again.
     let file_details = |path: &str, old: Option<&File>, new: Option<&File>| {
-        let detail = match (old, new) {
+        let mut detail = match (old, new) {
             (Some(old), Some(new)) if old.mode != new.mode => {
                 vec![format!("mode {:o} -> {:o}", old.mode, new.mode)]
             }
             _ => Vec::new(),
         };
+        // How a program already running sees the change.
+        if old.is_some() && new.is_some() {
+            match after.reloads.get(path) {
+                Some(reload) => detail.push(reload.describe()),
+                None if after.setting_files.contains(path) => {
+                    detail.push(READ_AT_START.to_owned());
+                }
+                None => {}
+            }
+        }
         let tier = if before.next_login.contains(path) || after.next_login.contains(path) {
             Tier::NextLogin
         } else {

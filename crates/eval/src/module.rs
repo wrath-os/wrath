@@ -144,6 +144,8 @@ pub struct Output {
     /// Programs' own settings, which a bad edit can't lock anyone out with, so watching applies
     /// changes to them without asking, by path as plans show them.
     pub setting_files: BTreeSet<String>,
+    /// How running programs pick up changes to the files they read, by path as plans show them.
+    pub reloads: BTreeMap<String, Reload>,
     /// Packages whose units, users, tmpfiles, udev rules and D-Bus services join the system, such
     /// as `dbus`. Other packages only add programs.
     pub service_packages: BTreeSet<String>,
@@ -314,6 +316,74 @@ impl UnitAction {
         }
     }
 }
+
+/// How a program that's running picks up a changed file it reads. A file without one is read
+/// again when the program starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reload {
+    /// The program watches the file and reads it again on its own.
+    Watched,
+    /// A command run in the user's session after a switch changes the file, such as
+    /// `["makoctl", "reload"]`.
+    Command(Vec<String>),
+    /// A signal, such as `USR1`, sent to the user's processes named `program`.
+    Signal { signal: String, program: String },
+}
+
+/// The signals a program can be told to read its settings again with.
+pub const RELOAD_SIGNALS: [&str; 3] = ["HUP", "USR1", "USR2"];
+
+impl Reload {
+    /// What a plan says about a change to the file, as "read again with `makoctl reload`".
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Watched => "read again on its own".to_owned(),
+            Self::Command(command) => format!("read again with `{}`", command.join(" ")),
+            Self::Signal { signal, program } => {
+                format!("read again when {program} gets SIG{signal}")
+            }
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        match self {
+            Self::Watched => Value::Str("watched".to_owned()),
+            Self::Command(command) => Value::Table(BTreeMap::from([(
+                "command".to_owned(),
+                Value::List(command.iter().cloned().map(Value::Str).collect()),
+            )])),
+            Self::Signal { signal, program } => Value::Table(BTreeMap::from([
+                ("signal".to_owned(), Value::Str(signal.clone())),
+                ("program".to_owned(), Value::Str(program.clone())),
+            ])),
+        }
+    }
+
+    /// The reload [`Reload::to_value`] made `value` from.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let text = |value: Option<&Value>| match value {
+            Some(Value::Str(text)) => Some(text.clone()),
+            _ => None,
+        };
+        match value {
+            Value::Str(word) if word == "watched" => Some(Self::Watched),
+            Value::Table(fields) => match fields.get("command") {
+                Some(Value::List(items)) => {
+                    let command = items.iter().map(|item| text(Some(item)));
+                    Some(Self::Command(command.collect::<Option<_>>()?))
+                }
+                _ => Some(Self::Signal {
+                    signal: text(fields.get("signal"))?,
+                    program: text(fields.get("program"))?,
+                }),
+            },
+            _ => None,
+        }
+    }
+}
+
+/// What a plan says about a changed setting file nothing tells the running program about.
+pub const READ_AT_START: &str = "running programs read it again when they start";
 
 /// A value a module sets for an option, or for a table of options.
 #[derive(Debug, Clone, PartialEq)]

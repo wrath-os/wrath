@@ -1,13 +1,13 @@
 # What modules and styles can call in this version of wrath's host API. A test holds the code to it:
 # when the code changes it, raise HOST_API, and grapes' `api` with it.
-api = 9
+api = 10
 ctx.base(key: str, value: typing.Any) -> None
 ctx.build(name: str, *, package = None: None | str, options = ...: typing.Any, patches = ...: typing.Any) -> None
 ctx.command(name: str, *, run: str, doc: str, uses: list[str], input = None: typing.Any, root = False: bool, operation = False: bool) -> None
 ctx.default(path: str, value: typing.Any) -> None
 ctx.enable(unit: str, *, user = False: bool, wanted_by = ...: typing.Any) -> None
 ctx.error(path: typing.Any, message: str) -> None
-ctx.file(path: str, text: typing.Any, mode = None: None | int, *, user = ...: str, owner = None: None | str, group = None: None | str, next_login = False: bool, setting = False: bool) -> None
+ctx.file(path: str, text: typing.Any, mode = None: None | int, *, user = ...: str, owner = None: None | str, group = None: None | str, next_login = False: bool, setting = False: bool, reload = None: typing.Any) -> None
 ctx.generate(secrets: list[str], *, run: str, uses: list[str], input = None: typing.Any) -> None
 ctx.guard(units: list[str], *, before: str, after = ...: str) -> None
 ctx.locked_ids() -> typing.Any

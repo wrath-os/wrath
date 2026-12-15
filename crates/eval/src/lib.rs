@@ -45,8 +45,9 @@ pub use load::{ConfigKind, DeclaredSource, GRAPES_URL, kind_of, roles, starting_
 pub use machines::Machine;
 pub use module::{
     Build, Command, ConfigReader, File, Generator, Guard, HOME_SECRETS_DIR, Home, Module, ModuleId,
-    OptionUse, OptionUses, Output, ReadError, RenderError, SECRETS_DIR, Secret, Section, Setting,
-    Template, Unit, UnitAction, WRAPPERS_DIR, WRATH_SOURCE, Wrapper, home_path, package_source,
+    OptionUse, OptionUses, Output, READ_AT_START, RELOAD_SIGNALS, ReadError, Reload, RenderError,
+    SECRETS_DIR, Secret, Section, Setting, Template, Unit, UnitAction, WRAPPERS_DIR, WRATH_SOURCE,
+    Wrapper, home_path, package_source,
 };
 pub use path::OptionPath;
 pub use platform::{Platform, declared_caches, declared_source, declared_sources, platform};
