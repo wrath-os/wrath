@@ -1,0 +1,29 @@
+[package]
+name = "wrath-kube"
+description = "What a Kubernetes node does to get into a cluster, stay in it and leave it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wrath-kube"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+blake3.workspace = true
+clap.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
+rustix = { version = "1.1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+time = "0.3"
+wrath-whole.workspace = true
+x509-parser = { version = "0.18", features = ["verify"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

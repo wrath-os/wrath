@@ -79,7 +79,7 @@ done
   { on = "w1", until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep -x ready" },
   # Workers go on with any control plane gone, also the first.
   { on = "cp2", run = "systemctl stop kubernetes.service; echo stopped", stdout_contains = "stopped" },
-  { on = "w1", run = "for i in 1 2 3 4; do kubectl --kubeconfig /var/lib/kubelet/kubeconfig --request-timeout 10s get node w1 --no-headers || exit 1; done; jq -c keys /var/lib/kubernetes/control-planes.json", stdout_contains = "[\"cp1\",\"cp2\",\"cp3\"]" },
+  { on = "w1", run = "for i in 1 2 3 4; do kubectl --kubeconfig /var/lib/kubelet/kubeconfig --request-timeout 10s get node w1 --no-headers || exit 1; done; jq -c '.control_planes | keys' /var/lib/kubernetes/membership.json", stdout_contains = "[\"cp1\",\"cp2\",\"cp3\"]" },
   { on = "cp2", run = "systemctl start kubernetes.service; echo started", stdout_contains = "started" },
   { until = "wrath kube health" },
   # One that's taken out while it runs can't come back with the certificate it has.

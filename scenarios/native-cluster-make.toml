@@ -26,7 +26,7 @@ for n in cp1 cp2 cp3 w1; do until HOME=/root ssh $n true 2>/dev/null; do sleep 1
   { run = "cd /root; export HOME=/root; began=$(date +%s); out=$(wrath cluster create four w1 cp1 cp2 cp3 --keys-for .ssh/id_ed25519.pub --yes 2>&1); e=$?; echo \"$out\" | tail -n 6; echo \"exit=$e in $(($(date +%s) - began))s\"", stdout_contains = "exit=0" },
   { until = "cd /root; HOME=/root wrath cluster status four 2>&1 | grep 'the cluster is well'" },
   # A worker let in just after the control planes soon knows them all, as the first may go.
-  { on = "w1", until = "[ \"$(jq -c . /var/lib/kubernetes/control-planes.json)\" = '{\"cp1\":\"10.88.0.1\",\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
+  { on = "w1", until = "[ \"$(jq -c .control_planes /var/lib/kubernetes/membership.json)\" = '{\"cp1\":\"10.88.0.1\",\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
   { run = "cd /root; export HOME=/root; wrath cluster status four 2>&1; wrath cluster kubeconfig four > /root/kubeconfig; kubectl --kubeconfig /root/kubeconfig get nodes --no-headers | grep -cw Ready", stdout_contains = "4" },
   # There's no token to steal, and the copy of the keys opens for its owner only.
   { on = "cp1", run = "ls /run/kubernetes/tokens.csv 2>&1; kubectl --kubeconfig /run/kubernetes/admin.kubeconfig get clusterrolebinding -o name | grep -c 'node-join\\|node-approve\\|node-renew'", exit = 1, stdout_contains = "No such file" },
@@ -39,8 +39,8 @@ for n in cp1 cp2 cp3 w1; do until HOME=/root ssh $n true 2>/dev/null; do sleep 1
   { run = "export HOME=/root; wrath cluster remove four cp1 --yes 2>&1", stdout_contains = "four no longer has cp1" },
   { on = "cp1", run = "wrath kube status; ls -A /var/lib/kubernetes; test ! -e /var/lib/etcd/member && echo nothing left", stdout_contains = "in no cluster, and free to join one\nnothing left" },
   { on = "cp2", until = "[ $(wrath kube status | grep -cw votes) = 2 ]" },
-  { on = "cp2", until = "[ \"$(jq -c .control_planes /run/kubernetes/cluster.json)\" = '{\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
-  { on = "w1", until = "[ \"$(jq -c . /var/lib/kubernetes/control-planes.json)\" = '{\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
+  { on = "cp2", until = "[ \"$(jq -c .control_planes /var/lib/kubernetes/membership.json)\" = '{\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
+  { on = "w1", until = "[ \"$(jq -c .control_planes /var/lib/kubernetes/membership.json)\" = '{\"cp2\":\"10.88.0.2\",\"cp3\":\"10.88.0.3\"}' ]" },
   { run = "export HOME=/root; wrath cluster add four cp1 --yes 2>&1", stdout_contains = "cp1 joined four" },
   { until = "HOME=/root wrath cluster status four 2>&1 | grep 'the cluster is well'" },
   # One that's broken is taken out without asking it, and then can't come back by itself.

@@ -38,7 +38,7 @@ systemctl start --no-block kubernetes-snapshot.service; echo started
   { until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep \"ready, 3 of 3 control planes up, but saving the cluster's state failed\"" },
   { run = "rm -r /run/systemd/system/kubernetes-snapshot.service.d && systemctl daemon-reload && systemctl reset-failed kubernetes-snapshot.service && systemctl start kubernetes-snapshot.service && echo saved", stdout_contains = "saved" },
   # The worker has nothing that would let it be more.
-  { on = "w1", run = "ls /run/wrath/secrets; ls /run/kubernetes", stdout_contains = "kubernetes-node\nca.crt\ncluster.json\njoin.kubeconfig\nnode.env" },
+  { on = "w1", run = "ls /run/wrath/secrets; ls /run/kubernetes", stdout_contains = "kubernetes-node\nca.crt\nhaproxy.cfg\njoin.kubeconfig\nnode.env" },
   # A pod on one machine asks for a service by name, whose pod is on another.
   { run = '''
 export KUBECONFIG=/run/kubernetes/admin.kubeconfig
