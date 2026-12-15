@@ -14,6 +14,8 @@ use crate::system::run;
 /// The cluster's API, as one user.
 pub struct Api {
     kubeconfig: String,
+    /// Another API server than the kubeconfig's.
+    server: Option<String>,
 }
 
 impl Api {
@@ -21,6 +23,7 @@ impl Api {
     pub fn admin() -> Self {
         Self {
             kubeconfig: format!("{RUN}/admin.kubeconfig"),
+            server: None,
         }
     }
 
@@ -28,6 +31,15 @@ impl Api {
     pub fn node() -> Self {
         Self {
             kubeconfig: KUBELET_KUBECONFIG.to_owned(),
+            server: None,
+        }
+    }
+
+    /// The same user, at the API server at `server`, such as `https://10.0.0.1:6443`.
+    pub fn on(&self, server: &str) -> Self {
+        Self {
+            kubeconfig: self.kubeconfig.clone(),
+            server: Some(server.to_owned()),
         }
     }
 
@@ -37,6 +49,9 @@ impl Api {
         command
             .env("KUBECONFIG", &self.kubeconfig)
             .arg(format!("--request-timeout={seconds}s"));
+        if let Some(server) = &self.server {
+            command.arg(format!("--server={server}"));
+        }
         command
     }
 
@@ -232,13 +247,17 @@ impl Etcd {
         run(&mut command, None)
     }
 
+    pub fn json(&self, args: &[&str]) -> Result<Value, String> {
+        let args: Vec<&str> = args.iter().copied().chain(["-w", "json"]).collect();
+        let text = self.etcdctl(&args)?;
+        serde_json::from_str(&text).map_err(|e| format!("etcdctl said what isn't JSON: {e}"))
+    }
+
     /// The members, as most of them agree, or as the one asked knows them with `serializable`.
     pub fn members(&self, serializable: bool) -> Result<Vec<Member>, String> {
         let consistency = if serializable { "s" } else { "l" };
         let consistency = format!("--consistency={consistency}");
-        let listed = self.etcdctl(&["member", "list", "-w", "json", &consistency])?;
-        let listed: Value = serde_json::from_str(&listed)
-            .map_err(|e| format!("etcdctl said what isn't JSON: {e}"))?;
+        let listed = self.json(&["member", "list", &consistency])?;
         serde_json::from_value(listed["members"].clone())
             .map_err(|e| format!("etcd's members aren't as etcdctl lists them: {e}"))
     }
@@ -251,6 +270,11 @@ impl Etcd {
     pub fn promote(&self, id: u64) -> Result<(), String> {
         self.etcdctl(&["member", "promote", &format!("{id:x}")])
             .map(drop)
+    }
+
+    /// Whether every endpoint answers as healthy.
+    pub fn healthy(&self) -> bool {
+        self.etcdctl(&["endpoint", "health"]).is_ok()
     }
 
     pub fn add_learner(&self, name: &str, peer: &str) -> Result<(), String> {

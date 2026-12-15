@@ -195,9 +195,7 @@ pub fn others_in(record: &Membership) -> String {
 
 /// Takes a machine that won't be back out of the cluster: its node, and its vote in etcd.
 pub fn forget(layout: &Layout, name: &str) -> Result<String, String> {
-    let record = Membership::read(&layout.record())?
-        .filter(Membership::controls)
-        .ok_or("this machine is in no cluster")?;
+    let record = Membership::read_control_plane(&layout.record())?;
     if name.is_empty() || name.starts_with('-') {
         return Err(format!("`{name}` isn't a machine's name"));
     }

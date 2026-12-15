@@ -88,6 +88,13 @@ impl Membership {
         }
     }
 
+    /// The record kept at `path`, if this node is a control plane in a cluster.
+    pub fn read_control_plane(path: &Path) -> Result<Self, String> {
+        Self::read(path)?
+            .filter(Self::controls)
+            .ok_or_else(|| "this machine is in no cluster".into())
+    }
+
     pub fn write(&self, path: &Path) -> Result<(), String> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

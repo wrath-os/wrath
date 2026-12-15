@@ -38,12 +38,36 @@ pub struct Input {
     /// What every node has to have the same, as units and firewalls are made from it.
     #[serde(default)]
     pub shares: serde_json::Map<String, serde_json::Value>,
+    /// The Kubernetes version the configuration says, and the one before it control planes act
+    /// as, if they can still go back to it.
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub behave_as: String,
+    /// How many workers upgrade at once, and how many of them may fail.
+    #[serde(default)]
+    pub upgrades: Limits,
     /// What `kube admit` lets in here: `worker`, or `control-plane`.
     #[serde(default)]
     pub admits: String,
     /// Where this node's balancer listens for its parts, such as `127.0.0.1:7445`.
     #[serde(default)]
     pub balancer: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Limits {
+    pub workers: u32,
+    pub failed: u32,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            workers: 1,
+            failed: 0,
+        }
+    }
 }
 
 impl Input {

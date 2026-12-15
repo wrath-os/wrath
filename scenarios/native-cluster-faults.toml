@@ -119,8 +119,11 @@ systemd-run --quiet --on-active=2 /srv/power true && echo going
   { run = '''
 export KUBECONFIG=/run/kubernetes/admin.kubeconfig
 wrong=
-for name in $(cat /srv/written); do kubectl get configmap "$name" >/dev/null || wrong="$wrong lost:$name"; done
-for name in alone minority; do ! kubectl get configmap "$name" 2>/dev/null || wrong="$wrong there:$name"; done
+# A yearly upgrade may be due after the clock jump, so the API may go away for a moment: an
+# answer is waited for, and only names missing from it count as lost.
+until there=$(kubectl get configmaps -o name); do sleep 2; done
+for name in $(cat /srv/written); do echo "$there" | grep -qx "configmap/$name" || wrong="$wrong lost:$name"; done
+for name in alone minority; do ! echo "$there" | grep -qx "configmap/$name" || wrong="$wrong there:$name"; done
 echo "$(wc -l < /srv/written) written, wrong:${wrong:- none}"
 ''', stdout_contains = "63 written, wrong: none" },
 ]

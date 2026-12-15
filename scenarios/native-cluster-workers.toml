@@ -52,5 +52,14 @@ chmod +x /srv/turns && systemd-run --quiet --unit=turns -p StandardOutput=append
   { run = "wrath kube upgrade --resume w2", exit = 1 },
   { run = "wrath kube upgrade --resume", stdout_contains = "took the turn from w1" },
   { until = "[ \"$(jq .maxPods /etc/kubernetes/kubelet.json)\" = 98 ] && ! systemctl is-active wrath-upgrade.service" },
+  # Someone holds a node back: it waits, and goes once they release it.
+  { run = "wrath kube hold w2 --why 'a launch'", stdout_contains = "w2 takes no turn to upgrade until `wrath kube release w2`" },
+  { on = "w2", run = "sed -i 's/maxPods = 98/maxPods = 97/' /srv/m/box/system.toml && systemctl start --no-block wrath-upgrade.service && echo started", stdout_contains = "started" },
+  { on = "w2", until = "wrath status | grep 'root holds w2 back from upgrading, since .*: a launch'" },
+  { run = "wrath kube health 2>&1; true", stdout_contains = "root holds w2 back from upgrading" },
+  { on = "w2", run = "jq .maxPods /etc/kubernetes/kubelet.json", stdout_contains = "98" },
+  { run = "wrath kube release w2", stdout_contains = "w2 may take a turn to upgrade again" },
+  { on = "w2", until = "systemctl start wrath-upgrade.service; [ \"$(jq .maxPods /etc/kubernetes/kubelet.json)\" = 97 ]" },
+  { run = "wrath kube release w2", stdout_contains = "nothing held w2 back" },
 ]
 timeout_secs = 1800

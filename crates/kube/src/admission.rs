@@ -19,7 +19,7 @@ use crate::paths::Layout;
 use crate::pki::{Authority, comes_from, issued_for, new_key, node_certificate, public_key};
 use crate::record::{Lock, Membership, Part, Source};
 use crate::system::{
-    active, address_in, hostname, now_text, output, output_with, read_text, remove, retry,
+    active, address_in, caller, hostname, now_text, output, output_with, read_text, remove, retry,
     systemctl,
 };
 
@@ -601,14 +601,6 @@ pub fn machine_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-}
-
-/// Who runs this, as the agent says, or root.
-fn caller() -> String {
-    std::env::var("WRATH_CALLER")
-        .ok()
-        .filter(|who| !who.is_empty())
-        .unwrap_or("root".into())
 }
 
 fn full(path: &Path) -> bool {

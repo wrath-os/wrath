@@ -10,7 +10,10 @@ mod access;
 mod admission;
 mod cluster;
 mod converge;
+mod data;
 mod etcd;
+mod exit;
+mod health;
 mod input;
 mod keys;
 mod leaving;
@@ -18,12 +21,15 @@ mod paths;
 mod pki;
 mod record;
 mod system;
+mod turns;
+mod upgrade;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
+use crate::exit::Exit;
 use crate::input::Input;
 use crate::paths::Layout;
 
@@ -95,10 +101,52 @@ enum Verb {
     },
     /// Make a cluster's keys in the directory this runs in
     Keys,
+    /// Wait for this node's turn to upgrade, and move pods off it when they can't stay
+    BeforeUpgrade,
+    /// Let pods back once this node is well, and let the next one upgrade
+    AfterUpgrade {
+        /// As the machine starts, waiting as long as it takes
+        #[arg(long, conflicts_with = "undo")]
+        boot: bool,
+        /// The upgrade didn't go on, so there's nothing to wait for
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Have every node upgrade now, in turn
+    Upgrade {
+        /// Go on without the nodes whose turn failed, or the one named
+        #[arg(long, value_name = "NODE", num_args = 0..=1, default_missing_value = "")]
+        resume: Option<String>,
+    },
+    /// Keep a node, or every node, from taking a turn to upgrade until `kube release`
+    Hold {
+        node: Option<String>,
+        /// Why, for those who look
+        #[arg(long, default_value = "")]
+        why: String,
+    },
+    /// Let a node, or every node, take a turn to upgrade again
+    Release { node: Option<String> },
+    /// Say whether the whole cluster is well
+    Health {
+        /// Until it is, or for 15 minutes
+        #[arg(long)]
+        wait: bool,
+    },
+    /// Compare etcd's data here with the other control planes', and stop it if it's wrong
+    Compare,
+    /// Save the cluster's state in /var/lib/kubernetes/snapshots
+    Snapshot { name: Option<String> },
+    /// Make a new cluster, starting here, or bring one back from a snapshot
+    Bootstrap {
+        /// The snapshot to start from, by name
+        #[arg(long, value_name = "NAME")]
+        from: Option<String>,
+    },
 }
 
 fn main() -> ExitCode {
-    let run = || -> Result<(), String> {
+    let run = || -> Result<(), Exit> {
         let Some(path) = std::env::var_os("WRATH_INPUT").map(PathBuf::from) else {
             // Run by hand, it can still say what it does.
             Cli::parse();
@@ -125,12 +173,11 @@ fn main() -> ExitCode {
                 keys,
             } => {
                 if keys_for.is_empty() && keys.is_none() {
-                    return Err(
+                    return Err(Exit::from(
                         "it takes `--keys-for` with an age or SSH public key for each \
                          person who keeps a copy of its keys; without a copy, its snapshots are \
-                         no good"
-                            .into(),
-                    );
+                         no good",
+                    ));
                 }
                 admission::create(&layout, &input, &cluster, &keys_for, keys.as_deref())?
             }
@@ -145,6 +192,25 @@ fn main() -> ExitCode {
                 keys::generate(&input.cluster, &here)?;
                 String::new()
             }
+            Verb::BeforeUpgrade => upgrade::before(&layout, &input).map(|()| String::new())?,
+            Verb::AfterUpgrade { boot, undo } => {
+                let mode = match (boot, undo) {
+                    (true, _) => upgrade::Mode::Boot,
+                    (_, true) => upgrade::Mode::Undo,
+                    _ => upgrade::Mode::Switched,
+                };
+                upgrade::after(&layout, mode).map(|()| String::new())?
+            }
+            Verb::Upgrade { resume } => {
+                let resume = resume.map(|named| Some(named).filter(|n| !n.is_empty()));
+                upgrade::upgrade(&layout, &input, resume)?
+            }
+            Verb::Hold { node, why } => upgrade::hold(&layout, node.as_deref(), &why)?,
+            Verb::Release { node } => upgrade::release(&layout, node.as_deref())?,
+            Verb::Health { wait } => health::health(&layout, &input, wait)?,
+            Verb::Compare => data::compare(&layout)?,
+            Verb::Snapshot { name } => data::snapshot(&layout, name, data::kept())?,
+            Verb::Bootstrap { from } => data::bootstrap(&layout, from.as_deref())?,
         };
         if !said.is_empty() {
             println!("{}", said.trim_end());
@@ -153,9 +219,13 @@ fn main() -> ExitCode {
     };
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(why) => {
-            eprintln!("error: {why}");
-            ExitCode::from(2)
+        Err(exit) => {
+            if exit.error {
+                eprintln!("error: {}", exit.message);
+            } else if !exit.message.is_empty() {
+                println!("{}", exit.message);
+            }
+            ExitCode::from(exit.code)
         }
     }
 }

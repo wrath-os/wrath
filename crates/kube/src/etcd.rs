@@ -4,19 +4,17 @@
 //! waits. Once a learner has caught up, `promote` gives it its vote.
 
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use wrath_whole::replace;
 
 use crate::admission::ETCD_JOINED;
 use crate::cluster::{Etcd, Member};
+use crate::data::DIFFERS;
 use crate::leaving::others_in;
 use crate::paths::Layout;
 use crate::record::{Membership, Source};
-use crate::system::remove;
-
-/// Beside etcd's data while it differs from most control planes', so it goes when the data does.
-const DIFFERS: &str = "/var/lib/etcd/member/differs";
+use crate::system::{remove, unix_now};
 
 /// Writes what etcd reads when it has no data, once it knows how to start.
 pub fn start(layout: &Layout) -> Result<(), String> {
@@ -137,10 +135,7 @@ fn initial_cluster(members: &[Member], name: &str, peer: &str) -> String {
 /// What etcd reads when it has no data. The token gives every new cluster an id of its own, so
 /// members of one that was here before don't take this one for theirs.
 fn begin(layout: &Layout, record: &Membership, state: &str, members: &str) -> Result<(), String> {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let since = unix_now();
     let env = format!(
         "ETCD_INITIAL_CLUSTER_TOKEN={}-{since}\nETCD_INITIAL_CLUSTER_STATE={state}\n\
          ETCD_INITIAL_CLUSTER={members}\nETCD_INITIAL_ADVERTISE_PEER_URLS=https://{}:2380\n",

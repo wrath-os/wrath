@@ -132,3 +132,45 @@ pub fn address_in(networks: &[String], seconds: u32) -> Result<String, String> {
         networks.join(", ")
     ))
 }
+
+/// Who runs this, as the agent says, or root.
+pub fn caller() -> String {
+    std::env::var("WRATH_CALLER")
+        .ok()
+        .filter(|who| !who.is_empty())
+        .unwrap_or("root".into())
+}
+
+/// Now in UTC, as `YYYY-MM-DD HH:MM`, and the seconds and the time zone after it if `seconds`.
+pub fn readable(seconds: bool) -> String {
+    let now = time::OffsetDateTime::now_utc();
+    let day = format!(
+        "{:04}-{:02}-{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    );
+    match seconds {
+        true => format!(
+            "{day} {:02}:{:02}:{:02}",
+            now.hour(),
+            now.minute(),
+            now.second()
+        ),
+        false => format!("{day} {:02}:{:02} UTC", now.hour(), now.minute()),
+    }
+}
+
+/// Seconds since 1970.
+pub fn unix_now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// The minor version in what says `1.NN` after anything but digits, such as `Kubernetes v1.37.4`.
+pub fn minor(version: &str) -> Option<u32> {
+    let rest = version
+        .trim_start_matches(|c: char| !c.is_ascii_digit())
+        .strip_prefix("1.")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
