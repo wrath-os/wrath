@@ -39,14 +39,39 @@ impl Layout {
         self.at("/run/kubernetes.lock")
     }
 
+    /// What the node keeps across starts.
+    pub fn state(&self) -> PathBuf {
+        self.at("/var/lib/kubernetes")
+    }
+
     /// What the node is part of.
     pub fn record(&self) -> PathBuf {
-        self.at("/var/lib/kubernetes/membership.json")
+        self.state().join("membership.json")
+    }
+
+    /// The key a machine that asks to be let in has its certificate for.
+    pub fn node_key(&self) -> PathBuf {
+        self.state().join("node.key")
+    }
+
+    /// What the cluster's keys are encrypted to, for a control plane that asks to be let in.
+    pub fn node_age(&self) -> PathBuf {
+        self.state().join("node.age")
+    }
+
+    /// The machine's host key, which signs what it asks a cluster.
+    pub fn host_key(&self) -> PathBuf {
+        self.at("/etc/ssh/ssh_host_ed25519_key")
+    }
+
+    /// The kubelet's certificates, which it renews.
+    pub fn kubelet_pki(&self) -> PathBuf {
+        self.at("/var/lib/kubelet/pki")
     }
 
     /// The cluster's keys, on a control plane that was let in.
     pub fn keys(&self) -> PathBuf {
-        self.at("/var/lib/kubernetes/keys.json")
+        self.state().join("keys.json")
     }
 
     pub fn pki(&self) -> PathBuf {

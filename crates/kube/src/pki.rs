@@ -1,16 +1,20 @@
-//! Certificates a control plane makes for its own parts, from the cluster's authorities. One that's
-//! there is kept while it says what's wanted, comes from the authority and has a month or more
-//! left; otherwise it's made again, with a new key.
+//! The cluster's authorities, and the certificates they sign. Those a control plane makes for its
+//! own parts are kept while they say what's wanted, come from the authority and have a month or
+//! more left; otherwise they're made again, with a new key. A node's own certificate is for a key
+//! that never leaves it.
 
 use std::net::IpAddr;
+use std::ops::Range;
 use std::path::Path;
 
 use rcgen::{
-    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, SanType,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256, PublicKeyData, SanType,
+    SubjectPublicKeyInfo,
 };
 use time::{Duration, OffsetDateTime};
 use wrath_whole::replace;
+use x509_parser::certificate::X509Certificate;
 use x509_parser::pem::parse_x509_pem;
 
 /// A certificate authority: its certificate and key, as PEM.
@@ -117,13 +121,26 @@ pub fn certificate(
     Ok(true)
 }
 
-/// A new key, and a year's certificate for it from `authority`, starting an hour ago for a peer
-/// whose clock is behind.
+/// A new key, and a year's certificate for it from `authority`.
 fn make(
     authority: &Authority,
     wanted: &Wanted,
     now: OffsetDateTime,
 ) -> Result<(String, String), String> {
+    let bad = |e: rcgen::Error| format!("making the certificate for {}: {e}", wanted.name);
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(bad)?;
+    let pem = sign(authority, wanted, &key, now..now + Duration::days(365))?;
+    Ok((pem, key.serialize_pem()))
+}
+
+/// A certificate from `authority` for `key`, holding `during`, from an hour before it begins for
+/// a peer whose clock is behind.
+fn sign(
+    authority: &Authority,
+    wanted: &Wanted,
+    key: &impl PublicKeyData,
+    during: Range<OffsetDateTime>,
+) -> Result<String, String> {
     let bad = |e: rcgen::Error| format!("making the certificate for {}: {e}", wanted.name);
     let signer = KeyPair::from_pem(&authority.key).map_err(bad)?;
     let issuer = Issuer::from_ca_cert_pem(&authority.crt, signer).map_err(bad)?;
@@ -138,8 +155,8 @@ fn make(
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = wanted.usage.purposes();
     params.use_authority_key_identifier_extension = true;
-    params.not_before = now - Duration::hours(1);
-    params.not_after = now + Duration::days(365);
+    params.not_before = during.start - Duration::hours(1);
+    params.not_after = during.end;
     params.subject_alt_names = wanted
         .names
         .iter()
@@ -149,27 +166,98 @@ fn make(
         })
         .collect::<Result<_, _>>()
         .map_err(bad)?;
-    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(bad)?;
-    let certificate = params.signed_by(&key, &issuer).map_err(bad)?;
-    Ok((certificate.pem(), key.serialize_pem()))
+    Ok(params.signed_by(key, &issuer).map_err(bad)?.pem())
 }
 
 /// Whether the certificate at `path` comes from `authority` and still holds at `until`.
 fn good(path: &Path, authority: &Authority, until: OffsetDateTime) -> bool {
-    let Ok(text) = std::fs::read(path) else {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return false;
     };
+    issued(&text, &authority.crt, |certificate| {
+        certificate.validity().not_after.timestamp() > until.unix_timestamp()
+    })
+}
+
+/// Whether the certificate `crt` comes from the authority whose certificate is `ca`, and `holds`.
+fn issued(crt: &str, ca: &str, holds: impl FnOnce(&X509Certificate) -> bool) -> bool {
     let (Ok((_, pem)), Ok((_, ca))) = (
-        parse_x509_pem(&text),
-        parse_x509_pem(authority.crt.as_bytes()),
+        parse_x509_pem(crt.as_bytes()),
+        parse_x509_pem(ca.as_bytes()),
     ) else {
         return false;
     };
     let (Ok(certificate), Ok(ca)) = (pem.parse_x509(), ca.parse_x509()) else {
         return false;
     };
-    certificate.verify_signature(Some(ca.public_key())).is_ok()
-        && certificate.validity().not_after.timestamp() > until.unix_timestamp()
+    certificate.verify_signature(Some(ca.public_key())).is_ok() && holds(&certificate)
+}
+
+/// Whether `crt` comes from the authority whose certificate is `ca`.
+pub fn comes_from(crt: &str, ca: &str) -> bool {
+    issued(crt, ca, |_| true)
+}
+
+/// Whether `crt` comes from the authority whose certificate is `ca`, and is for the private key
+/// `key`.
+pub fn issued_for(crt: &str, ca: &str, key: &str) -> bool {
+    let Ok(key) = KeyPair::from_pem(key) else {
+        return false;
+    };
+    issued(crt, ca, |certificate| {
+        certificate.public_key().raw == key.subject_public_key_info()
+    })
+}
+
+/// A new private key, as PEM.
+pub fn new_key() -> Result<String, String> {
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| format!("a key: {e}"))?;
+    Ok(key.serialize_pem())
+}
+
+/// The public half of the private key `key`, as PEM.
+pub fn public_key(key: &str) -> Result<String, String> {
+    let key = KeyPair::from_pem(key).map_err(|e| format!("a key: {e}"))?;
+    Ok(key.public_key_pem())
+}
+
+/// A new authority for 20 years, named `name`.
+pub fn authority(name: &str, now: OffsetDateTime) -> Result<Authority, String> {
+    let bad = |e: rcgen::Error| format!("making the authority {name}: {e}");
+    let key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(bad)?;
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, name);
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+    ];
+    params.not_before = now;
+    params.not_after = now + Duration::days(7300);
+    let crt = params.self_signed(&key).map_err(bad)?;
+    Ok(Authority {
+        crt: crt.pem(),
+        key: key.serialize_pem(),
+    })
+}
+
+/// A node's certificate for the public key `public`, from the cluster's authority. It ends in 30
+/// days, as it can't be revoked, and the kubelet renews it well before.
+pub fn node_certificate(
+    name: &str,
+    public: &str,
+    authority: &Authority,
+    now: OffsetDateTime,
+) -> Result<String, String> {
+    let public = SubjectPublicKeyInfo::from_pem(public)
+        .map_err(|e| format!("the key for {name} isn't a public key: {e}"))?;
+    let node = format!("system:node:{name}");
+    let wanted = Wanted {
+        organization: Some("system:nodes"),
+        ..Wanted::client(&node)
+    };
+    sign(authority, &wanted, &public, now..now + Duration::days(30))
 }
 
 /// When the certificate in `pem` begins to hold.

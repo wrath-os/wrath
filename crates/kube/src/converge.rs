@@ -13,11 +13,12 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use wrath_whole::replace;
 
+use crate::cluster::Api;
 use crate::input::Input;
-use crate::paths::{KUBELET_KUBECONFIG, Layout, PKI, RUN};
+use crate::paths::{Layout, PKI, RUN};
 use crate::pki::{Authority, Usage, Wanted, begins, certificate};
 use crate::record::{Lock, Membership, Source};
-use crate::system::{hostname, output, restart};
+use crate::system::{address_in, hostname, read_text, restart};
 
 /// The unit of a node's balancer, which reaches the control planes for its parts.
 const BALANCER_UNIT: &str = "kubernetes-api.service";
@@ -37,7 +38,10 @@ pub struct Options {
 pub fn converge(input: &Input, options: &Options) -> Result<(), String> {
     let layout = Layout::system();
     let _lock = Lock::take(&layout)?;
-    let Some(mut record) = record(&layout, input, &hostname()?, address_in)? else {
+    let Some(mut record) = record(&layout, input, &hostname()?, |networks| {
+        address_in(networks, 60)
+    })?
+    else {
         return Ok(());
     };
     let following = options.follow && record.from == Source::Admission;
@@ -103,39 +107,9 @@ fn record(
     Ok(Some(record))
 }
 
-/// The first address this machine has in one of `networks`, waiting a minute for one.
-fn address_in(networks: &[String]) -> Result<String, String> {
-    for _ in 0..60 {
-        for network in networks {
-            let args = [
-                "-json", "-4", "address", "show", "to", network, "scope", "global",
-            ];
-            let links: Value = serde_json::from_str(&output("ip", &args)?).unwrap_or(Value::Null);
-            let first = links
-                .as_array()
-                .into_iter()
-                .flatten()
-                .flat_map(|link| link["addr_info"].as_array().into_iter().flatten())
-                .find_map(|address| address["local"].as_str());
-            if let Some(address) = first {
-                return Ok(address.to_owned());
-            }
-        }
-        sleep(Duration::from_secs(1));
-    }
-    Err(format!(
-        "no address here is in `node_networks`: {}",
-        networks.join(", ")
-    ))
-}
-
 /// The control planes the cluster has now, as it says to this node, if it answers.
 fn control_planes_now() -> Option<BTreeMap<String, String>> {
-    let kubeconfig = format!("--kubeconfig={KUBELET_KUBECONFIG}");
     let args = [
-        "15",
-        "kubectl",
-        &kubeconfig,
         "get",
         "nodes",
         "-l",
@@ -143,7 +117,7 @@ fn control_planes_now() -> Option<BTreeMap<String, String>> {
         "-o",
         "json",
     ];
-    let nodes: Value = serde_json::from_str(&output("timeout", &args).ok()?).ok()?;
+    let nodes: Value = serde_json::from_str(&Api::node().kubectl(&args).ok()?).ok()?;
     let planes = control_planes_in(&nodes);
     (!planes.is_empty()).then_some(planes)
 }
@@ -508,10 +482,6 @@ fn secret_json(layout: &Layout, name: &str) -> Result<Value, String> {
 
 fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&read_text(path)?).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn read_text(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn text_field(value: &Value, field: &str, from: &str) -> Result<String, String> {
