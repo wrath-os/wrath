@@ -158,7 +158,7 @@ cluster with one control plane starts by itself.
 
 ```console
 $ wrath --host cp1 kube status
-cp1 at 10.0.0.1
+cp1 at 10.0.0.1: ready, 3 of 3 control planes up
 
 etcd
   cp1   https://10.0.0.1:2380   votes
@@ -174,6 +174,13 @@ w1     Ready    <none>          4m    v1.37.4
 
 Each node also says how it is every half minute. `wrath status` shows it, and so does the starmole
 console, to a machine whose rule has `get:kubernetes`.
+`kube status --json` gives what it says, in fields that tell another program who votes, who leads
+and which members it reaches:
+
+```console
+$ wrath --host cp1 kube status --json | jq -c '{healthy, message, votes, leader, sees}'
+{"healthy":true,"message":"ready, 3 of 3 control planes up","votes":true,"leader":"cp2","sees":["cp1","cp2","cp3"]}
+```
 
 `--host` runs the command on that machine through its agent, for a caller whose rule in
 `[agent] allow` has `command:kube status`, or over SSH.
@@ -287,6 +294,17 @@ w1 is upgrading, since 2026-12-13 10:24 UTC
 Repair the node and the others go on by themselves. To go on without it, take its turn from it with
 `wrath --host cp1 kube upgrade --resume`. When several have their turn, that takes it from those
 that failed, or from the one you name after it.
+
+To keep a node from upgrading for a while, such as during a launch, hold it back, and release it
+when you're ready:
+
+```sh
+wrath --host cp1 kube hold w1 --why "the launch"
+wrath --host cp1 kube release w1
+```
+
+Without a node named, that's every node. A held node waits for its turn, and `kube health` says who
+holds which, since when and why. Holding only delays, so it's safe to let many people do it.
 
 With many workers, let several go at once:
 

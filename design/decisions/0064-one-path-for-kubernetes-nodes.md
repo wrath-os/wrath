@@ -1,6 +1,6 @@
 # 0064: One path for Kubernetes nodes
 
-Status: proposed, 2026-12-15.
+Status: accepted, 2026-12-15. Built the same day, in the four steps below.
 
 ## Context
 
@@ -82,7 +82,7 @@ timer and at the end of every verb, so a node that missed something catches up t
 ### Reports in the shape 0061 gives
 
 The timer writes the fields every kind of cluster shares: `kind`, `cluster`, `part`, `version`,
-`health`, `why`, `votes`, `leader`, `sees`, `details` and `actions`. `wrath kube status --json`
+`healthy`, `message`, `votes`, `leader`, `members`, `sees`, `details` and `actions`. `wrath kube status --json`
 prints them, and the agent, the console and a coordinator read the same thing.
 
 ### What a coordinator uses

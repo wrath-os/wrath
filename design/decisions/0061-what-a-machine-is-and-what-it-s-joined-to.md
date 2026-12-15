@@ -106,9 +106,10 @@ Each machine reports its own part, in fields every kind of cluster shares:
 |---|---|
 | `kind`, `cluster`, `part` | Which cluster, and as what |
 | `version` | What it runs |
-| `health`, `why` | Well, struggling or down, and the reason in words |
+| `healthy`, `message` | Well or not, or null while that can't be said, and the reason in words |
 | `votes` | Whether it counts towards a majority |
 | `leader` | Who it thinks leads, if anyone does |
+| `members` | The members it knows of |
 | `sees` | The members it can reach |
 | `details` | Labelled values of its own, such as how far a replica is behind |
 | `actions` | What can be asked of it: drain, snapshot, promote |
