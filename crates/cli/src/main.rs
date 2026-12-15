@@ -477,16 +477,6 @@ enum Command {
         #[arg(long, default_value = "/")]
         root: PathBuf,
     },
-    /// Fill in files with secrets during activation
-    #[command(hide = true)]
-    FillTemplates {
-        /// The files to fill in, as JSON: each name to its parts
-        spec: PathBuf,
-        /// Where the decrypted secrets are
-        secrets: PathBuf,
-        /// The directory to write the files to
-        out: PathBuf,
-    },
 }
 
 #[derive(Subcommand)]
@@ -1315,8 +1305,6 @@ fn run() -> ExitCode {
         Command::Activate { system, mode, root } => {
             activate::activate(&system, mode, &root).map(|()| ExitCode::SUCCESS)
         }
-        Command::FillTemplates { spec, secrets, out } => templates::machine_values()
-            .and_then(|machine| templates::fill(&spec, &secrets, &machine, &out)),
     };
     match result {
         Ok(code) => code,
@@ -2027,8 +2015,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Provide { .. }
         | Command::HomeSecrets
         | Command::Setup { .. }
-        | Command::Activate { .. }
-        | Command::FillTemplates { .. } => false,
+        | Command::Activate { .. } => false,
     }
 }
 
