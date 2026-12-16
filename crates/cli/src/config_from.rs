@@ -32,7 +32,7 @@ pub fn is_url(given: &str) -> bool {
 }
 
 /// `url` without its `//dir`, and the directory, when it names one.
-fn split_dir(url: &str) -> (&str, Option<&str>) {
+pub(crate) fn split_dir(url: &str) -> (&str, Option<&str>) {
     let after_scheme = url.find("://").map_or(0, |at| at + 3);
     match url[after_scheme..].find("//") {
         Some(at) => {

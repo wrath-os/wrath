@@ -468,6 +468,9 @@ pub fn apply(
         && unfinished.is_none()
         && rebuilt.as_ref().is_some_and(Vec::is_empty)
     {
+        let running =
+            std::fs::canonicalize("/run/system").map_err(|e| format!("/run/system: {e}"))?;
+        crate::release::follow::check_system(&running, &model)?;
         // It may have come from elsewhere before, such as a checkout applied by hand.
         let history = here::history().unwrap_or_default();
         if let Some(generation) = history.iter().find(|g| g.current) {
@@ -505,6 +508,7 @@ pub fn apply(
         return Ok(crate::upgrade::wait(&builds));
     }
     let system = build_generation(&model, false)?;
+    crate::release::follow::check_system(&system, &model)?;
     if let Some(record) = record {
         record.write()?;
     }

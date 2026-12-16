@@ -239,13 +239,18 @@ pub fn finish(
             Kind::Failed,
             "it stopped with errors; `journalctl -u wrath-upgrade` has them".to_owned(),
         ),
-        Ok(_) => (
-            Kind::Done,
-            match crate::config_from::get() {
-                Some(from) => format!("up to date with {from}"),
-                None => format!("up to date with {follows}"),
-            },
-        ),
+        Ok(_) => {
+            crate::release::follow::accepted()?;
+            let message = match (
+                crate::release::follow::done_message(),
+                crate::config_from::get(),
+            ) {
+                (Some(release), _) => release,
+                (None, Some(from)) => format!("up to date with {from}"),
+                (None, None) => format!("up to date with {follows}"),
+            };
+            (Kind::Done, message)
+        }
         Err(message) => (Kind::Failed, message.clone()),
     };
     keep(root, kind, &message)?;

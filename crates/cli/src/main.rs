@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use generations::Switch;
+use release::follow::Next;
 use wrath_build::image::INSTALL;
 use wrath_build::seed_pack;
 use wrath_build::store::Lab;
@@ -682,13 +683,20 @@ fn run() -> ExitCode {
                 | Command::Update { list: true, .. }
         );
     // A configuration from a URL is fetched once, then acted on like a directory, read-only.
-    let url = cli
+    let given_url = cli
         .config
         .as_deref()
         .and_then(Path::to_str)
         .filter(|given| config_from::is_url(given))
-        .map(str::to_owned)
-        .or_else(|| follows.clone().filter(|_| fetches_follows));
+        .map(str::to_owned);
+    // A machine that follows releases acts on the configuration of the release it takes.
+    let releases = follows
+        .as_ref()
+        .filter(|_| given_url.is_none() && fetches_follows)
+        .and_then(|_| switching::running_model())
+        .and_then(|path| read_model(&path).ok())
+        .filter(release::follow::follows_releases);
+    let url = given_url.or_else(|| follows.clone().filter(|_| fetches_follows));
     let automatic = matches!(
         cli.command,
         Command::Apply {
@@ -704,7 +712,15 @@ fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Some(url) = &url {
-        match config_from::fetch(url) {
+        let fetched = match &releases {
+            Some(running) => match release::follow::resolve(running, url, automatic) {
+                Ok(Next::Config(dir)) => Ok(dir),
+                Ok(Next::Done(code)) => return code,
+                Err(message) => Err(message),
+            },
+            None => config_from::fetch(url),
+        };
+        match fetched {
             Ok(dir) => {
                 timing::done("fetching the configuration");
                 cli.config = Some(dir);
@@ -911,6 +927,11 @@ fn run() -> ExitCode {
                 Some(host) => on_host(&host, how, yes, &machine, &modules),
                 None => {
                     let result = switch(system, how, yes, &machine, &modules);
+                    if let Ok(ExitCode::SUCCESS) = &result
+                        && let Err(message) = release::follow::accepted()
+                    {
+                        style::warning(&message);
+                    }
                     if let (Some(follows), Ok(ExitCode::SUCCESS)) = (&follows, &result) {
                         let from = generations::current_generation().and_then(|g| g.from);
                         let _ = upgrade::applied_by_hand(Path::new("/"), follows, from.as_ref());
