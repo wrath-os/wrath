@@ -87,7 +87,7 @@ already gives an unpacked tree, so a machine checks the archive it fetched again
 without trusting the host that served it.
 
 Signatures are SSH signatures (`ssh-keygen -Y sign`) in the namespace `wrath-release`, over the
-record's bytes. They sit beside it in `SERIAL.sig`, one armored signature after another, so
+record's bytes. They sit beside it in `SERIAL.toml.sig`, one armored signature after another, so
 adding one never changes what was signed. wrath verifies `ssh-ed25519` and
 `sk-ssh-ed25519@openssh.com` signatures itself with the ed25519 code it already has, requiring
 user presence for a hardware key. Other key types are an error where `signed_by` lists them.
@@ -95,7 +95,7 @@ user presence for a hardware key. Other key types are an error where `signed_by`
 ### Where releases are kept
 
 On a branch of the repository machines follow, `wrath-releases`, as `SERIAL.toml` and
-`SERIAL.sig`. A machine fetches the branch the way it fetches the configuration, with the same
+`SERIAL.toml.sig`. A machine fetches the branch the way it fetches the configuration, with the same
 token, so releases are exactly as private as the repository, and nothing new needs credentials.
 `updates.releases` names another place for them, such as a `path:` directory for tests and
 machines without a network. starmole and a coordinator can serve the same files later.
@@ -158,7 +158,7 @@ install --release` takes the newest release that passes for the machine, as it w
   that release: per machine, its plan, with every change to `signed_by`, caches, secrets'
   recipients and `agent.allow` called out.
 - Signing is `ssh-keygen -Y sign -n wrath-release -f KEY DIR/1042.toml`, on the signer's own
-  device, appending to `1042.sig`. wrath adds no command for it.
+  device, appending to `1042.toml.sig`. wrath adds no command for it.
 - `wrath release check DIR/1042.toml` verifies the signatures and says, per machine, whether it
   would take the release or how many more signatures it needs, and whether the caches that
   machine trusts have its system.
@@ -214,3 +214,29 @@ grapes: `updates.signed_by`, `updates.signatures`, `updates.releases` and
 - Roles that evaluate for themselves, and auditors (fleet.md).
 - Splitting the keys that sign releases from one held offline that may replace them.
 - Pruning old releases from the branch.
+
+## Built so far
+
+- Steps 1 to 4, 2026-12-17. Signatures sit in `SERIAL.toml.sig`, the name `ssh-keygen -Y sign`
+  gives, and more signers append theirs with `ssh-keygen -Y sign ... < 1042.toml >>
+  1042.toml.sig`.
+- The record has no `lock`: `tree` hashes the whole repository, every lock in it included.
+- A machine evaluates the release's configuration, at the commit and checked against `tree`, and
+  refuses what it builds when that isn't the system the release pins for it. So it goes through
+  the same plan, guards and holds as any upgrade, and a system that differs is caught where it's
+  built. Fetching the pinned system without evaluating waits for roles that evaluate for
+  themselves.
+- `release make` takes the configuration from `-C URL`, so `tree` is what machines compute, and
+  names machines by `machines.toml`, or by `system.hostname` without roles. A configuration with
+  roles and no `machines.toml` can't be released yet. Run once per configuration, it adds
+  machines to the newest release while nobody has signed it and its commit is the same.
+- `release check` reads the keys from the system the release before pinned for each machine, or
+  this release's, when they're in the store. It doesn't ask caches whether they have the
+  systems yet.
+- A plain `wrath plan` or `apply` on a machine that follows releases acts on the newest release
+  it takes, or the one it took last when nothing newer passes.
+- `native-release` checks it in a VM: an unsigned release passed over; signed, taken; a key not
+  listed, a repository changed since the release, a release from the future and another record
+  under a taken serial refused or waiting; three releases while it was off, straight to the
+  newest.
+- Step 5, install from a release, is left.

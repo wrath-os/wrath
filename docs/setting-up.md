@@ -531,6 +531,77 @@ token = { secret = "github-token" }
 `wrath secret edit github-token` keeps it encrypted next to the configuration, and `wrath status`
 on the machine says which token it reads its upgrades with.
 
+### Signed releases
+
+Following the newest commit trusts whoever can push to the repository, and the host for what it
+serves. A machine can follow signed releases instead: a record of a commit and the system each
+machine runs, signed with SSH keys its configuration lists.
+
+```toml
+[updates]
+from = "github:you/machines//servers"
+automatic = "daily"
+signed_by = [
+  "ssh-ed25519 AAAA... ci",
+  "sk-ssh-ed25519@openssh.com AAAA... you",
+]
+signatures = 2      # how many of them must sign; 1 when left out
+```
+
+With `signed_by`, the machine applies only releases at least `signatures` of those keys signed,
+and nothing else. It checks that the repository it fetches at the release's commit is the one
+the release was made from, and that what it builds is the system the release pins for it, by
+name: its `machines.toml` name, or its hostname. Keys in a file and on a hardware key both work.
+
+Releases are kept on the `wrath-releases` branch of the repository, as `1042.toml` with its
+signatures in `1042.toml.sig`, so they're as private as the repository and read with the same
+token. `releases = "path:/srv/releases"` keeps them somewhere else.
+
+Making one, from a checkout of that branch:
+
+```sh
+wrath -C github:you/machines//servers release make --into releases
+ssh-keygen -Y sign -n wrath-release -f ~/.ssh/id_ed25519 < releases/1042.toml >> releases/1042.toml.sig
+wrath release check releases/1042.toml
+```
+
+`release make` builds every machine of the configuration, as the machines will, and says what
+changed for each since the last release, calling out changes to the keys that sign, the caches
+it trusts, its secrets and who may reach its agent. Run it once for each configuration in the
+repository; machines of the same commit go in the same release until someone signs it.
+`release check` says, for each machine, whether it would take the release or how many more
+signatures it needs. Commit and push the branch to publish it, and push the systems to the
+machines' cache, or let them build.
+
+Different roles can ask for different signatures. Test machines that list only CI's key take
+every release CI signs; production machines that need CI's and yours take the ones you've signed
+too, and skip the rest:
+
+```toml
+# roles/test.toml
+[updates]
+signed_by = ["ssh-ed25519 AAAA... ci"]
+
+# roles/prod.toml
+[updates]
+signed_by = ["ssh-ed25519 AAAA... ci", "sk-ssh-ed25519@openssh.com AAAA... you"]
+signatures = 2
+```
+
+What a machine refuses, it says why in `wrath status` and the upgrade's log: too few signatures,
+a release of another repository, one that pins nothing for it, a repository that changed since
+the release was made. A release issued later than the machine's clock waits until the clock
+catches up. A machine never goes back to an older release than it took, and a machine that was
+off for a while applies the newest one it finds. Two different releases under one number are
+refused and kept in `/wrath/system/release-evidence`.
+
+Keys change through releases: a release signed by today's keys can list new ones for the next.
+A key a release drops is never trusted again on that machine, even after a rollback. Losing
+enough keys to sign means applying a new configuration to each machine by hand.
+
+When no new release has come for 30 days, logins say so, since where releases are kept may be
+holding them back. `release_warn = 60` under `[updates]` changes how long.
+
 ## Secrets
 
 Secrets are encrypted with [age](https://age-encryption.org) and kept in `secrets/` next to the
