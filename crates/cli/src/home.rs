@@ -301,7 +301,7 @@ fn only_files(before: &Value, after: &Value, user: &str) -> bool {
             home.remove("templates");
         }
         if let Some(fields) = model.as_object_mut() {
-            for field in ["options", "reloads", "setting_files"] {
+            for field in ["options", "reloads", "setting_files", "overridden"] {
                 fields.remove(field);
             }
         }
@@ -746,17 +746,21 @@ fn switch(
         Err(e) => crate::style::warning(&e),
     }
     services(before.map(|model| entry(model, user)), entry(after, user));
-    tell_programs(before, after, user);
+    tell_programs(before, after, user, &home);
     Ok(number)
 }
 
-/// Tells programs running in the session about the files that changed in the home, as each says
+/// Says which changed files in the home have files their programs keep of their own going over
+/// them, and tells programs running in the session about the files that changed, as each says
 /// it reads them again. Models that don't read back, as from an older wrath, tell nothing.
-fn tell_programs(before: Option<&Value>, after: &Value, user: &str) {
+fn tell_programs(before: Option<&Value>, after: &Value, user: &str, home: &Path) {
     let read = |model: &Value| Model::from_json(&model.to_string()).ok();
     let (Some(before), Some(after)) = (before.and_then(read), read(after)) else {
         return;
     };
+    for note in crate::reload::overridden(&before, &after, user, home) {
+        crate::style::note(&note);
+    }
     let due = crate::reload::due(&before, &after, user);
     let uid = rustix::process::getuid().as_raw();
     for failed in crate::reload::tell(user, uid, &due, false) {

@@ -146,6 +146,9 @@ pub struct Output {
     pub setting_files: BTreeSet<String>,
     /// How running programs pick up changes to the files they read, by path as plans show them.
     pub reloads: BTreeMap<String, Reload>,
+    /// Files of a program's own that go over files in homes when they're there, by the home
+    /// file's path as plans show it.
+    pub overridden: BTreeMap<String, Overridden>,
     /// Packages whose units, users, tmpfiles, udev rules and D-Bus services join the system, such
     /// as `dbus`. Other packages only add programs.
     pub service_packages: BTreeSet<String>,
@@ -379,6 +382,50 @@ impl Reload {
             },
             _ => None,
         }
+    }
+}
+
+/// Files a program keeps of its own that go over one in a home, such as what its settings window
+/// saved, so a change to the home's file may not show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overridden {
+    /// Paths in the same home, as `~/.local/state/noctalia/settings.toml`.
+    pub by: Vec<String>,
+    /// How to see or undo what they hold, said along with them.
+    pub hint: Option<String>,
+}
+
+impl Overridden {
+    pub fn to_value(&self) -> Value {
+        let by = self.by.iter().cloned().map(Value::Str).collect();
+        let mut fields = BTreeMap::from([("by".to_owned(), Value::List(by))]);
+        if let Some(hint) = &self.hint {
+            fields.insert("hint".to_owned(), Value::Str(hint.clone()));
+        }
+        Value::Table(fields)
+    }
+
+    /// The one [`Overridden::to_value`] made `value` from.
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let Value::Table(fields) = value else {
+            return None;
+        };
+        let Some(Value::List(by)) = fields.get("by") else {
+            return None;
+        };
+        let by = by.iter().map(|path| match path {
+            Value::Str(path) => Some(path.clone()),
+            _ => None,
+        });
+        let hint = match fields.get("hint") {
+            None => None,
+            Some(Value::Str(hint)) => Some(hint.clone()),
+            Some(_) => return None,
+        };
+        Some(Self {
+            by: by.collect::<Option<_>>()?,
+            hint,
+        })
     }
 }
 

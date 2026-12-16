@@ -1,0 +1,4 @@
+[files."~/.config/app/config"]
+text = "one\n"
+overridden_by = ["~/.local/state/app/settings"]
+hint = "`app settings` shows it"

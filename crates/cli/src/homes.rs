@@ -193,25 +193,32 @@ pub fn replaced(root: &Path, files: &Files<'_>, record: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Each user in `/etc/passwd` under `root`, with the home it gives them.
+pub fn passwd_homes(root: &Path) -> Vec<(String, String)> {
+    let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap_or_default();
+    passwd
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split(':').collect();
+            Some((fields.first()?.to_string(), fields.get(5)?.to_string()))
+        })
+        .collect()
+}
+
 /// [`replaced`] for every home the running system under `root` linked files into.
 pub fn replaced_in_homes(root: &Path) -> Vec<String> {
     let records = under(root, Path::new(HOME_RECORDS));
-    let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap_or_default();
     let mut notes = Vec::new();
-    for line in passwd.lines() {
-        let fields: Vec<&str> = line.split(':').collect();
-        let (Some(user), Some(home)) = (fields.first(), fields.get(5)) else {
-            continue;
-        };
-        let record = records.join(user);
+    for (user, home) in passwd_homes(root) {
+        let record = records.join(&user);
         if !record.exists() {
             continue;
         }
-        let through = through_running(user);
+        let through = through_running(&user);
         let source = under(root, &through);
         let files = Files {
-            user,
-            home: Path::new(home),
+            user: &user,
+            home: Path::new(&home),
             owner: None,
             source: &source,
             through: &through,

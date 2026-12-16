@@ -1146,6 +1146,11 @@ fn switch_steps(
     }
     warn(steps.time("wrappers", || make_wrappers(root, system, &after))?);
     steps.time("on-machine", || crate::on_machine::apply(system))?;
+    // Homes are linked by now, so files programs keep of their own that go over changed ones
+    // are said.
+    steps.time("overridden", || {
+        warn(crate::reload::overridden_in_homes(root, &before, &after));
+    });
     steps.time("systemd-tmpfiles", || {
         run(Command::new("systemd-tmpfiles").arg("--create"))
     })?;

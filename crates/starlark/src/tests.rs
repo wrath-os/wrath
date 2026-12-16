@@ -194,6 +194,53 @@ fn a_reload_is_a_way_programs_read_files_again() {
 }
 
 #[test]
+fn a_file_says_which_files_of_its_programs_own_go_over_it() {
+    let evaluation = run(r#"
+def render(ctx: Context):
+    ctx.file("~/.config/noctalia/config.toml", "x\n", user = "john",
+             overridden_by = ["~/.local/state/noctalia/settings.toml"],
+             hint = "`noctalia config export merged` shows it")
+    ctx.file("~/.config/a", "x\n", user = "john", overridden_by = ["~/.a", "~/.b"])
+    ctx.file("~/.config/bat/config", "x\n", user = "john")
+
+module(name = "desktop", options = {}, render = render)
+"#)
+    .unwrap();
+
+    let overridden = &output_of(&evaluation, "desktop").overridden;
+    let shown: Vec<String> = overridden
+        .iter()
+        .map(|(path, over)| format!("{path}: {}", over.by.join(" ")))
+        .collect();
+    let hint = overridden["~john/.config/noctalia/config.toml"]
+        .hint
+        .as_deref();
+    assert_eq!(hint, Some("`noctalia config export merged` shows it"));
+    insta::assert_snapshot!(shown.join("\n"), @r#"
+    ~john/.config/a: ~/.a ~/.b
+    ~john/.config/noctalia/config.toml: ~/.local/state/noctalia/settings.toml
+    "#);
+
+    let error_of = |call: &str| {
+        run(&format!(
+            "def render(ctx: Context):\n    {call}\n\n\
+             module(name = \"m\", options = {{}}, render = render)\n"
+        ))
+        .unwrap_err()
+    };
+    let system = error_of(r#"ctx.file("/etc/a", "x", overridden_by = ["~/.a"])"#);
+    assert!(system.contains("for a file in a home"), "{system}");
+    let outside = error_of(r#"ctx.file("~/.a", "x", user = "j", overridden_by = ["/etc/a"])"#);
+    assert!(outside.contains("starts with `~/`"), "{outside}");
+    let plain = error_of(r#"ctx.file("~/.a", "x", user = "j", overridden_by = ["~/x/../b"])"#);
+    assert!(plain.contains("`~/b`"), "{plain}");
+    let none = error_of(r#"ctx.file("~/.a", "x", user = "j", overridden_by = [])"#);
+    assert!(none.contains("names no files"), "{none}");
+    let hint = error_of(r#"ctx.file("~/.a", "x", user = "j", hint = "see")"#);
+    assert!(hint.contains("goes with `overridden_by`"), "{hint}");
+}
+
+#[test]
 fn values_read_are_copies() {
     let evaluation = run(r#"
 def render(ctx: Context):

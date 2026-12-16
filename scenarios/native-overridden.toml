@@ -1,0 +1,18 @@
+title = "a switch says when a file the program keeps of its own overrides one it changed"
+
+[vm]
+config = "scenarios/fixtures/native-overridden"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "systemctl start user@$(id -u john).service && cp -r /run/system/config /srv/m && echo up", stdout_contains = "up" },
+  # Without the program's own file, there's nothing to say.
+  { run = '''sed -i 's/one/two/' /srv/m/users/john.toml && wrath --source grapes=/run/system/grapes apply -C /srv/m --yes > /root/out 2>&1; cat /home/john/.config/app/config; grep -c "overrides" /root/out || true''', stdout_contains = "two\n0" },
+  { run = '''mkdir -p /home/john/.local/state/app && touch /home/john/.local/state/app/settings && sed -i 's/two/three/' /srv/m/users/john.toml && wrath --source grapes=/run/system/grapes apply -C /srv/m --yes 2>&1''', stdout_contains = "john's ~/.config/app/config changed, but ~/.local/state/app/settings overrides it: `app settings` shows it" },
+  # A switch that leaves the file as it was says nothing of it.
+  { run = '''touch /srv/m/system.toml && wrath --source grapes=/run/system/grapes apply -C /srv/m --yes > /root/out 2>&1; grep -c "overrides" /root/out || true''', stdout_contains = "0" },
+  # Watching, a save that changes the file says so too.
+  { run = '''mkfifo /run/answer && systemd-run --quiet --unit=answers --setenv=PATH sh -c "exec sleep infinity > /run/answer" && systemd-run --quiet --unit=system-watch --collect --setenv=PATH -p StandardInput=file:/run/answer script -qfc "wrath --source grapes=/run/system/grapes apply --watch -C /srv/m" /root/watch.log && for i in $(seq 150); do grep -q "nothing to try" /root/watch.log 2>/dev/null && break; sleep 0.2; done; grep -o "nothing to try" /root/watch.log''', stdout_contains = "nothing to try" },
+  { run = '''sed -i 's/three/four/' /srv/m/users/john.toml && for i in $(seq 150); do grep -q "overrides it" /root/watch.log && break; sleep 0.2; done; cat /home/john/.config/app/config; grep -o "settings overrides it" /root/watch.log''', stdout_contains = "four\nsettings overrides it" },
+]
+timeout_secs = 900

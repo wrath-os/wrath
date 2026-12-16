@@ -31,7 +31,7 @@ pub use reference::module_api;
 /// The version of the host API, what modules and styles call, that this wrath provides. A set
 /// says the one it needs in its `set.toml`. Raised whenever what modules and styles can call
 /// changes, which a test holds it to against `host-api.txt`.
-pub const HOST_API: u32 = 10;
+pub const HOST_API: u32 = 11;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -60,8 +60,8 @@ use starlark_derive::starlark_value;
 use wrath_eval::{
     Build, Command, ConfigKind, ConfigReader, Diagnostic, EVERY, File, FileId, Generator, Guard,
     Level, ListMerge, MACHINE_VALUES, Module, OptionPath, OptionSpec, OptionUse, OptionUses,
-    Output, RELOAD_SIGNALS, ReadError, Reload, RenderError, RuntimePart, Secret, Setting, Sources,
-    Span, Template, Type, Unit, UnitAction, Value, Wrapper, formats, home_path,
+    Output, Overridden, RELOAD_SIGNALS, ReadError, Reload, RenderError, RuntimePart, Secret,
+    Setting, Sources, Span, Template, Type, Unit, UnitAction, Value, Wrapper, formats, home_path,
 };
 
 /// The module variable that holds the render function after `module(...)` runs.
@@ -340,6 +340,40 @@ fn reload_of(value: StarValue<'_>) -> Result<Reload, String> {
                 .to_owned(),
         ),
     }
+}
+
+/// The files a program keeps of its own that go over a file in `user`'s home, from what a module
+/// passed as `overridden_by` and `hint`.
+fn overridden_of(
+    by: Option<StarValue<'_>>,
+    hint: Option<&str>,
+    user: Option<&str>,
+) -> Result<Option<Overridden>, String> {
+    let Some(by) = by else {
+        return match hint {
+            Some(_) => Err("a hint goes with `overridden_by`".to_owned()),
+            None => Ok(None),
+        };
+    };
+    if user.is_none() {
+        return Err("`overridden_by` is for a file in a home".to_owned());
+    }
+    let by = strings(by).map_err(|e| format!("overridden_by: {e}"))?;
+    if by.is_empty() {
+        return Err("`overridden_by` names no files".to_owned());
+    }
+    for path in &by {
+        if !path.starts_with("~/") {
+            return Err(format!(
+                "overridden_by: `{path}` is in the same home, so it starts with `~/`"
+            ));
+        }
+        named_plainly(path).map_err(|message| format!("overridden_by: `{path}` {message}"))?;
+    }
+    Ok(Some(Overridden {
+        by,
+        hint: hint.map(str::to_owned),
+    }))
 }
 
 /// A list of strings, such as `configurations`.
@@ -1025,7 +1059,10 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
     /// without asking. `reload` says how a program that's running picks up a change: `"watched"`
     /// when it reads the file again on its own, a command such as `["makoctl", "reload"]`, or a
     /// signal such as `{"signal": "USR1", "program": "kitty"}`. A command or a signal is for a
-    /// file in a home, since it's run or sent in the user's session.
+    /// file in a home, since it's run or sent in the user's session. `overridden_by` names files
+    /// in the same home the program keeps of its own and reads over this one, such as what its
+    /// settings window saved; when a switch changes this file and one of them is there, it says
+    /// so, with `hint` on how to see or undo what they hold.
     #[allow(clippy::too_many_arguments)]
     fn file<'v>(
         #[starlark(this)] _this: StarValue<'v>,
@@ -1038,9 +1075,13 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] next_login: bool,
         #[starlark(require = named, default = false)] setting: bool,
         #[starlark(require = named, default = NoneOr::None)] reload: NoneOr<StarValue<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] overridden_by: NoneOr<StarValue<'v>>,
+        #[starlark(require = named, default = NoneOr::None)] hint: NoneOr<&str>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<NoneType> {
         let (rendering, at) = rendering(eval)?;
+        let overridden = overridden_of(overridden_by.into_option(), hint.into_option(), user)
+            .map_err(|message| rendering.invalid(at, format!("file `{path}`: {message}")))?;
         let (mode, owner, group) = (mode.into_option(), owner.into_option(), group.into_option());
         let reload = reload
             .into_option()
@@ -1095,6 +1136,9 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             if let Some(reload) = reload {
                 output.reloads.insert(shown.clone(), reload);
             }
+            if let Some(overridden) = overridden {
+                output.overridden.insert(shown.clone(), overridden);
+            }
             if next_login {
                 output.next_login.insert(shown);
             }
@@ -1137,6 +1181,9 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
         }
         if let Some(reload) = reload {
             output.reloads.insert(shown.clone(), reload);
+        }
+        if let Some(overridden) = overridden {
+            output.overridden.insert(shown.clone(), overridden);
         }
         if next_login {
             output.next_login.insert(shown);

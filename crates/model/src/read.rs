@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrath_eval::{Reload, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper};
+use wrath_eval::{
+    Overridden, Reload, RuntimePart, Section, Template, Unit, UnitAction, Value, Wrapper,
+};
 
 use crate::{Build, Cache, Command, File, Guard, Home, Model, Secret, Source, VERSION};
 
@@ -56,6 +58,18 @@ impl Model {
                         let reload = Reload::from_value(reload)
                             .ok_or(format!("the reload of `{path}` isn't one"))?;
                         Ok((path.clone(), reload))
+                    })
+                    .collect::<Result<_, String>>()?,
+            },
+            overridden: match fields.get("overridden") {
+                None => BTreeMap::new(),
+                Some(value) => table(value, "overridden")?
+                    .iter()
+                    .map(|(path, by)| {
+                        let by = Overridden::from_value(by).ok_or(format!(
+                            "what goes over `{path}` isn't said as it should be"
+                        ))?;
+                        Ok((path.clone(), by))
                     })
                     .collect::<Result<_, String>>()?,
             },
