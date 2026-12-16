@@ -141,10 +141,19 @@ pub fn print_takes(model: &Model, builds: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// What getting to `model` takes, asking caches for traces and building nothing.
-fn system_takes(model: &Model) -> Result<wrath_build::graph::Takes, String> {
+/// What getting to `model` takes, asking caches for traces and building nothing. What's worked
+/// out is kept for this run, so a build of the same packages after it starts from there.
+pub fn system_takes(model: &Model) -> Result<wrath_build::graph::Takes, String> {
     let value = serde_json::from_str(&model.canonical()).map_err(|e| e.to_string())?;
-    wrath_build::graph::system_takes(&crate::places::grapes()?, &crate::places::work(), &value)
+    wrath_build::graph::system_takes(&recipes()?, &crate::places::work(), &value)
+}
+
+/// Where grapes' recipes are, as builds name them.
+fn recipes() -> Result<PathBuf, String> {
+    let grapes = crate::places::grapes()?;
+    grapes
+        .canonicalize()
+        .map_err(|e| format!("cannot find the recipes in {}: {e}", grapes.display()))
 }
 
 /// Whether this user can make files in `dir`.
@@ -228,10 +237,7 @@ pub fn build_generation(model: &Model, test: bool) -> Result<PathBuf, String> {
     if !crate::known::recipes_here() {
         return Err(crate::known::NO_RECIPES.to_owned());
     }
-    let grapes = crate::places::grapes()?;
-    let repository = grapes
-        .canonicalize()
-        .map_err(|e| format!("cannot find the recipes in {}: {e}", grapes.display()))?;
+    let repository = recipes()?;
     // The generation keeps the model with what only root may read hidden; the builder gets all
     // of it.
     let kept = wrath_build::graph::Kept {

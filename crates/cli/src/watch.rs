@@ -75,6 +75,8 @@ struct Watching<'a> {
     running: Option<Model>,
     /// When the watcher last tried something, while a trial of its own runs.
     tried: Option<Instant>,
+    /// Whether what a save builds has been worked out, or is being, or a save came first.
+    ready: bool,
 }
 
 /// Watches `config`, evaluated by `evaluate` on each save, and tries what it describes on
@@ -90,6 +92,7 @@ pub fn watch(
         running: machine.running()?,
         machine,
         tried: None,
+        ready: false,
     });
     println!(
         "watching {}: a save that only changes settings is tried at once, anything more asks \
@@ -191,8 +194,15 @@ impl Watching<'_> {
         let plan = wrath_model::plan(self.running.as_ref().unwrap_or(&Model::default()), &model);
         if plan.is_empty() {
             println!("nothing to try: it runs this already");
+            // What the next save builds is worked out while nothing is saved, after an
+            // evaluation has said which caches to ask. A save that comes before it's done waits
+            // for it rather than working it out again.
+            if !std::mem::replace(&mut self.ready, true) {
+                std::thread::spawn(move || generations::system_takes(&model));
+            }
             return Ok(());
         }
+        self.ready = true;
         let settings = self.running.is_some() && plan.settings_only();
         if !settings {
             crate::print_plan(&plan);
