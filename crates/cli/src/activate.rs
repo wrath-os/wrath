@@ -1113,6 +1113,8 @@ fn switch_steps(
     steps: &mut Steps,
 ) -> Result<(), String> {
     let (before, after, activation) = steps.time("compare", || compare(old, system))?;
+    let units_as_they_were =
+        old.is_some_and(|old| units_as_they_were(old, system, &before, &after));
     let passwd = fs::read_to_string(system.join("etc/passwd")).unwrap_or_default();
     let moved = homes_owned_by_others(root, &passwd);
     if !moved.is_empty() {
@@ -1147,9 +1149,11 @@ fn switch_steps(
     steps.time("systemd-tmpfiles", || {
         run(Command::new("systemd-tmpfiles").arg("--create"))
     })?;
-    steps.time("daemon-reload", || {
-        run(Command::new("systemctl").arg("daemon-reload"))
-    })?;
+    if !units_as_they_were {
+        steps.time("daemon-reload", || {
+            run(Command::new("systemctl").arg("daemon-reload"))
+        })?;
+    }
     let start = installed(&activation, &after);
     // A unit that failed before, as in a switch that went wrong, may have used up its start limit
     // restarting itself; this switch is a new attempt, so it starts with a clean count. A unit
@@ -1168,7 +1172,7 @@ fn switch_steps(
     })?;
     steps.time("start", || systemctl("start", &start))?;
     steps.time("user-managers", || {
-        switch_user_managers(root, &before, &after)
+        switch_user_managers(root, &before, &after, units_as_they_were)
     });
     steps.time("foreign", || link_foreign(root, system))
 }
@@ -1257,7 +1261,7 @@ fn running_users(listing: &str, passwd: &str) -> Vec<(String, u32)> {
 /// and stops those no longer enabled. Programs running in the session are told of changed files
 /// in the home that say how. A user's session going wrong doesn't fail the switch, so failures
 /// are warnings.
-fn switch_user_managers(root: &Path, before: &Model, after: &Model) {
+fn switch_user_managers(root: &Path, before: &Model, after: &Model, units_as_they_were: bool) {
     let (added, dropped) = user_unit_changes(before, after);
     let listing = Command::new("systemctl")
         .args([
@@ -1284,7 +1288,9 @@ fn switch_user_managers(root: &Path, before: &Model, after: &Model) {
             Ok(out) if out.status.success() => {}
             _ => eprintln!("wrath: {user}'s session: couldn't {what}"),
         };
-        warn("reload its units", &["daemon-reload"]);
+        if !units_as_they_were {
+            warn("reload its units", &["daemon-reload"]);
+        }
         for unit in &dropped {
             warn(&format!("stop {unit}"), &["stop", unit]);
         }
@@ -1304,6 +1310,44 @@ fn switch_user_managers(root: &Path, before: &Model, after: &Model) {
             eprintln!("wrath: {user}'s session: {failed}");
         }
     }
+}
+
+/// Whether switching from `old` to `new` leaves what service managers read as it was, so they need
+/// no reload: only settings changed, no file with `systemd` in its path did, and the systems'
+/// `etc/systemd` are the same, file for file. A reload a switch didn't need costs a moment; one
+/// it needed and skipped leaves units running as they were, so anything unsure reloads.
+fn units_as_they_were(old: &Path, new: &Path, before: &Model, after: &Model) -> bool {
+    let plan = wrath_model::plan(before, after);
+    plan.settings_only()
+        && !plan.files.iter().any(|file| file.name.contains("systemd"))
+        && tree_of(&old.join("etc/systemd"))
+            .is_some_and(|tree| Some(tree) == tree_of(&new.join("etc/systemd")))
+}
+
+/// Every file, directory and link under `dir`, by its path there, with what each holds or points
+/// at; `None` when it can't all be read.
+fn tree_of(dir: &Path) -> Option<BTreeMap<PathBuf, Vec<u8>>> {
+    let mut tree = BTreeMap::new();
+    let mut pending = vec![dir.to_owned()];
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path).ok()?;
+        let held = if meta.is_symlink() {
+            let mut held = b"link ".to_vec();
+            held.extend(fs::read_link(&path).ok()?.as_os_str().as_encoded_bytes());
+            held
+        } else if meta.is_dir() {
+            for entry in fs::read_dir(&path).ok()? {
+                pending.push(entry.ok()?.path());
+            }
+            b"dir".to_vec()
+        } else {
+            let mut held = b"file ".to_vec();
+            held.extend(fs::read(&path).ok()?);
+            held
+        };
+        tree.insert(path.strip_prefix(dir).ok()?.to_owned(), held);
+    }
+    Some(tree)
 }
 
 /// Says what activation left out, and carries on.
@@ -1714,6 +1758,43 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     use super::*;
+
+    #[test]
+    fn units_are_reloaded_unless_only_settings_changed_and_systemd_reads_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = |name: &str, unit: &str, link: &str| {
+            let units = dir.path().join(name).join(UNITS);
+            fs::create_dir_all(&units).unwrap();
+            fs::write(units.join("a.service"), unit).unwrap();
+            symlink(link, units.join("b.service")).unwrap();
+            dir.path().join(name)
+        };
+        let old = system("old", "[Service]\n", "/wrath/store/b");
+        let same = system("same", "[Service]\n", "/wrath/store/b");
+        let edited = system("edited", "[Service]\nNice=1\n", "/wrath/store/b");
+        let moved = system("moved", "[Service]\n", "/wrath/store/c");
+        let setting = |path: &str, text: &str| {
+            let mut model = Model::default();
+            let file = wrath_model::File {
+                mode: 0o644,
+                text: text.to_owned(),
+            };
+            model.files.insert(path.to_owned(), file);
+            model.setting_files.insert(path.to_owned());
+            model
+        };
+        let (before, after) = (setting("etc/niri.kdl", "a"), setting("etc/niri.kdl", "b"));
+        assert!(units_as_they_were(&old, &same, &before, &after));
+        assert!(!units_as_they_were(&old, &edited, &before, &after));
+        assert!(!units_as_they_were(&old, &moved, &before, &after));
+        assert!(!units_as_they_were(&old, dir.path(), &before, &after));
+        // A file systemd reads, even one marked a setting, and a change that isn't one.
+        let unit = |text| setting("etc/systemd/user/c.service", text);
+        assert!(!units_as_they_were(&old, &same, &unit("a"), &unit("b")));
+        let mut other = after.clone();
+        other.setting_files.clear();
+        assert!(!units_as_they_were(&old, &same, &before, &other));
+    }
 
     #[test]
     fn each_step_of_a_switch_is_recorded_with_how_long_it_took() {
