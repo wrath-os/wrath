@@ -1,0 +1,16 @@
+title = "a user's SSH agent runs in their session, and the session knows where it is"
+
+[vm]
+config = "scenarios/fixtures/native-ssh-agent"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "systemctl start user@$(id -u john).service user@$(id -u ada).service && echo up", stdout_contains = "up" },
+  # The agent holds keys added to it, through the socket the session's environment names.
+  { run = '''systemd-run --user -M john@ --wait --quiet -P sh -c 'ssh-keygen -q -t ed25519 -N "" -f "$HOME/key" && ssh-add -q "$HOME/key" && echo "$SSH_AUTH_SOCK" && ssh-add -l | grep -c ED25519' ''', stdout_contains = "/ssh-agent\n1" },
+  # Nobody types a passphrase here, which gpg-agent asks for before it takes a key: it answers on
+  # its socket, and asks with pinentry by its whole path.
+  { run = '''systemd-run --user -M ada@ --wait --quiet -P sh -c 'echo "$SSH_AUTH_SOCK"; ssh-add -l; true' ''', stdout_contains = "/gnupg/S.gpg-agent.ssh\nThe agent has no identities." },
+  { run = "tr '\\0' ' ' < /proc/$(pgrep -u ada -x gpg-agent)/cmdline", stdout_contains = "--pinentry-program /" },
+]
+timeout_secs = 600
