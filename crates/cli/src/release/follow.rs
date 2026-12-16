@@ -40,15 +40,15 @@ struct Chosen {
 }
 
 /// What a machine needs to follow releases, from its running configuration.
-struct Settings {
-    signed_by: Vec<String>,
-    signatures: usize,
+pub(crate) struct Settings {
+    pub signed_by: Vec<String>,
+    pub signatures: usize,
     releases: Option<String>,
     warn_days: i64,
 }
 
 impl Settings {
-    fn of(model: &Model) -> Option<Settings> {
+    pub(crate) fn of(model: &Model) -> Option<Settings> {
         let signed_by: Vec<String> = match model.options.get("updates.signed_by")? {
             Value::List(keys) => keys
                 .iter()
@@ -233,7 +233,12 @@ fn found(url: &str) -> Result<Vec<Found>, String> {
         Origin::Path(dir) => dir,
         _ => trees::follow(url)?.1,
     };
-    let entries = fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    found_in(&dir)
+}
+
+/// The releases in `dir`.
+pub(crate) fn found_in(dir: &Path) -> Result<Vec<Found>, String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut found = Vec::new();
     for entry in entries.flatten() {
         let file = entry.file_name();
@@ -349,7 +354,7 @@ fn read_accepted(root: &Path) -> Option<Accepted> {
     serde_json::from_str(&text).ok()
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs() as i64)

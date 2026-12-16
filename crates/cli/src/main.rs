@@ -414,6 +414,11 @@ enum Command {
         #[command(subcommand)]
         command: unlock::UnlockCommand,
     },
+    /// Make signed releases, which machines that list signers follow
+    Release {
+        #[command(subcommand)]
+        command: release::ReleaseCommand,
+    },
     /// Sign and push builds to a binary cache, which machines then fetch from
     Cache {
         #[command(subcommand)]
@@ -1250,6 +1255,12 @@ fn run() -> ExitCode {
                 .map(|()| ExitCode::SUCCESS),
             None => commands::run(&args),
         },
+        Command::Release { command } => match command {
+            release::ReleaseCommand::Make { into } => {
+                machine().and_then(|config| release_make(&config, &modules, &into))
+            }
+            release::ReleaseCommand::Check { file } => release::make::check(&file),
+        },
         Command::Cache { command } => {
             // A builder for a configuration pushes what it builds too, such as wrath at its pin.
             let current = matches!(
@@ -2034,6 +2045,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Unlock { .. }
         | Command::External(_)
         | Command::Cache { .. }
+        | Command::Release { .. }
         | Command::Dev { .. }
         | Command::Agent { .. }
         | Command::Provide { .. }
@@ -2217,6 +2229,67 @@ fn evaluate_as(config: &Path, modules: &Path, role: Option<&str>) -> Option<Eval
             }
         })
         .ok()
+}
+
+/// Builds every machine of `config`, fetched from the URL machines follow, and writes a release
+/// of them into `into`.
+fn release_make(config: &Path, modules: &Path, into: &Path) -> Result<ExitCode, String> {
+    let Some(config_from::ConfigFrom::Url { url, rev, .. }) = config_from::get() else {
+        return Err("a release is made from the URL machines follow, as \
+                    `wrath -C github:owner/repo//dir release make`, so it hashes what they fetch"
+            .into());
+    };
+    let (repository, dir) = config_from::split_dir(url);
+    let dir = dir.unwrap_or_default();
+    let mut root = config.to_path_buf();
+    for _ in Path::new(dir).components() {
+        root.pop();
+    }
+    let tree = trees::tree_hash(&root)?;
+    let commit = rev.clone().unwrap_or_else(|| tree.clone());
+    let build = |role: Option<&str>| -> Result<(PathBuf, wrath_model::Model), String> {
+        let model = model_as(config, modules, role).ok_or("the configuration doesn't evaluate")?;
+        Ok((generations::build_generation(&model, false)?, model))
+    };
+    let mut built = Vec::new();
+    if let [None] = all_roles(config)?.as_slice() {
+        let (system, model) = build(None)?;
+        let name = match model.options.get("system.hostname") {
+            Some(wrath_eval::Value::Str(name)) => name.clone(),
+            _ => {
+                return Err(
+                    "the configuration sets no `system.hostname` to name its machine by".into(),
+                );
+            }
+        };
+        built.push(release::make::Built {
+            name,
+            system,
+            model,
+        });
+    } else {
+        let machines = machine::all_listed(config);
+        if machines.is_empty() {
+            return Err(
+                "a configuration with roles names the machines a release covers in \
+                        `machines.toml`"
+                    .into(),
+            );
+        }
+        let mut roles = std::collections::BTreeMap::new();
+        for listed in machines {
+            if !roles.contains_key(&listed.role) {
+                roles.insert(listed.role.clone(), build(Some(&listed.role))?);
+            }
+            let (system, model) = roles[&listed.role].clone();
+            built.push(release::make::Built {
+                name: listed.name,
+                system,
+                model,
+            });
+        }
+    }
+    release::make::make(into, repository, &commit, &tree, dir, &built)
 }
 
 /// Every role of a configuration, or `[None]` for one that describes one machine.

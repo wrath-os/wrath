@@ -1,6 +1,8 @@
 //! SSH signatures as `ssh-keygen -Y sign` makes them (OpenSSH's PROTOCOL.sshsig), from ed25519
 //! keys, plain or on a hardware key. Nothing else signs a release.
 
+use std::collections::BTreeSet;
+
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256, Sha512};
 
@@ -83,6 +85,14 @@ pub(crate) fn armored(text: &str) -> Vec<&str> {
         rest = &rest[end..];
     }
     found
+}
+
+/// Which of `keys` signed `record` as a release, each once.
+pub(crate) fn signers(signatures: &str, record: &[u8], keys: &[Key]) -> BTreeSet<usize> {
+    armored(signatures)
+        .into_iter()
+        .filter_map(|armored| signer(armored, record, NAMESPACE, keys).ok())
+        .collect()
 }
 
 /// Which of `keys` made `armored`, a signature over `message` in `namespace`.

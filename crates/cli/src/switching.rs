@@ -690,7 +690,7 @@ pub fn now_utc() -> String {
 }
 
 /// Seconds since 1970 as `2026-11-10 14:03:22`, in UTC.
-fn utc(seconds: u64) -> String {
+pub(crate) fn utc(seconds: u64) -> String {
     let days = (seconds / 86_400) as i64;
     let rest = seconds % 86_400;
     // Days to a civil date, after Howard Hinnant's `civil_from_days`.

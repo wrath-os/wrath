@@ -1,0 +1,34 @@
+title = "a machine follows signed releases: it takes what enough listed keys signed, and refuses forged, mismatched, reused and early ones"
+notes = "Releases are kept in a directory, made in the VM with `wrath release make` and signed with `ssh-keygen`. `--source` gives the grapes the machine carries."
+
+[vm]
+config = "scenarios/fixtures/native-release"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "for k in ci alice; do ssh-keygen -q -t ed25519 -N '' -C $k -f /root/$k; done; echo made", stdout_contains = "made" },
+  { run = '''mkdir -p /srv/m /srv/releases && cp -r /run/wrath-share/configs/native-release /srv/m/box && printf 'releases = "path:/srv/releases"\nsigned_by = ["%s"]\n' "$(cat /root/ci.pub)" >> /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes -C /srv/m/box apply -y >/dev/null 2>&1; wrath status | grep -o 'running generation 2' ''', stdout_contains = "running generation 2" },
+  # A release nobody signed yet: the machine passes it over.
+  { run = "wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases 2>&1", stdout_contains = "native-release: new" },
+  { run = "wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o 'release 1 is signed by 0 of the 1 keys'", stdout_contains = "release 1 is signed by 0 of the 1 keys" },
+  { run = "wrath release check /srv/releases/1.toml; echo exit $?", stdout_contains = "native-release: needs 1 more signature(s); signed by nobody it trusts\nexit 1" },
+  # Signed by CI, it's the release the machine runs.
+  { run = "ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/1.toml >> /srv/releases/1.toml.sig && wrath release check /srv/releases/1.toml", stdout_contains = "native-release: takes it, signed by ci" },
+  { run = "wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o 'release 1, commit'; grep -o '\"serial\": 1' /wrath/system/release.json", stdout_contains = "release 1, commit\n\"serial\": 1" },
+  # A change, released and signed: applied.
+  { run = '''printf '\n[files."/etc/hello"]\ntext = "release 2\\n"\n' >> /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases >/dev/null 2>&1 && ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/2.toml >> /srv/releases/2.toml.sig && wrath --source grapes=/run/system/grapes apply --automatic >/dev/null 2>&1; cat /etc/hello; wrath status | grep -o 'up to date with release 2' ''', stdout_contains = "release 2\nup to date with release 2" },
+  # Signed by a key the machine doesn't list: refused.
+  { run = '''sed -i 's/release 2/release 3/' /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases >/dev/null 2>&1 && ssh-keygen -q -Y sign -n wrath-release -f /root/alice < /srv/releases/3.toml >> /srv/releases/3.toml.sig && wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o 'release 3 is signed by 0 of the 1 keys'; cat /etc/hello''', stdout_contains = "release 3 is signed by 0 of the 1 keys\nrelease 2" },
+  # Signed, but the repository isn't what it was made from: refused, and logins say so.
+  { run = '''ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/3.toml >> /srv/releases/3.toml.sig && echo '# changed later' >> /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o "isn't the tree it was made from"; cat /etc/hello; cat /wrath/system/notice.d/upgrade''', stdout_contains = "isn't the tree it was made from\nrelease 2\nwrath: the last automatic upgrade failed" },
+  { run = "sed -i '$d' /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes apply --automatic >/dev/null 2>&1; cat /etc/hello", stdout_contains = "release 3" },
+  # Issued in the future: it waits.
+  { run = '''sed 's/^serial = 3/serial = 4/; s/^issued = .*/issued = 2036-01-01T00:00:00Z/' /srv/releases/3.toml > /srv/releases/4.toml && ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/4.toml >> /srv/releases/4.toml.sig && wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o 'release 4 is issued later than the clock says it is now'; wrath status | grep -o 'the last automatic upgrade waited' ''', stdout_contains = "release 4 is issued later than the clock says it is now\nthe last automatic upgrade waited" },
+  { run = "rm /srv/releases/4.toml /srv/releases/4.toml.sig && echo gone", stdout_contains = "gone" },
+  # Another record under the serial it took: refused and kept as evidence.
+  { run = '''cp /srv/releases/3.toml /srv/releases/3.toml.sig /root/ && echo '# other' >> /srv/releases/3.toml && ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/3.toml > /srv/releases/3.toml.sig && wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o 'signed two releases as one'; ls /wrath/system/release-evidence | grep -c '^3-' ''', stdout_contains = "signed two releases as one\n2" },
+  { run = "cp /root/3.toml /root/3.toml.sig /srv/releases/ && echo back", stdout_contains = "back" },
+  # Off while three releases came out: it goes straight to the newest.
+  { run = '''for n in 4 5 6; do sed -i "s/release [0-9]/release $n/" /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases >/dev/null 2>&1 && ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/$n.toml >> /srv/releases/$n.toml.sig || echo failed $n; done; wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | grep -o 'release 6, commit'; cat /etc/hello; grep -o '"serial": 6' /wrath/system/release.json''', stdout_contains = "release 6, commit\nrelease 6\n\"serial\": 6" },
+]
+timeout_secs = 2400

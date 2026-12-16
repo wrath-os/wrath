@@ -427,6 +427,34 @@ wrath unlock recovery-key [OPTIONS]
 - `--from <FROM>`: The ESP, mounted, or the file on it
 - `--identity <IDENTITY>`: A private key that decrypts them [default: ~/.ssh/id_ed25519]
 
+## `wrath release`
+
+Make signed releases, which machines that list signers follow
+
+```text
+wrath release <COMMAND>
+```
+
+## `wrath release make`
+
+Build every machine of the configuration `-C` names, fetched as machines fetch it, and write a release of them into a checkout of the releases branch, to sign and push
+
+```text
+wrath release make [OPTIONS]
+```
+
+- `--into <DIR>`: The checkout of the releases branch
+
+## `wrath release check`
+
+Say who signed a release, and which machines would take it
+
+```text
+wrath release check [OPTIONS] <FILE>
+```
+
+- `<FILE>`: The release, such as `releases/1042.toml`, with its signatures beside it
+
 ## `wrath cache`
 
 Sign and push builds to a binary cache, which machines then fetch from

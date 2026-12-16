@@ -79,6 +79,34 @@ impl Release {
     }
 }
 
+impl Release {
+    /// The record as it's written and signed.
+    pub(crate) fn render(&self) -> String {
+        let quoted = |text: &str| toml_edit::Value::from(text).to_string().trim().to_owned();
+        let issued = u64::try_from(self.issued).unwrap_or_default();
+        let issued = crate::switching::utc(issued).replace(' ', "T") + "Z";
+        let mut text = format!(
+            "format = {FORMAT}\nserial = {}\nissued = {issued}\nrepository = {}\ncommit = {}\n\
+             tree = {}\n",
+            self.serial,
+            quoted(&self.repository),
+            quoted(&self.commit),
+            quoted(&self.tree),
+        );
+        for (name, pinned) in &self.systems {
+            let key = toml_edit::Key::new(name.as_str())
+                .display_repr()
+                .into_owned();
+            text += &format!(
+                "\n[systems.{key}]\nconfiguration = {}\nsystem = {}\n",
+                quoted(&pinned.configuration),
+                quoted(&pinned.system),
+            );
+        }
+        text
+    }
+}
+
 /// A TOML time with its offset, as seconds since 1970.
 fn seconds(at: &toml_edit::Datetime) -> Result<i64, String> {
     let (Some(date), Some(time), Some(offset)) = (at.date, at.time, at.offset) else {
@@ -142,6 +170,23 @@ system = "/wrath/store/aaa-system"
                 configuration: "servers".into(),
                 system: "/wrath/store/aaa-system".into()
             }
+        );
+    }
+
+    #[test]
+    fn reads_what_it_writes() {
+        let release = Release::parse(&text(1042, "2026-12-16T10:00:00Z")).unwrap();
+        let mut odd = release.clone();
+        odd.systems
+            .insert("w.1".into(), release.systems["cp1"].clone());
+        for release in [release, odd] {
+            assert_eq!(Release::parse(&release.render()).unwrap(), release);
+        }
+        assert_eq!(
+            Release::parse(&text(7, "2026-12-16T10:00:00Z"))
+                .unwrap()
+                .render(),
+            text(7, "2026-12-16T10:00:00Z")
         );
     }
 

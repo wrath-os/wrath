@@ -144,6 +144,18 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
     })
 }
 
+/// Every machine the `machines.toml` of `config` lists, by name.
+pub(crate) fn all_listed(config: &Path) -> Vec<Listed> {
+    let Ok(text) = std::fs::read_to_string(config.join(MACHINES)) else {
+        return Vec::new();
+    };
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    let names = doc.iter().map(|(name, _)| name.to_owned());
+    names.filter_map(|name| listed(config, &name)).collect()
+}
+
 /// This machine's name: the one it was given, or else its hostname.
 pub(crate) fn name(given: &Given) -> Option<String> {
     given.name.clone().or_else(|| {

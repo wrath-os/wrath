@@ -1,8 +1,6 @@
 //! Which release a machine takes (decision 0066): a function of the releases found, what the
 //! machine accepted before, the keys its running configuration lists, and the clock.
 
-use std::collections::BTreeSet;
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -166,12 +164,7 @@ fn check(found: &Found, keys: &[Key], rules: &Rules, now: i64) -> Result<Release
         );
         return Err(Check::Refuse(why));
     }
-    let signers: BTreeSet<usize> = signature::armored(&found.signatures)
-        .into_iter()
-        .filter_map(|armored| {
-            signature::signer(armored, &found.record, signature::NAMESPACE, keys).ok()
-        })
-        .collect();
+    let signers = signature::signers(&found.signatures, &found.record, keys);
     if signers.len() < rules.signatures {
         let why = format!(
             "is signed by {} of the {} keys this machine needs",

@@ -1,0 +1,8 @@
+# A machine that follows signed releases of a configuration on its own disk. The keys that sign
+# them are made in the VM, so the scenario adds `signed_by` and where releases are kept.
+[system]
+hostname = "native-release"
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "daily"
