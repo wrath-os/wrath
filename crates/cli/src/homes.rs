@@ -2,9 +2,11 @@
 //! `users/NAME/files`, and each one is linked from the user's home through `/run/system`, so a
 //! switch moves all of them at once. Links an earlier system made that this one doesn't have are
 //! removed. A file of the user's own where a link would go is left alone, and so is one a program
-//! put in place of a link, which is said whenever it's seen.
+//! put in place of a link, which is said whenever it's seen. A link to a file whose text changed
+//! is made again, though it points where it did, so a program watching the directory it's in sees
+//! the change; the link alone, through `/run/system`, never changes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{lchown, symlink};
 use std::path::{Path, PathBuf};
@@ -43,19 +45,14 @@ enum Found {
     Own,
 }
 
-fn found(
-    path: &Path,
-    relative: &Path,
-    files: &Files<'_>,
-    linked_before: &BTreeSet<PathBuf>,
-) -> Found {
+fn found(path: &Path, relative: &Path, files: &Files<'_>, linked_before: &Linked) -> Found {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return Found::Missing;
     };
     if ours(path, files.through) {
         return Found::Ours;
     }
-    if !linked_before.contains(relative) {
+    if !linked_before.contains_key(relative) {
         return Found::Own;
     }
     let system = fs::read(files.source.join(relative));
@@ -66,12 +63,28 @@ fn found(
     }
 }
 
-fn read_record(record: &Path) -> BTreeSet<PathBuf> {
+/// What was linked into a home, each with the file it led to then, when the record says.
+type Linked = BTreeMap<PathBuf, Option<PathBuf>>;
+
+/// A record's lines are each a path in the home, and after a tab the file it led to.
+fn read_record(record: &Path) -> Linked {
     fs::read_to_string(record)
         .unwrap_or_default()
         .lines()
-        .map(PathBuf::from)
+        .map(|line| match line.split_once('\t') {
+            Some((relative, file)) => (PathBuf::from(relative), Some(PathBuf::from(file))),
+            None => (PathBuf::from(line), None),
+        })
         .collect()
+}
+
+/// Whether the file a link leads to now, `now`, says other than `then` did. A file that's gone,
+/// or not known, counts as changed, so a program is told once too often rather than not at all.
+fn changed(then: Option<&Path>, now: &Path) -> bool {
+    match then {
+        Some(then) => then != now && fs::read(then).ok() != fs::read(now).ok(),
+        None => true,
+    }
 }
 
 /// Links `files` into the home under `root`, keeping what it linked in `record`, and returns
@@ -87,7 +100,10 @@ pub fn link(root: &Path, files: &Files<'_>, record: &Path) -> Result<Vec<String>
     }
     let listed: String = linked
         .iter()
-        .map(|relative| format!("{}\n", relative.display()))
+        .map(|relative| {
+            let led = fs::canonicalize(files.source.join(relative)).unwrap_or_default();
+            format!("{}\t{}\n", relative.display(), led.display())
+        })
         .collect();
     // Root's alone to change, whatever umask it was written with, such as the first program's.
     whole::replace(record, listed, 0o644).map_err(at(record))?;
@@ -100,10 +116,10 @@ fn link_in_home<'a>(
     root: &Path,
     files: &Files<'_>,
     wanted: &'a BTreeSet<PathBuf>,
-    before: &BTreeSet<PathBuf>,
+    before: &Linked,
 ) -> Result<(Vec<String>, BTreeSet<&'a PathBuf>), String> {
     let home = under(root, files.home);
-    for gone in before.difference(wanted) {
+    for gone in before.keys().filter(|relative| !wanted.contains(*relative)) {
         let path = home.join(gone);
         if ours(&path, files.through) {
             fs::remove_file(&path).map_err(at(&path))?;
@@ -120,6 +136,11 @@ fn link_in_home<'a>(
         match found(&path, relative, files, before) {
             Found::Missing => {}
             Found::Ours if fs::read_link(&path).is_ok_and(|now| now == target) => {
+                let then = before.get(relative).and_then(Option::as_deref);
+                if changed(then, &files.source.join(relative)) {
+                    whole::link(&target, &path).map_err(at(&path))?;
+                    own(&path, files.owner)?;
+                }
                 linked.insert(relative);
                 continue;
             }
@@ -140,12 +161,18 @@ fn link_in_home<'a>(
             }
         }
         symlink(&target, &path).map_err(at(&path))?;
-        if let Some((uid, gid)) = files.owner {
-            lchown(&path, Some(uid), Some(gid)).map_err(at(&path))?;
-        }
+        own(&path, files.owner)?;
         linked.insert(relative);
     }
     Ok((notes, linked))
+}
+
+/// Gives the link at `path` to `owner`, when there is one.
+fn own(path: &Path, owner: Option<(u32, u32)>) -> Result<(), String> {
+    if let Some((uid, gid)) = owner {
+        lchown(path, Some(uid), Some(gid)).map_err(at(path))?;
+    }
+    Ok(())
 }
 
 /// The system's files in the home under `root` that a program saved its own over, as notes on
@@ -154,7 +181,7 @@ pub fn replaced(root: &Path, files: &Files<'_>, record: &Path) -> Vec<String> {
     let home = under(root, files.home);
     let before = read_record(record);
     before
-        .iter()
+        .keys()
         .filter(|relative| files.source.join(relative).exists())
         .filter(|relative| {
             matches!(
@@ -406,5 +433,72 @@ mod tests {
 
         assert!(home.link().is_empty());
         assert_eq!(fs::read_to_string(home.file()).unwrap(), "the program's\n");
+    }
+
+    #[test]
+    fn a_link_to_a_file_whose_text_changed_is_made_again_and_others_are_left_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let record = root.join("var/lib/wrath/homes/john");
+        let home = root.join("home/john");
+        fs::create_dir_all(&home).unwrap();
+        let link_of = |generation: &str| {
+            let source = dir.path().join(generation);
+            let files = Files {
+                user: "john",
+                home: Path::new("/home/john"),
+                owner: None,
+                source: &source,
+                through: Path::new("/run/system/users/john/files"),
+            };
+            link(&root, &files, &record).unwrap();
+        };
+        let made = |relative: &str| fs::symlink_metadata(home.join(relative)).unwrap().ino();
+        for (generation, wezterm) in [
+            ("1", "font = 12\n"),
+            ("2", "font = 12\n"),
+            ("3", "font = 14\n"),
+        ] {
+            write(
+                &dir.path()
+                    .join(generation)
+                    .join(".config/wezterm/wezterm.lua"),
+                wezterm,
+            );
+            write(
+                &dir.path().join(generation).join(".config/git/config"),
+                "[user]\n",
+            );
+        }
+
+        link_of("1");
+        let (wezterm, git) = (
+            made(".config/wezterm/wezterm.lua"),
+            made(".config/git/config"),
+        );
+        assert!(
+            fs::read_to_string(&record)
+                .unwrap()
+                .contains(".config/git/config\t")
+        );
+        // The same text in a new generation: nothing in the home moves.
+        link_of("2");
+        assert_eq!(made(".config/wezterm/wezterm.lua"), wezterm);
+        // Changed text: its link is made again, where it was, and only its.
+        link_of("3");
+        assert_ne!(made(".config/wezterm/wezterm.lua"), wezterm);
+        assert_eq!(made(".config/git/config"), git);
+        assert_eq!(
+            fs::read_link(home.join(".config/wezterm/wezterm.lua")).unwrap(),
+            Path::new("/run/system/users/john/files/.config/wezterm/wezterm.lua")
+        );
+        // A record from before links said where they led: each is made again, once.
+        fs::write(&record, ".config/git/config\n.config/wezterm/wezterm.lua\n").unwrap();
+        link_of("3");
+        assert_ne!(made(".config/git/config"), git);
+        let git = made(".config/git/config");
+        link_of("3");
+        assert_eq!(made(".config/git/config"), git);
     }
 }

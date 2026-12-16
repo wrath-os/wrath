@@ -5,13 +5,16 @@ config = "scenarios/fixtures/native-reloads"
 store = "wrath"
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
-  { run = "systemctl start user@$(id -u john).service && echo up", stdout_contains = "up" },
+  { run = "systemctl start user@$(id -u john).service && stat -c %i /home/john/.config/app/config > /root/link && echo up", stdout_contains = "up" },
   # Nothing is told when a file is first written: whatever reads it starts after.
   { run = "test -e /home/john/reloaded || echo untold", stdout_contains = "untold" },
   { apply_config = "scenarios/fixtures/native-reloads-changed" },
   { run = "for i in $(seq 50); do test -s /home/john/reloaded && break; sleep 0.1; done; cat /home/john/reloaded; stat -c %U /home/john/reloaded", stdout_contains = "two\njohn" },
-  # Without a change to the file, nothing runs again.
+  # The link to a file whose text changed is made again, so a program watching the directory
+  # it's in sees the change, as wezterm does.
+  { run = "stat -c %i /home/john/.config/app/config | cmp -s - /root/link || echo made again; stat -c %i /home/john/.config/app/config > /root/link", stdout_contains = "made again" },
+  # Without a change to the file, nothing runs again, and the link stays as it was.
   { apply_config = "scenarios/fixtures/native-reloads-changed" },
-  { run = "sleep 1; wc -l < /home/john/reloaded", stdout_contains = "1" },
+  { run = "sleep 1; wc -l < /home/john/reloaded; stat -c %i /home/john/.config/app/config | cmp -s - /root/link && echo kept", stdout_contains = "1\nkept" },
 ]
 timeout_secs = 600
