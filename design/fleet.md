@@ -5,7 +5,7 @@ Kubernetes nodes, on rented hardware, in a datacenter or at home. It gathers wha
 (Fleets), `ideas.md` and decisions 0008, 0040, 0043, 0045 and 0047 say, plus lessons from running
 a Kubernetes fleet on an immutable, API-only OS and a study of how such systems and their fleet
 managers are built, into one design. Status: proposed, 2026-11-26; revised 2026-12-11 around
-signed releases. The agent's side is decision 0057.
+signed releases, and 2026-12-16 by 0066. The agent's side is decision 0057.
 
 ## What it has to do
 
@@ -60,20 +60,19 @@ signed releases. The agent's side is decision 0057.
 | Identity | The SSH host key: secrets recipient, the key other keys hang off | the machine |
 | Node key | The machine's starmole key, signed by the identity at enrolment | the machine |
 | Facts | Detected: SMBIOS UUID, CPU, memory, disks by path, NICs, TPM, BMC | the agent |
-| Channel | A name with a sequence of signed releases: `prod`, `canary`, `test` | releases |
-| Release | A step of a channel: commit, tree and lock hashes, each machine's system | sources |
-| Signer | A key listed in the repository that may sign a channel's releases | git, a person |
+| Release | A step of a repository: commit, tree and lock hashes, each machine's system | a branch |
+| Signer | A key a role lists as one that may sign releases for it | git, a person |
 | Source | Where a machine fetches releases, configuration and builds | `[updates] from` |
 | Rollout | Machines moving to a release in their slots, braked by its canaries | the machines |
 | Halt | A signed record that stops a rollout; it can only delay | any source |
 | Health check | A unit a role declares; gates `boot-complete.target`, tests local function | role |
 | Guard | A module's step before or after a disruptive change: drain, wait for quorum | module |
-| Window | When reboot-tier changes may happen, per channel or role | repository |
+| Window | When reboot-tier changes may happen, per role | repository |
 | Operation | A resumable action with an id, outside generations: bootstrap etcd | the machine |
 | Floor | The oldest generation a machine may go back to, after state moved forward | the machine |
 | Security floor | The oldest release any machine may run, signed like a release | releases |
 
-A channel used to be a git ref. A ref proves only that someone could push to the git host, a
+A machine used to follow a git ref. A ref proves only that someone could push to the git host, a
 machine can't check it offline, and wrath fetches commits as archives that the host could swap.
 A signed release names the content itself, so a machine accepts it from any source and checks it
 without trusting the path it came by.
@@ -181,10 +180,10 @@ asks a provider, then writes them into invites.
 ### CI
 
 On every commit: `wrath check`, evaluate and build every machine, push to the cache with signed
-traces. For a commit meant for a channel it makes a release candidate: the commit, the
-configuration's tree hash, the lock's digest and each machine's system, plus the plan from the
-channel's current release, per role. CI signs `test` releases itself when the repository lists
-its key for `test`; other channels wait for their signers. A bot opens the `wrath update` pull
+traces. For a commit meant for release it makes a candidate: the commit, the configuration's tree
+hash, the lock's digest and each machine's system, plus the plan from the last release, per
+role. CI signs it, which is enough for roles that list only CI's key; the others wait for their
+signers (0066). A bot opens the `wrath update` pull
 requests. CI needs no fleet access.
 
 Who builds and who holds the cache key is the deployer's choice, and the docs describe the usual
@@ -250,26 +249,27 @@ Secure Boot) stay encrypted to the machine's own key.
 
 ## Releases and following
 
-0040 has machines follow a repository: `[updates] from`. A fleet adds a channel, the keys that
-sign it and the sources it comes from:
+0040 has machines follow a repository: `[updates] from`. A fleet adds the keys that sign its
+releases, per role, and how many must (0066):
 
 ```toml
 [updates]
 from = ["starmole:fleet", "github:acme/fleet"]   # tried in order
-channel = "prod"
 signed_by = ["sk-ssh-ed25519@openssh.com AAAA...", "ssh-ed25519 AAAA..."]
 signatures = 2                                   # how many of them must sign
 switch = "auto"                                  # live changes now, the rest in a window
 ```
 
 Every source serves the same signed releases, so their order only decides which is asked first.
-A machine with no `channel` follows its repository's newest commit as today.
+A machine with no `signed_by` follows its repository's newest commit as today. Staging is by
+signatures: test roles accept CI's alone, prod roles need a person's too, and each machine
+applies the newest release that passes for it. Releases are kept on a branch of the repository
+(0066), and other sources serve the same files.
 
 ### A release
 
 ```toml
 version = 1
-channel = "prod"
 repository = "github:acme/fleet"
 commit = "3f9c..."
 tree = "sha256:..."          # the configuration's tree hash
@@ -285,18 +285,14 @@ storage1 = "/wrath/store/...-system"
 start = 2026-12-11T12:00:00Z
 duration = "6h"
 canaries = ["node:51f8a2c9e3...", "node:a1b2..."]
-
-[[signatures]]
-key = "sk-ssh-ed25519@openssh.com AAAA..."
-sig = "..."
 ```
 
-Signatures are SSH signatures, so a hardware key (`ed25519-sk`) signs with `ssh-keygen -Y sign`
-or `wrath release sign`.
+Signatures are SSH signatures, kept beside the record so adding one never changes what was
+signed, and a hardware key (`ed25519-sk`) signs with `ssh-keygen -Y sign`.
 
 ### What a machine accepts
 
-- Signed by enough of the keys its running generation lists for the channel. Authority comes from
+- Signed by enough of the keys its running generation lists. Authority comes from
   the listed keys, never from a starmole tag.
 - A serial newer than the last one it saw, kept outside generations. A release is never refused
   for being old, so a machine that was off for a year applies the newest one it finds.
@@ -316,7 +312,7 @@ or `wrath release sign`.
 
 Signer keys change through releases: a release signed by today's keys can list new ones for the
 next. Keys a machine has seen retired are kept outside generations, so a rollback can't bring one
-back. Splitting the keys that move a channel from one held offline that may replace them is open.
+back. Splitting the keys that sign releases from one held offline that may replace them is open.
 
 ### With a coordinator, and without
 
@@ -377,7 +373,7 @@ inputs and result are in `status --json`: "waiting: slot at 14:10, 2 of 3 canari
 A signed halt stops a rollout wherever it's found. It can only delay, so halt keys can be handed
 out widely: to on-call people, auditors and monitoring. A signed resume lifts it.
 
-What needs a person is set per channel and per tier. Approvals are per role and release, with a
+What needs a person is set per role and per tier. Approvals are per role and release, with a
 ceiling: "live changes, restarting these units". A machine whose own plan goes past it (a reboot
 nobody approved, a floor, an operation, drift from what it was told) waits for a person. `test`
 applies everything on its own; `prod` applies live changes on its own and waits for approval
@@ -598,17 +594,17 @@ Existing verbs, with targets, before any new command:
 | `wrath status --host SEL` | What each machine runs, its release, pending reboots, why it waits |
 | `wrath plan --host SEL` | Plans per role for the selection, with the machines each covers |
 | `wrath apply --host SEL` | From a checkout: push to the selection now, if allowed to `push` |
-| `wrath release --channel prod [COMMIT]` | Make a release candidate and show what it changes |
-| `wrath release sign` | Sign a candidate with your key |
-| `wrath halt prod` | Sign a halt for the channel's rollout; `--resume` lifts it |
+| `wrath release make URL` | Make a release candidate and show what it changes |
+| `wrath release check FILE` | Who signed, and which machines would take it |
+| `wrath halt SERIAL` | Sign a halt for a release's rollout; `--resume` lifts it |
 | `wrath rollback --host SEL` | Sign a rollback for the selection, carried to it |
 | `wrath set OPTION VALUE` | Write an option's value where the configuration is |
 | `wrath --host SEL CMD` | A module command or operation on the selection |
 
-`SEL` is a machine name, `role:NAME`, `channel:NAME`, a tag or `all`. Going through the agent
-when there's starmole, and SSH otherwise. `wrath machines` lists pending machines, accepts,
-rejects or resets them. `release` and `halt` are new because no verb signs anything today; the
-rest are targets on verbs that exist.
+`SEL` is a machine name, `role:NAME`, a tag or `all`. Going through the agent when there's
+starmole, and SSH otherwise. `wrath machines` lists pending machines, accepts, rejects or resets
+them. `release` and `halt` are new because no verb makes or checks a signed record today;
+signing itself is `ssh-keygen -Y sign`. The rest are targets on verbs that exist.
 
 ## What a role configures
 
@@ -713,7 +709,7 @@ credential in the initrd, so CI can sign one UKI per role.
 - Splitting starmole's network key, and who revokes until revoker certificates exist.
 - Where release candidates are published, and the record's exact format.
 - Which machines audit, and whether a role may require evaluating on the machine.
-- Splitting the keys that move a channel from one held offline that may replace them.
+- Splitting the keys that sign releases from one held offline that may replace them.
 - Boot packages are trusted by the cache's signature alone until several builders agree on them.
 - The plan JSON's stability promise, and how long old discovery images are supported.
 - The new generation preparing its own boot: a small sandboxed program shipped by the new system,
