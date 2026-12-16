@@ -4,11 +4,12 @@
 //! watcher that dies leaves a trial that switches back on its own.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use wrath_model::{Model, Plan};
 
@@ -22,6 +23,8 @@ const TRIAL: u64 = 600;
 const BEAT: Duration = Duration::from_secs(TRIAL / 2);
 /// How often the configuration is looked at for a save.
 const POLL: Duration = Duration::from_millis(200);
+/// How long the writes of one save may be apart.
+const SETTLE: Duration = Duration::from_millis(20);
 
 /// The machine being watched for: this one, or another reached over SSH.
 pub enum Machine<'a> {
@@ -78,6 +81,7 @@ struct Watching<'a> {
 /// `machine` until stopped with Ctrl-C.
 pub fn watch(
     config: &Path,
+    watched: &[PathBuf],
     machine: Machine<'_>,
     evaluate: impl Fn() -> Option<Model>,
 ) -> Result<ExitCode, String> {
@@ -93,7 +97,7 @@ pub fn watch(
         config.display()
     );
     saves(
-        config,
+        watched,
         || watching.borrow_mut().save(&evaluate),
         || {
             let mut watching = watching.borrow_mut();
@@ -105,20 +109,62 @@ pub fn watch(
     watching.into_inner().stop()
 }
 
-/// Calls `save` now and after each save in `config`, and `idle` between, until Ctrl-C.
-pub fn saves(config: &Path, mut save: impl FnMut(), mut idle: impl FnMut()) -> Result<(), String> {
+/// What a watch of `config` looks at for saves: the configuration, the modules it's evaluated
+/// with, and each source its lock has on this machine's disk.
+pub fn watched(config: &Path, modules: &Path) -> Vec<PathBuf> {
+    let mut watched = vec![config.to_owned(), modules.to_owned()];
+    if let Ok(Some(lock)) = crate::read_lock(config) {
+        let local = lock
+            .sources
+            .values()
+            .filter_map(|source| source.url.strip_prefix("path:"));
+        watched.extend(local.map(|path| config.join(path)));
+    }
+    watched.sort();
+    watched.dedup();
+    watched
+}
+
+/// Calls `save` now and after each save to a file under `watched`, and `idle` between, until
+/// Ctrl-C. The file system says when a file changes, where it can: a save is seen as it's
+/// written, once the writes that make it have settled. Looking every [`POLL`] as well catches
+/// what it doesn't say, such as a change on a network file system.
+pub fn saves(
+    watched: &[PathBuf],
+    mut save: impl FnMut(),
+    mut idle: impl FnMut(),
+) -> Result<(), String> {
     let stopping = Arc::new(AtomicBool::new(false));
     let flag = stopping.clone();
     ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst))
         .map_err(|e| format!("cannot watch for Ctrl-C: {e}"))?;
-    let mut seen = fingerprint(config);
+    let (changes, changed) = mpsc::channel();
+    // Without a watcher, looking every `POLL` still sees every save.
+    let _watcher = notify::recommended_watcher(move |_| {
+        let _ = changes.send(());
+    })
+    .and_then(|mut watcher| {
+        for path in watched.iter().filter(|path| path.exists()) {
+            notify::Watcher::watch(&mut watcher, path, notify::RecursiveMode::Recursive)?;
+        }
+        Ok(watcher)
+    })
+    .ok();
+    let look = || -> Vec<_> { watched.iter().flat_map(|path| fingerprint(path)).collect() };
+    let mut seen = look();
     save();
     while !stopping.load(Ordering::SeqCst) {
-        std::thread::sleep(POLL);
-        let now = fingerprint(config);
+        if changed.recv_timeout(POLL).is_ok() {
+            // An editor writes a save in a few steps; the last one is what's tried.
+            while changed.recv_timeout(SETTLE).is_ok() {}
+        }
+        let now = look();
         if now != seen {
             seen = now;
             save();
+            // What was written while it ran is still seen: the next look compares against what
+            // was there before it.
+            while changed.try_recv().is_ok() {}
         } else {
             idle();
         }
@@ -202,9 +248,10 @@ fn effect(plan: &Plan) -> String {
         .unwrap_or_default()
 }
 
-/// What changes when a file in `config` is saved: each file's path, size and time, leaving out
-/// the lock, which applying writes, and version control's directories.
-fn fingerprint(config: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
+/// What changes when a file under `config` is saved: each file's path, inode, size and times,
+/// leaving out version control's directories. The lock is in it: one `wrath update` moved is a
+/// save like any other, and one a save wrote only makes the next look evaluate once more.
+fn fingerprint(config: &Path) -> Vec<(String, [i64; 6])> {
     let mut seen = Vec::new();
     let mut pending = vec![config.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -220,9 +267,17 @@ fn fingerprint(config: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
                 if name != ".jj" && name != ".git" {
                     pending.push(entry.path());
                 }
-            } else if name != crate::LOCK_FILE {
+            } else {
                 let path = entry.path().to_string_lossy().into_owned();
-                seen.push((path, meta.len(), meta.modified().ok()));
+                let stamp = [
+                    meta.ino() as i64,
+                    meta.len() as i64,
+                    meta.mtime(),
+                    meta.mtime_nsec(),
+                    meta.ctime(),
+                    meta.ctime_nsec(),
+                ];
+                seen.push((path, stamp));
             }
         }
     }
@@ -235,15 +290,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_save_changes_the_fingerprint_and_the_lock_and_history_dont() {
+    fn a_watch_looks_at_the_configuration_its_modules_and_its_sources_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, modules) = (dir.path().join("box"), dir.path().join("modules"));
+        std::fs::create_dir_all(&config).unwrap();
+        let mut lock = wrath_model::Lock::default();
+        for (name, url) in [
+            ("shared", "path:../shared"),
+            ("grapes", "github:wrath-os/grapes"),
+        ] {
+            let source = wrath_model::Source {
+                url: url.to_owned(),
+                ..Default::default()
+            };
+            lock.sources.insert(name.to_owned(), source);
+        }
+        std::fs::write(config.join(crate::LOCK_FILE), lock.to_toml()).unwrap();
+        let mut expected = vec![config.clone(), modules.clone(), config.join("../shared")];
+        expected.sort();
+        assert_eq!(watched(&config, &modules), expected);
+    }
+
+    #[test]
+    fn a_save_changes_the_fingerprint_and_history_doesnt() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path();
         std::fs::write(config.join("system.toml"), "[system]\n").unwrap();
         std::fs::create_dir_all(config.join(".jj/repo")).unwrap();
         let before = fingerprint(config);
-        std::fs::write(config.join(crate::LOCK_FILE), "version = 4\n").unwrap();
         std::fs::write(config.join(".jj/repo/op"), "x").unwrap();
         assert_eq!(fingerprint(config), before);
+        std::fs::write(config.join(crate::LOCK_FILE), "version = 4\n").unwrap();
+        let locked = fingerprint(config);
+        assert_ne!(locked, before);
+        // Replaced by a file of the same size, as an editor saving through a new file does.
+        std::fs::write(config.join("new"), "[system]\n").unwrap();
+        std::fs::rename(config.join("new"), config.join("system.toml")).unwrap();
+        assert_ne!(fingerprint(config), locked);
+        let before = fingerprint(config);
         std::fs::create_dir_all(config.join("wezterm")).unwrap();
         std::fs::write(config.join("wezterm/wezterm.lua"), "return {}\n").unwrap();
         assert_ne!(fingerprint(config), before);

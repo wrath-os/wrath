@@ -214,7 +214,11 @@ fn make_current(config: &Path, here: &Here, model: &Model, after: &Value) -> Res
 /// when it only changes files and after asking otherwise, until Ctrl-C. Stopping asks whether to
 /// keep what runs, or else switches back to the generation in use when watching began; the
 /// generations made on the way are let go either way.
-pub fn watch(config: &Path, evaluate: impl Fn() -> Option<Model>) -> Result<ExitCode, String> {
+pub fn watch(
+    config: &Path,
+    watched: &[PathBuf],
+    evaluate: impl Fn() -> Option<Model>,
+) -> Result<ExitCode, String> {
     let state = state()?;
     let began = current(&state).map(|(number, _)| number);
     let mut made = Vec::new();
@@ -231,7 +235,7 @@ pub fn watch(config: &Path, evaluate: impl Fn() -> Option<Model>) -> Result<Exit
         }
         None => println!("waiting for the next save"),
     };
-    crate::watch::saves(config, save, || {})?;
+    crate::watch::saves(watched, save, || {})?;
     println!();
     let Some(&last) = made.last() else {
         println!("stopped watching");

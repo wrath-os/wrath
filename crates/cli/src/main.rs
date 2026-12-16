@@ -2576,11 +2576,14 @@ fn watching(
     modules: &Path,
 ) -> Result<ExitCode, String> {
     let config = config()?;
+    let watched = watch::watched(&config, modules);
     if is_home(&config) {
         if host.is_some() {
             return Err("a home is watched where it's applied, without `--host`".into());
         }
-        return home::watch(&config, || model_as(&config, modules, role(&config)));
+        return home::watch(&config, &watched, || {
+            model_as(&config, modules, role(&config))
+        });
     }
     match host {
         Some(host) => {
@@ -2589,11 +2592,11 @@ fn watching(
             remote.hold_root()?;
             let role = remote_role(&config, &remote)?;
             let evaluate = || model_as(&config, modules, role.as_deref());
-            watch::watch(&config, watch::Machine::Remote(&remote), evaluate)
+            watch::watch(&config, &watched, watch::Machine::Remote(&remote), evaluate)
         }
         None => {
             let evaluate = || model_as(&config, modules, role(&config));
-            watch::watch(&config, watch::Machine::Here, evaluate)
+            watch::watch(&config, &watched, watch::Machine::Here, evaluate)
         }
     }
 }

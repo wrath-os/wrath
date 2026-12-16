@@ -1,0 +1,19 @@
+title = "a watched system tries each save of its settings at once, without reloading its units"
+
+[vm]
+config = "scenarios/fixtures/native-reloads"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = "systemctl start user@$(id -u john).service && cp -r /run/system/config /srv/m && echo up", stdout_contains = "up" },
+  # The watch has a terminal of its own, which answers what's written to /run/answer.
+  { run = '''mkfifo /run/answer && systemd-run --quiet --unit=answers --setenv=PATH sh -c "exec sleep infinity > /run/answer" && systemd-run --quiet --unit=system-watch --collect --setenv=PATH -p StandardInput=file:/run/answer script -qfc "wrath --source grapes=/run/system/grapes apply --watch -C /srv/m" /root/watch.log && for i in $(seq 150); do grep -q "nothing to try" /root/watch.log 2>/dev/null && break; sleep 0.2; done; grep -o "nothing to try.*" /root/watch.log''', stdout_contains = "nothing to try" },
+  # A save of a setting is tried by itself, and the program reading it is told. The first one
+  # also drops what the test VM's own generation adds to its units, so it reloads them.
+  { run = '''sed -i 's/one/two/' /srv/m/users/john.toml && for i in $(seq 150); do test -s /home/john/reloaded && break; sleep 0.2; done; cat /home/john/.config/app/config /home/john/reloaded''', stdout_contains = "two\ntwo" },
+  # With no unit changed, no service manager reloads.
+  { run = '''sed -i 's/two/three/' /srv/m/users/john.toml && for i in $(seq 150); do grep -q three /home/john/reloaded && break; sleep 0.2; done; cat /home/john/.config/app/config; grep -c daemon-reload /run/wrath/switch-steps || true''', stdout_contains = "three\n0" },
+  # Not kept, the system goes back to what ran before the watch.
+  { run = '''pkill -INT -x wrath && for i in $(seq 50); do grep -q "keep what runs" /root/watch.log && break; sleep 0.2; done; printf n > /run/answer; for i in $(seq 100); do pgrep -x wrath >/dev/null || break; sleep 0.2; done; cat /home/john/.config/app/config''', stdout_contains = "one" },
+]
+timeout_secs = 900
