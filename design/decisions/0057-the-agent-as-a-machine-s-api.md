@@ -1,6 +1,7 @@
 # 0057: The agent as a machine's API
 
-Status: proposed, 2026-12-11.
+Status: accepted, 2026-12-16. Steps 1 to 7 were built 2026-12-11, and `get` 2026-12-13; step 8
+waits for signed releases.
 
 ## Context
 
@@ -230,3 +231,5 @@ Each step has a test that fails before it and a scenario where it needs a machin
   socket. Rules for callers on other machines are a warning unless something remote reaches the
   agent, as is any rule with `off`, and a tag given `push` or `*` is only warned about when it's
   remote. The `agent-local` module test holds what `local` renders.
+- `get`: the agent gives the status files under `/run/wrath/status/`, every kind the caller may
+  read or one, each granted as `get:KIND`, and `wrath status` shows them by the same rule.
