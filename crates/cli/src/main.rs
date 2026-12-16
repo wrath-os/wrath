@@ -54,6 +54,7 @@ mod project;
 mod recovery;
 mod reference;
 mod reload;
+mod release;
 mod roots;
 mod run;
 mod schema;

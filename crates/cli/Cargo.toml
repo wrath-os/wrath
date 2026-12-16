@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 rustix = { version = "1.1", features = ["fs", "net", "process", "system", "termios"] }
 sha2 = "0.10"
+ed25519-dalek = "2.2"
 hmac = "0.12"
 tempfile.workspace = true
 toml_edit.workspace = true

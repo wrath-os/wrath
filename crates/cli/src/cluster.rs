@@ -610,7 +610,7 @@ fn read_request(request: &str) -> Option<Asks> {
     serde_json::from_str(sent["request"].as_str()?).ok()
 }
 
-fn from_base64(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
     let (mut held, mut bits) = (0u32, 0);
     for c in text.trim_end_matches('=').bytes() {

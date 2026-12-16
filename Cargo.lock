@@ -3660,6 +3660,7 @@ dependencies = [
  "blake3",
  "clap",
  "ctrlc",
+ "ed25519-dalek",
  "flate2",
  "hmac",
  "insta",
