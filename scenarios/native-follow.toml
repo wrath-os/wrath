@@ -33,5 +33,8 @@ steps = [
   { run = "wrath clean --yes --keep 0 2>&1 | grep -o 'removes generations 1, 2'; wrath history | grep -c ' model '; test -x /run/system/bin/wrath && echo still runs", stdout_contains = "removes generations 1, 2\n1\nstill runs" },
   # Through the agent, `follow` runs what the upgrade timer runs, as an operation of its own.
   { run = '''printf '{"verb":"follow","id":"caught-up"}\n' | wrath agent >/dev/null; grep -o '"verb":"follow"' /wrath/operations/caught-up.json; journalctl --no-pager -u wrath-op-caught-up | grep -o 'apply --automatic' | head -n 1''', stdout_contains = "\"verb\":\"follow\"\napply --automatic" },
+  # One change at a time: with another holding the lock, apply stops at once naming it, a plan
+  # says so, and an automatic upgrade waits to be tried again.
+  { run = '''mkdir -p /run/wrath && echo 'tester: wrath apply --watch (pid 1)' > /run/wrath/apply.lock && (flock /run/wrath/apply.lock sleep 120 >/dev/null 2>&1 &) && until ! flock -n /run/wrath/apply.lock true; do sleep 0.2; done; wrath --source grapes=/run/system/grapes apply -y 2>&1 | grep -E '^(error|help)'; wrath --source grapes=/run/system/grapes plan 2>&1 | grep -o 'is changing this machine, so what runs is about to move'; wrath --source grapes=/run/system/grapes apply --automatic >/dev/null 2>&1; echo exit $?; wrath status | grep -o 'the last automatic upgrade waited' ''', stdout_contains = "error: tester: wrath apply --watch (pid 1) is changing this machine\nhelp: stop it, or wait for it to finish, then run this again\nis changing this machine, so what runs is about to move\nexit 75\nthe last automatic upgrade waited" },
 ]
 timeout_secs = 900

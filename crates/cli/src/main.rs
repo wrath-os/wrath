@@ -21,6 +21,7 @@ use wrath_model::{LOCK_FILE, Lock, Model, Source, WRATH_SOURCE};
 
 mod activate;
 mod agent;
+mod apply_lock;
 mod apply_record;
 mod boot_failed;
 mod boot_trial;
@@ -854,6 +855,30 @@ fn run() -> ExitCode {
         Some(config) => is_home(config),
         None => acts_on_home(),
     };
+    // One change to the machine at a time, from before it plans until it's done (0067).
+    let _changing = if changes_machine(&cli.command, on_home) {
+        match apply_lock::take(Path::new("/")) {
+            Ok(held) => Some(held),
+            Err(message) if automatic => {
+                let why = message.lines().next().unwrap_or_default().to_owned();
+                let waited = Ok(upgrade::not_yet(why));
+                return upgrade::finish(Path::new("/"), "", waited).unwrap_or(ExitCode::FAILURE);
+            }
+            Err(message) => {
+                style::error(&message);
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    if matches!(cli.command, Command::Plan { host: None, .. })
+        && let Some(holder) = apply_lock::holder_now(Path::new("/"))
+    {
+        style::note(&format!(
+            "{holder} is changing this machine, so what runs is about to move"
+        ));
+    }
     let result = match cli.command {
         Command::Plan { .. } if on_home => {
             machine().and_then(|config| match model(&config, &modules) {
@@ -2009,6 +2034,16 @@ fn check(
         }
     }
     Ok(exit_code(all_passed))
+}
+
+/// Whether `command` changes what this machine runs, which only one command at a time may do.
+fn changes_machine(command: &Command, on_home: bool) -> bool {
+    let on_this_machine = match command {
+        Command::Apply { host, .. } | Command::Try { host, .. } => host.is_none(),
+        Command::Rollback { .. } | Command::Keep => true,
+        _ => false,
+    };
+    on_this_machine && !on_home && rustix::process::geteuid().is_root()
 }
 
 /// Set for a wrath another handed its command to, so it doesn't hand it on again.
