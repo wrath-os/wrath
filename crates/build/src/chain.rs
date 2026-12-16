@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use wrath_starlark::style::{self, Style};
 
@@ -14,6 +14,7 @@ use memchr::memmem;
 use serde::Deserialize;
 use sha2::Digest as _;
 
+use crate::memo::{self, Memo};
 use crate::requires;
 use crate::sandbox::{self, Identity, Limits, Status, Step, View};
 use crate::seed::{self, run as run_host, sha256_of};
@@ -698,7 +699,7 @@ impl Package {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipes {
     package: Vec<Package>,
@@ -1230,7 +1231,7 @@ impl Origin {
 
 /// What a lock beside a recipe file holds for one of its packages: what its style made, when it
 /// has one, and its pins.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PackageLock {
     style: Option<String>,
@@ -1276,6 +1277,13 @@ struct Pinned {
 
 /// The lock at `file`, by package id. A lock that isn't there yet pins nothing.
 fn read_lock(file: &Path) -> Result<BTreeMap<String, PackageLock>, String> {
+    static READ: Memo<PathBuf, BTreeMap<String, PackageLock>> = Memo::new();
+    let path = file.to_owned();
+    READ.get(&path, std::slice::from_ref(&path), || read_lock_now(file))
+        .map(|locks| (*locks).clone())
+}
+
+fn read_lock_now(file: &Path) -> Result<BTreeMap<String, PackageLock>, String> {
     match fs::read_to_string(file) {
         Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -1340,6 +1348,12 @@ fn lock_text(locks: &BTreeMap<String, PackageLock>) -> String {
     text
 }
 
+/// Every pin, by URL, and what each lock pins: each lock, package id and URL.
+type Pins = (
+    BTreeMap<String, String>,
+    BTreeSet<(PathBuf, String, String)>,
+);
+
 /// The pinned hashes of sources, in the lock beside each recipe file. A URL not pinned yet is
 /// pinned in its recipe's lock the first time it's fetched.
 pub(crate) struct Sources {
@@ -1354,11 +1368,28 @@ pub(crate) struct Sources {
 
 impl Sources {
     pub(crate) fn load(repository: &Path) -> Result<Self, String> {
+        static LOADED: Memo<PathBuf, Pins> = Memo::new();
+        let beside = beside_locks(repository)?;
+        let files: Vec<PathBuf> = beside.iter().map(|lock| repository.join(lock)).collect();
+        let loaded = LOADED.get(&repository.to_owned(), &files, || {
+            Self::read_pins(repository, &beside)
+        })?;
+        let (pins, pinned) = Pins::clone(&loaded);
+        Ok(Self {
+            repository: repository.to_owned(),
+            pins,
+            pinned,
+            locks: locks(),
+        })
+    }
+
+    /// Every pin in `locks`, by URL, and what each lock pins.
+    fn read_pins(repository: &Path, locks: &[PathBuf]) -> Result<Pins, String> {
         let mut pins: BTreeMap<String, String> = BTreeMap::new();
         let mut pinned_by: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut pinned = BTreeSet::new();
-        for lock in beside_locks(repository)? {
-            for (id, package) in read_lock(&repository.join(&lock))? {
+        for lock in locks {
+            for (id, package) in read_lock(&repository.join(lock))? {
                 for Pinned { url, hash } in package.sources {
                     if let Some(other) = pins.get(&url)
                         && *other != hash
@@ -1375,12 +1406,7 @@ impl Sources {
                 }
             }
         }
-        Ok(Self {
-            repository: repository.to_owned(),
-            pins,
-            pinned,
-            locks: locks(),
-        })
+        Ok((pins, pinned))
     }
 
     /// Records in `lock` what a style made, in place of what it recorded before.
@@ -1494,14 +1520,27 @@ impl Sources {
             inside(&base, &from, name)?;
         }
         let dir = lab.work.join("sources");
-        fs::create_dir_all(&dir).map_err(with_path(&dir))?;
-        let partial = dir.join(format!("tree.partial{}", std::process::id()));
         // What was built in the repository, `target`, is left out.
-        pack(&from, &include, &["target"], &partial, None)?;
-        let hash = sha256_of(&partial)?;
-        let path = dir.join(&hash);
-        whole::file(&partial, &path).map_err(with_path(&path))?;
-        Ok((path, hash))
+        let skip = ["target"];
+        let pack_now = || -> Result<String, String> {
+            fs::create_dir_all(&dir).map_err(with_path(&dir))?;
+            let partial = dir.join(format!("tree.partial{}", std::process::id()));
+            pack(&from, &include, &skip, &partial, None)?;
+            let hash = sha256_of(&partial)?;
+            let path = dir.join(&hash);
+            whole::file(&partial, &path).map_err(with_path(&path))?;
+            Ok(hash)
+        };
+        // Packed once for as long as no file in it changes, and while what was packed is kept.
+        static PACKED: Memo<(PathBuf, PathBuf, Vec<String>), String> = Memo::new();
+        let named: Vec<PathBuf> = include.iter().map(|name| from.join(name)).collect();
+        let files = memo::files_under(&named, &skip);
+        let key = (dir.clone(), from.clone(), include.clone());
+        let mut hash = String::clone(&*PACKED.get(&key, &files, pack_now)?);
+        if !dir.join(&hash).is_file() {
+            hash = pack_now()?;
+        }
+        Ok((dir.join(&hash), hash))
     }
 
     /// Where the commit `url` names, `git+REPOSITORY#COMMIT`, is on the host, with its hash: the
@@ -1717,9 +1756,13 @@ fn is_web_page(path: &Path) -> Result<bool, String> {
 }
 
 pub(crate) fn load(repository: &Path, recipes: &str) -> Result<Vec<Package>, String> {
+    static PARSED: Memo<PathBuf, Recipes> = Memo::new();
     let path = repository.join(RECIPES).join(recipes);
-    let text = fs::read_to_string(&path).map_err(with_path(&path))?;
-    let parsed: Recipes = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let parsed = PARSED.get(&path, std::slice::from_ref(&path), || {
+        let text = fs::read_to_string(&path).map_err(with_path(&path))?;
+        toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    })?;
+    let parsed = Recipes::clone(&parsed);
     let styles = styles(repository)?;
     let locked = read_lock(&repository.join(Origin::of(recipes, "").lock.file))?;
     parsed
@@ -1865,15 +1908,9 @@ fn failure_hint(lab: &Lab, built: &Built, missing: &Missing) -> String {
 /// Where build styles are, beside the recipes.
 const STYLES: &str = "styles";
 
-/// The build styles in `repository`, loaded once for each repository.
+/// The build styles in `repository`, loaded again only when one of them changes.
 fn styles(repository: &Path) -> Result<Arc<Vec<Style>>, String> {
-    static LOADED: Mutex<BTreeMap<PathBuf, Arc<Vec<Style>>>> = Mutex::new(BTreeMap::new());
-    let mut loaded = LOADED
-        .lock()
-        .map_err(|_| "the build styles failed to load before")?;
-    if let Some(styles) = loaded.get(repository) {
-        return Ok(Arc::clone(styles));
-    }
+    static LOADED: Memo<PathBuf, Vec<Style>> = Memo::new();
     let dir = repository.join(STYLES);
     let mut files: Vec<PathBuf> = match fs::read_dir(&dir) {
         Ok(entries) => entries
@@ -1884,16 +1921,17 @@ fn styles(repository: &Path) -> Result<Arc<Vec<Style>>, String> {
         Err(_) => Vec::new(),
     };
     files.sort();
-    let styles = files
-        .iter()
-        .map(|file| {
-            let text = fs::read_to_string(file).map_err(with_path(file))?;
-            style::load(&file.display().to_string(), &text)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let styles = Arc::new(styles);
-    loaded.insert(repository.to_owned(), Arc::clone(&styles));
-    Ok(styles)
+    let mut stamped = files.clone();
+    stamped.push(dir);
+    LOADED.get(&repository.to_owned(), &stamped, || {
+        files
+            .iter()
+            .map(|file| {
+                let text = fs::read_to_string(file).map_err(with_path(file))?;
+                style::load(&file.display().to_string(), &text)
+            })
+            .collect()
+    })
 }
 
 /// The recipes in `recipes`, with the script of each that has a build style made by it. A styled
