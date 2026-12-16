@@ -83,3 +83,10 @@ nothing.
   an upgrade.
 - Taking the lock in the agent rather than in wrath. Each operation is a wrath run in a unit of
   its own; taking it there covers the agent and the command line the same way.
+
+## Built so far
+
+- The lock, taken by `apply` (`--watch` and `--automatic` included), `try`, `rollback` and `keep`
+  run as root on the machine; homes aren't covered. `plan` notes a holder. `native-follow` holds
+  the lock with `flock` and checks that `apply` stops naming the holder, `plan` says so, and an
+  automatic upgrade exits 75 and is kept as waiting.

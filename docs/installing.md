@@ -187,6 +187,37 @@ Name callers by `tag:`, `group:` or `node:`, which stay the same when a machine 
 another one gets the same name. `name:` works too. When starmole can't be used, wrath says why,
 such as `reaching framework over SSH: it doesn't offer you the wrath agent`, and uses SSH.
 
+`verbs` grants these:
+
+| Grant | What the caller may do |
+|---|---|
+| `facts`, `status`, `plan` | Read what the machine is, runs, and would change catching up |
+| `logs`, `dmesg`, `units` | Read the journal, the kernel log, and the units |
+| `bundle` | All of that at once, last three boots included, nothing secret |
+| `get:KIND` | What a module's service says of itself; `get` alone, every kind |
+| `follow` | Catch up now with what it follows, as the upgrade timer would |
+| `reboot` | Reboot, or soft reboot, into what's already chosen |
+| `command:NAME` | Run one command a module adds; `command:*` for all |
+| `push` | Send any system and switch to it, keep or roll back: an admin |
+
+`push` is root on the machine, so give it to people, by `node:` or a `group:` someone signs in
+to, never to a `tag:` that whoever hands out tags could give anyone; the plan warns when a tag
+gets `push` or `*`. Whoever may only `follow` can make a machine catch up sooner, but not run
+anything its configuration doesn't say. A switch the agent starts runs in a unit of its own, so
+one that restarts starmole or the network still finishes, and `--host` picks it up again when
+it reconnects.
+
+The verbs are JSON lines over starmole, which other programs can send too:
+
+```sh
+printf '{"verb":"units"}\n' | starmole open --stdio framework/wrath
+printf '{"verb":"units","unit":"nginx.service"}\n' | starmole open --stdio framework/wrath
+printf '{"verb":"bundle"}\n' | starmole open --stdio framework/wrath > framework-bundle.json
+```
+
+`expose = "local"` under `[agent]` keeps the agent to people on the machine itself, for
+packages and homes, and `expose = "off"` turns it off.
+
 The starmole console shows each machine you reach this way: what it runs, whether it keeps up with
 its configuration, and, where `allow` gives your machine `units` and `plan`, which of its services
 failed and what catching up would change. With `follow`, `push` or `reboot`, the page has buttons

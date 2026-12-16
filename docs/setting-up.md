@@ -506,6 +506,9 @@ An automatic upgrade that worked then cleans up as `wrath clean` does, keeping t
 generation and the three before it. `keep = 5` under `[updates]` keeps more, and `clean = false`
 keeps everything.
 
+While `apply --watch` or any other change to the machine runs, an automatic upgrade waits for it
+to finish, and a second `wrath apply` stops at once, saying who is changing the machine.
+
 Automatic upgrades go on whatever the running system came from, so the next one replaces
 something you applied by hand, such as a checkout you're trying changes in. Stop the timer while
 you try things. It stays stopped until you start it again or the machine boots:
