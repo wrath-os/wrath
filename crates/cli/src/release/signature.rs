@@ -209,7 +209,7 @@ impl<'a> Reader<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 
@@ -243,6 +243,58 @@ mod tests {
         text
     }
 
+    /// What an SSH signature over `message` in the release namespace signs.
+    fn signed_data(message: &[u8]) -> Vec<u8> {
+        let hash = Sha512::digest(message);
+        let mut data = MAGIC.to_vec();
+        for field in [NAMESPACE.as_bytes(), b"", b"sha512", &hash] {
+            put_string(&mut data, field);
+        }
+        data
+    }
+
+    /// An armored release signature by the key blob `public`, carrying `signature`.
+    fn armor(public: &[u8], signature: &[u8]) -> String {
+        let mut blob = MAGIC.to_vec();
+        blob.extend_from_slice(&1u32.to_be_bytes());
+        for field in [public, NAMESPACE.as_bytes(), b"", b"sha512", signature] {
+            put_string(&mut blob, field);
+        }
+        format!("{BEGIN}\n{}\n{END}\n", base64(&blob))
+    }
+
+    /// An ed25519 key kept in a file, from a seed.
+    pub(crate) struct FileKey(SigningKey);
+
+    impl FileKey {
+        pub(crate) fn new(seed: u8) -> Self {
+            FileKey(SigningKey::from_bytes(&[seed; 32]))
+        }
+
+        fn public(&self) -> Vec<u8> {
+            let mut blob = Vec::new();
+            put_string(&mut blob, ED25519);
+            put_string(&mut blob, &self.0.verifying_key().to_bytes());
+            blob
+        }
+
+        /// The key as `signed_by` lists it.
+        pub(crate) fn line(&self) -> String {
+            format!("ssh-ed25519 {}", base64(&self.public()))
+        }
+
+        /// An armored release signature over `message`.
+        pub(crate) fn sign(&self, message: &[u8]) -> String {
+            let mut signature = Vec::new();
+            put_string(&mut signature, ED25519);
+            put_string(
+                &mut signature,
+                &self.0.sign(&signed_data(message)).to_bytes(),
+            );
+            armor(&self.public(), &signature)
+        }
+    }
+
     /// A signature as a hardware key makes it, with `flags`, by the key with this seed.
     fn hardware(seed: u8, flags: u8, message: &[u8]) -> (Key, String) {
         let signing = SigningKey::from_bytes(&[seed; 32]);
@@ -255,17 +307,12 @@ mod tests {
         for field in [SK_ED25519, &key.public, b"ssh:"] {
             put_string(&mut public, field);
         }
-        let hash = Sha512::digest(message);
-        let mut data = MAGIC.to_vec();
-        for field in [NAMESPACE.as_bytes(), b"", b"sha512", &hash] {
-            put_string(&mut data, field);
-        }
         let counter = 7u32.to_be_bytes();
         let signed = [
             &Sha256::digest(b"ssh:")[..],
             &[flags],
             &counter,
-            &Sha256::digest(&data),
+            &Sha256::digest(signed_data(message)),
         ]
         .concat();
         let mut signature = Vec::new();
@@ -273,18 +320,7 @@ mod tests {
         put_string(&mut signature, &signing.sign(&signed).to_bytes());
         signature.push(flags);
         signature.extend_from_slice(&counter);
-        let mut blob = MAGIC.to_vec();
-        blob.extend_from_slice(&1u32.to_be_bytes());
-        for field in [
-            &public[..],
-            NAMESPACE.as_bytes(),
-            b"",
-            b"sha512",
-            &signature,
-        ] {
-            put_string(&mut blob, field);
-        }
-        (key, format!("{BEGIN}\n{}\n{END}\n", base64(&blob)))
+        (key, armor(&public, &signature))
     }
 
     #[test]
