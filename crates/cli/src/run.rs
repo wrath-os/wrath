@@ -618,7 +618,6 @@ enum Origin {
 /// from that repository.
 fn origin(model: &Model, reference: &str) -> Result<(Origin, String), String> {
     let (source, attribute) = package_source(reference);
-    refuse_version(reference, attribute)?;
     let name = attribute.to_owned();
     if source == WRATH_SOURCE || source == crate::places::GRAPES_SOURCE {
         return Ok((Origin::Grapes, name));
@@ -657,16 +656,6 @@ fn origins(model: &Model, references: &[String]) -> Result<(Origin, Vec<String>)
     }
     let (origin, _) = found.ok_or("name the packages")?;
     Ok((origin, names))
-}
-
-/// Refuses a package that picks a version, such as `jq@1.7`.
-pub(crate) fn refuse_version(reference: &str, attribute: &str) -> Result<(), String> {
-    if attribute.contains('@') {
-        return Err(format!(
-            "`{reference}`: picking a version needs the version index, which doesn't exist yet"
-        ));
-    }
-    Ok(())
 }
 
 /// The error for a package from `source`, which isn't one of the `declared` sources or a URL.
@@ -780,17 +769,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_sources_and_versions_are_refused() {
+    fn unknown_sources_are_refused_and_a_line_is_a_name() {
         let model = with_acme();
         assert_eq!(
             origin(&model, "acem#jq").unwrap_err(),
             "there's no source `acem`; the configuration has wrath, acme, or give a URL such \
              as `github:owner/repo#jq`"
         );
-        assert!(
-            origin(&model, "jq@1.7")
-                .unwrap_err()
-                .contains("version index")
+        assert_eq!(
+            origin(&model, "node@22").unwrap(),
+            (Origin::Grapes, "node@22".to_owned())
         );
     }
 

@@ -238,7 +238,6 @@ fn package_name(
     reference: &str,
 ) -> Result<String, String> {
     let (source, attribute) = package_source(reference);
-    run::refuse_version(reference, attribute)?;
     let declared: BTreeMap<String, String> = evaluation
         .declared_sources()
         .iter()

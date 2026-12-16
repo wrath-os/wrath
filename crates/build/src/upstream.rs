@@ -219,7 +219,7 @@ fn gnome_stable(version: &str) -> bool {
 }
 
 /// Orders versions part by part, numbers as numbers.
-fn compare(a: &str, b: &str) -> Ordering {
+pub(crate) fn compare(a: &str, b: &str) -> Ordering {
     let key = |v: &str| -> Vec<(u64, String)> {
         v.split('.')
             .map(|part| {

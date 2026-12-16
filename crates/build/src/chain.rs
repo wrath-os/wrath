@@ -343,6 +343,9 @@ pub(crate) struct Package {
     /// The release series it stays on, such as `3.` for GTK 3, which update checks keep to.
     #[serde(default)]
     pub(crate) track: Option<String>,
+    /// Whether it's the default of the lines of its package in its file, when the newest isn't.
+    #[serde(default)]
+    default: bool,
     /// A version it can't move to yet, and why, which update checks stop below.
     #[serde(default)]
     pub(crate) hold: Option<Hold>,
@@ -483,12 +486,18 @@ impl Package {
             })
     }
 
-    /// The name its store paths carry after their hash: its id and version, as `jq-1.8.1`.
+    /// The name its store paths carry after their hash: its name and version, as `jq-1.8.1`.
     pub(crate) fn store_name(&self) -> String {
+        let name = self.name();
         match &self.version {
-            Some(version) => format!("{}-{version}", self.id),
-            None => self.id.clone(),
+            Some(version) => format!("{name}-{version}"),
+            None => name.to_owned(),
         }
+    }
+
+    /// Its package's name, without the line: `node` for `node@22`.
+    pub(crate) fn name(&self) -> &str {
+        self.id.split_once('@').map_or(&self.id, |(name, _)| name)
     }
 
     /// Refuses a source put somewhere other than inside the source tree: an absolute `into`, or one
@@ -516,7 +525,7 @@ impl Package {
     /// Refuses an id or version that can't go in a store path's name.
     fn check_name(&self) -> Result<(), String> {
         let fits = |text: &str| !text.is_empty() && text.bytes().all(store::name_byte);
-        if !fits(&self.id) {
+        if !fits(self.name()) {
             return Err(format!(
                 "`{}` can't be an id: use letters, digits and ._+-",
                 self.id
@@ -1764,7 +1773,8 @@ pub(crate) fn load(repository: &Path, recipes: &str) -> Result<Vec<Package>, Str
         let text = fs::read_to_string(&path).map_err(with_path(&path))?;
         toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
     })?;
-    let parsed = Recipes::clone(&parsed);
+    let mut parsed = Recipes::clone(&parsed);
+    key_lines(&mut parsed.package).map_err(|e| format!("{}: {e}", path.display()))?;
     let styles = styles(repository)?;
     let locked = read_lock(&repository.join(Origin::of(recipes, "").lock.file))?;
     parsed
@@ -1798,6 +1808,65 @@ pub(crate) fn load(repository: &Path, recipes: &str) -> Result<Vec<Package>, Str
                 .map_err(|e| format!("{}: {e}", path.display()))
         })
         .collect()
+}
+
+/// Gives each line of a package in one file its own id: the default, the newest unless one says
+/// `default = true`, keeps the package's id, and every other line has the series it tracks after
+/// an `@`, so `track = "22."` is `node@22` (0065).
+fn key_lines(packages: &mut [Package]) -> Result<(), String> {
+    if let Some(package) = packages.iter().find(|package| package.id.contains('@')) {
+        return Err(format!(
+            "`{}` can't be an id: a line of a package is the package's id with `track`",
+            package.id
+        ));
+    }
+    let ids: BTreeSet<String> = packages.iter().map(|package| package.id.clone()).collect();
+    for id in ids {
+        let mut lines: Vec<&mut Package> = packages
+            .iter_mut()
+            .filter(|package| package.id == id)
+            .collect();
+        if lines.len() < 2 {
+            continue;
+        }
+        let version = |package: &Package| package.version.clone().unwrap_or_default();
+        let default = match lines.iter().filter(|line| line.default).count() {
+            0 => lines
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| crate::upstream::compare(&version(a), &version(b)))
+                .map_or(0, |(at, _)| at),
+            1 => lines.iter().position(|line| line.default).unwrap_or(0),
+            _ => {
+                return Err(format!(
+                    "`{id}` has more than one default; one line says `default = true`"
+                ));
+            }
+        };
+        let mut tracked = BTreeSet::new();
+        for (at, line) in lines.iter_mut().enumerate() {
+            if at == default {
+                continue;
+            }
+            let Some(series) = line
+                .track
+                .as_deref()
+                .map(|track| track.trim_end_matches('.'))
+            else {
+                let version = version(line);
+                let series = version.split('.').next().unwrap_or_default();
+                return Err(format!(
+                    "`{id}` {version} is one of its lines, so it says which with `track`, \
+                     such as `track = \"{series}.\"`"
+                ));
+            };
+            if !tracked.insert(series.to_owned()) {
+                return Err(format!("`{id}` has two lines tracking `{series}.`"));
+            }
+            line.id = format!("{id}@{series}");
+        }
+    }
+    Ok(())
 }
 
 /// What a failed build said it was missing, from the end of its log.
@@ -2425,6 +2494,86 @@ mod series_tests {
         assert_eq!(app.smoke, ["bin/app --version | grep -q 2.1"]);
     }
 
+    /// The packages in a recipe file of `node` at `lines`, each a version, its `track` and whether
+    /// it says it's the default, or the error loading them.
+    fn lines_of(lines: &[(&str, Option<&str>, bool)]) -> Result<Vec<(String, String)>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(super::RECIPES).join("no/node.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut text = String::new();
+        for (version, track, default) in lines {
+            text.push_str(&format!(
+                "[[package]]\nid = \"node\"\nversion = \"{version}\"\nscope = \"runtime\"\n\
+                 script = \"\"\n"
+            ));
+            if let Some(track) = track {
+                text.push_str(&format!("track = \"{track}\"\n"));
+            }
+            if *default {
+                text.push_str("default = true\n");
+            }
+        }
+        std::fs::write(&file, text).unwrap();
+        Ok(super::load(dir.path(), "no/node.toml")?
+            .into_iter()
+            .map(|package| (package.id.clone(), package.store_name()))
+            .collect())
+    }
+
+    #[test]
+    fn a_recipe_file_keeps_lines_of_a_package_by_the_series_each_tracks() {
+        let lines = [
+            ("24.11.1", Some("24."), false),
+            ("26.2.0", None, false),
+            ("22.21.0", Some("22."), false),
+        ];
+        assert_eq!(
+            lines_of(&lines).unwrap(),
+            [
+                ("node@24".to_owned(), "node-24.11.1".to_owned()),
+                ("node".to_owned(), "node-26.2.0".to_owned()),
+                ("node@22".to_owned(), "node-22.21.0".to_owned()),
+            ]
+        );
+        // An older line can be the default, and then the newest one is a line too.
+        let lines = [("24.11.1", None, true), ("26.2.0", Some("26."), false)];
+        assert_eq!(
+            lines_of(&lines).unwrap(),
+            [
+                ("node".to_owned(), "node-24.11.1".to_owned()),
+                ("node@26".to_owned(), "node-26.2.0".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn each_line_but_the_default_says_its_series() {
+        let error = lines_of(&[("24.11.1", None, false), ("26.2.0", None, false)]).unwrap_err();
+        assert!(
+            error.ends_with(
+                "`node` 24.11.1 is one of its lines, so it says which with `track`, \
+                 such as `track = \"24.\"`"
+            ),
+            "{error}"
+        );
+        let error =
+            lines_of(&[("24.11.1", Some("24."), true), ("26.2.0", None, true)]).unwrap_err();
+        assert!(
+            error.ends_with("`node` has more than one default; one line says `default = true`"),
+            "{error}"
+        );
+        let error = lines_of(&[
+            ("24.11.1", Some("24."), false),
+            ("24.12.0", Some("24."), false),
+            ("26.2.0", None, false),
+        ])
+        .unwrap_err();
+        assert!(
+            error.ends_with("`node` has two lines tracking `24.`"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn a_url_names_the_version_its_series_or_the_version_with_underscores() {
         let url = "https://example.org/{series}/NSS_{underscored}_RTM/nss-{version}.tar.gz";
@@ -2802,9 +2951,10 @@ fn recipe_parts(
         description: _,
         homepage: _,
         redistribute: _,
-        // For update checks, the tests and how long a build may be quiet: none changes what's
-        // built.
+        // For update checks, which line is the default, the tests and how long a build may be
+        // quiet: none changes what's built.
         track: _,
+        default: _,
         hold: _,
         silent_for: _,
         smoke: _,

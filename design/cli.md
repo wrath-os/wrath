@@ -62,6 +62,7 @@ Everywhere a package is named, on the command line and in TOML, it's written the
 | You write | You get |
 |---|---|
 | `jq` | jq from the recipes of the grapes your lock pins |
+| `node@22` | node's 22 line, one grapes keeps beside the default |
 | `jq@1.7` | jq 1.7 from the newest version of grapes that had it (planned) |
 | `acme#jq` | jq from the recipes in the source you named `acme`, on the command line (in `packages`, planned) |
 | `github:owner/repo/REF#jq` | jq from the set at that commit, such as an older grapes, on the command line |
@@ -84,11 +85,14 @@ v1.2.1
 The first line names the version of grapes the package's recipe comes from, or says it's from a
 checkout of grapes.
 
-### Versions (planned)
+### Versions
 
-`jq@1.7` means the recipe from the newest version of grapes that had jq 1.7, built from that
-version. The store is content-addressed, so whatever comes out the same as what you have is
-shared, and an older version costs only what differs.
+A package can have lines grapes keeps beside its default, such as `node@22` and `kubectl@1.35`.
+They're built, cached and updated like any package; a bare name is the default (0065).
+
+`jq@1.7`, a version grapes no longer keeps (planned), means the recipe from the newest version of
+grapes that had jq 1.7, built from that version. The store is content-addressed, so whatever comes
+out the same as what you have is shared, and an older version costs only what differs.
 
 ### Trying, then keeping
 

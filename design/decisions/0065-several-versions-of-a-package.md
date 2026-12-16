@@ -73,7 +73,7 @@ track = "22."
 Lines are for toolchains and servers people pin, and only those upstream still supports:
 
 - node: the maintained LTS lines and the current one.
-- python3: the newest three minors.
+- python3: the minors upstream still fixes that projects ask for, 3.12 to 3.15 today.
 - go: the two Go supports.
 - kubectl, kubelet and the control plane: the three minors Kubernetes supports.
 - openjdk: the LTS releases still supported. postgresql: added when someone needs an older major.
@@ -118,9 +118,9 @@ paths. An environment, though, names one line of a package: `node@22` and `node@
 
 ### Toolchains that fetch themselves
 
-Go downloads a newer toolchain when `go.mod` asks for one. A project's environment sets
-`GOTOOLCHAIN=local`, so the version comes from the project's configuration, and an error says
-which `go@` to ask for.
+Go downloads a newer toolchain when `go.mod` asks for one. grapes' go sets `GOTOOLCHAIN=local`
+in its own `go.env`, so the version comes from the configuration, and go says which version the
+module needs.
 
 ## Order
 
@@ -154,5 +154,10 @@ which `go@` to ask for.
   `kubectl.toml`, and `ocaml-4` is `ocaml@4`. A line's store name is the package's, such as
   `kubectl-1.35.12`.
 - A line grapes doesn't keep is an error naming the ones it does.
+- Lines of go (1.26), python3 (3.12, 3.14, 3.15) and node (22, 24, built from source), the same
+  night. The defaults stay where they were, python3 at 3.13 with `default = true`, so nothing
+  built with them changes; moving them is a rebuild of its own. go sets `GOTOOLCHAIN=local` in
+  its `go.env`, which covers shells, projects and builds without wrath knowing about Go.
+  `search` lists each line.
 - Not yet: refusing two lines of a package in one environment, and the plan naming the version a
   bare name moves to.

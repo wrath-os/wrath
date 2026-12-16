@@ -35,7 +35,12 @@ pub fn unknown(
         let Some((name, near)) = missing(reference, names) else {
             continue;
         };
-        let diagnostic = Diagnostic::error(format!("there's no package `{name}`"));
+        // A line of a package says the lines there are, which is closer than any one name.
+        let (message, near) = match wrath_build::building::no_line(name, names) {
+            Some(lines) => (lines, None),
+            None => (format!("there's no package `{name}`"), near),
+        };
+        let diagnostic = Diagnostic::error(message);
         let mut diagnostic = match written_at(evaluation, reference) {
             Some(span) => diagnostic.label(span, "named here"),
             None => diagnostic.note(added_by(evaluation, reference)),

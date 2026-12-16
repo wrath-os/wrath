@@ -48,8 +48,8 @@ Modules are written in Starlark and can share code through **libraries**. Users 
 only write modules to add something new.
 
 A **package** is software to install, named `[source#]name[@version]`: `jq`, `stable#jq`,
-`jq@1.7` (planned), or `github:jqlang/jq#jq`. It's written the same way in TOML and on the
-command line.
+`node@22`, a line grapes keeps, or `github:jqlang/jq#jq`. It's written the same way in TOML
+and on the command line.
 
 A **build** is a package built differently from how its source builds it, with other values for
 its build options or with patches: `[builds.rescue-nano]` with `package = "nano"` and

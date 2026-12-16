@@ -704,13 +704,40 @@ fn build_shared(
     fixup::record(lab, package, &prepared.out, placed, built)
 }
 
+/// The error for `name`, which none of `ids` is.
+fn no_recipe(name: &str, ids: &BTreeSet<String>) -> String {
+    no_line(name, ids).unwrap_or_else(|| format!("there's no recipe for `{name}`"))
+}
+
+/// The error for `name`, which none of `ids` is, when it's a line of a package grapes has: the
+/// lines it has.
+pub fn no_line(name: &str, ids: &BTreeSet<String>) -> Option<String> {
+    let named = match lines_of(name, ids).split_last() {
+        None => return None,
+        Some((last, [])) => format!("`{last}`"),
+        Some((last, rest)) => format!("`{}` and `{last}`", rest.join("`, `")),
+    };
+    Some(format!("grapes keeps no `{name}`; it has {named}"))
+}
+
+/// The lines of the package `name` is a line of, its default first, when `name` names one.
+fn lines_of<'a>(name: &str, ids: &'a BTreeSet<String>) -> Vec<&'a str> {
+    let Some((package, _)) = name.split_once('@') else {
+        return Vec::new();
+    };
+    ids.iter()
+        .map(String::as_str)
+        .filter(|id| *id == package || id.split_once('@').is_some_and(|(of, _)| of == package))
+        .collect()
+}
+
 /// That every package someone named, `wanted`, has a recipe among `ids`, before anything builds.
 /// A system's packages aren't checked here: some are builds its configuration declares.
 pub(crate) fn unknown(wanted: &[&str], ids: &BTreeSet<String>) -> Result<(), String> {
     let missing: Vec<String> = wanted
         .iter()
         .filter(|name| !ids.contains(**name))
-        .map(|name| format!("there's no recipe for `{name}`"))
+        .map(|name| no_recipe(name, ids))
         .collect();
     if missing.is_empty() {
         Ok(())
@@ -910,6 +937,12 @@ mod tests {
         assert_eq!(
             unknown(&["jq", "ripgrp", "nope"], &ids).unwrap_err(),
             "there's no recipe for `ripgrp`\nthere's no recipe for `nope`"
+        );
+        let ids: BTreeSet<String> = ["node", "node@22", "node@24"].map(str::to_owned).into();
+        assert!(unknown(&["node@22"], &ids).is_ok());
+        assert_eq!(
+            unknown(&["node@23"], &ids).unwrap_err(),
+            "grapes keeps no `node@23`; it has `node`, `node@22` and `node@24`"
         );
     }
 
