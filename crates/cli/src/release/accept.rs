@@ -51,6 +51,8 @@ pub(crate) enum Choice {
     Nothing,
     /// Nothing to take yet, for this reason.
     Wait(String),
+    /// Nothing can be taken until someone sees to it, for this reason.
+    Held(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -76,6 +78,19 @@ pub(crate) fn choose(
     now: i64,
 ) -> Result<Decision, String> {
     let keys = trusted(rules, accepted)?;
+    if keys.len() < rules.signatures {
+        let held = format!(
+            "the configuration that runs needs {} signatures, but only {} of the keys it lists \
+             are still trusted here, since a release retired the others; `wrath apply` takes \
+             the release this machine took last",
+            rules.signatures,
+            keys.len()
+        );
+        return Ok(Decision {
+            choice: Choice::Held(held),
+            refused: Vec::new(),
+        });
+    }
     if let Some(accepted) = accepted
         && now + SLACK < accepted.issued
     {
@@ -100,7 +115,10 @@ pub(crate) fn choose(
                 break;
             }
             if found.serial == accepted.serial {
-                if hash != accepted.hash {
+                // Only a record enough trusted keys signed is evidence; anything else is noise
+                // whoever keeps releases could add.
+                let signed = signature::signers(&found.signatures, &found.record, &keys).len();
+                if hash != accepted.hash && signed >= rules.signatures {
                     let why = "isn't the record this machine took under the same serial: someone \
                                signed two releases as one";
                     refused.push((found.serial, why.to_owned()));
@@ -316,6 +334,37 @@ mod tests {
         );
         assert_eq!(decision.choice, Choice::Nothing);
         assert!(decision.refused[0].1.contains("signed two releases as one"));
+    }
+
+    #[test]
+    fn an_unsigned_record_under_an_accepted_serial_is_noise() {
+        let (ci, mallory) = (FileKey::new(1), FileKey::new(9));
+        let accepted = Accepted {
+            serial: 2,
+            issued: NOW - 3600,
+            hash: "sha256-other".into(),
+            retired: Vec::new(),
+        };
+        for signers in [&[][..], &[&mallory]] {
+            let found = [found(2, EARLIER, signers)];
+            let decision = decide(&found, Some(&accepted), &[ci.line()], 1);
+            assert_eq!(decision.choice, Choice::Nothing);
+            assert!(decision.refused.is_empty());
+        }
+    }
+
+    #[test]
+    fn too_few_trusted_keys_after_a_rollback_holds() {
+        let (old, new) = (FileKey::new(1), FileKey::new(2));
+        let accepted = Accepted {
+            serial: 1,
+            issued: NOW - 3600,
+            hash: String::new(),
+            retired: vec![old.line()],
+        };
+        let found = [found(2, EARLIER, &[&old, &new])];
+        let decision = decide(&found, Some(&accepted), &[old.line(), new.line()], 2);
+        assert!(matches!(decision.choice, Choice::Held(why) if why.contains("only 1 of the keys")));
     }
 
     #[test]

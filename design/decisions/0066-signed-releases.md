@@ -239,4 +239,20 @@ grapes: `updates.signed_by`, `updates.signatures`, `updates.releases` and
   listed, a repository changed since the release, a release from the future and another record
   under a taken serial refused or waiting; three releases while it was off, straight to the
   newest.
-- Step 5, install from a release, is left.
+- Fixed after a review, the same night:
+  - A wrath that hands a command over to the one the lock pins passes it the chosen release
+    and its configuration. It never fetches by itself, and one that knows nothing of releases
+    stops instead of following the newest commit.
+  - A record under a serial the machine took counts as evidence only when enough trusted keys
+    signed it. Only `1042.toml` names a release, so no two files claim one serial, and records
+    and signatures over 1 MiB aren't read.
+  - The warning about no new releases goes by the release the machine took, not by records
+    nobody signed.
+  - An unreadable `release.json` stops following, since going on would take any older
+    release.
+  - A rollback to a configuration that needs more signatures than the keys still trusted holds,
+    saying so at login; `wrath apply` takes the release the machine took last.
+  - A record whose `tree` isn't a tree's hash, or whose configuration is outside the
+    repository, is refused.
+- Step 5, install from a release, is left. Until then, a machine that starts following releases
+  has no floor before the first release it takes.

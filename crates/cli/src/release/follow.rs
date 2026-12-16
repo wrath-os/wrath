@@ -24,19 +24,32 @@ const ACCEPTED: &str = "wrath/system/release.json";
 const EVIDENCE: &str = "wrath/system/release-evidence";
 /// The branch of the followed repository releases are kept on, unless `updates.releases` says.
 const BRANCH: &str = "wrath-releases";
+/// The most of a record or its signatures read, so whoever keeps releases can't fill memory.
+const MOST_BYTES: u64 = 1 << 20;
+/// The most releases looked at, newest first.
+const MOST_RELEASES: usize = 1000;
+/// What a wrath that hands this command over to the one the lock pins passes it: the release it
+/// chose, so the other one acts on that and never chooses again.
+const HANDED: &str = "WRATH_RELEASE";
 
 /// The release this command applies, once it's chosen.
 static CHOSEN: OnceLock<Chosen> = OnceLock::new();
 /// The keys the release's configuration lists, once it's evaluated.
 static LISTED: OnceLock<Vec<String>> = OnceLock::new();
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Chosen {
-    release: Release,
+    serial: u64,
+    issued: i64,
+    commit: String,
     hash: String,
     /// The system it pins for this machine.
     system: String,
     /// The keys the running configuration lists, to see which the release retires.
     signed_by: Vec<String>,
+    /// Where the machine follows, and the configuration the release pins for it.
+    from: String,
+    config: PathBuf,
 }
 
 /// What a machine needs to follow releases, from its running configuration.
@@ -102,7 +115,7 @@ pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next
     let given = crate::machine::Given::read(Path::new(crate::machine::MACHINE_FILE))?;
     let name = crate::machine::name(&given).ok_or("this machine has no name to find it by")?;
     let found = found(&releases_url(repository, settings.releases.as_deref())?)?;
-    let accepted = read_accepted(root);
+    let accepted = read_accepted(root)?;
     let rules = Rules {
         name: &name,
         repository,
@@ -119,11 +132,12 @@ pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next
     let (release, hash) = match decision.choice {
         Choice::Take { release, hash } => (release, hash),
         choice if automatic => {
-            return Ok(Next::Done(stop(root, choice, &found, settings.warn_days)));
+            let accepted = accepted.as_ref();
+            return Ok(Next::Done(stop(root, choice, accepted, settings.warn_days)));
         }
         choice => {
             let accepted = accepted.ok_or_else(|| match &choice {
-                Choice::Wait(why) => format!("no release to act on yet: {why}"),
+                Choice::Wait(why) | Choice::Held(why) => format!("no release to act on yet: {why}"),
                 _ => "no release this machine takes has been found".to_owned(),
             })?;
             let taken = found
@@ -141,18 +155,51 @@ pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next
         short(&release.commit)
     );
     let config = configuration(&release, &pinned.configuration)?;
-    config_from::set(ConfigFrom::Url {
-        url: from.to_owned(),
-        rev: Some(release.commit.clone()),
-        date: None,
-    });
-    let _ = CHOSEN.set(Chosen {
-        release,
+    let chosen = Chosen {
+        serial: release.serial,
+        issued: release.issued,
+        commit: release.commit,
         hash,
         system: pinned.system,
         signed_by: settings.signed_by,
-    });
+        from: from.to_owned(),
+        config: config.clone(),
+    };
+    choose(chosen);
     Ok(Next::Config(config))
+}
+
+fn choose(chosen: Chosen) {
+    config_from::set(ConfigFrom::Url {
+        url: chosen.from.clone(),
+        rev: Some(chosen.commit.clone()),
+        date: None,
+    });
+    let _ = CHOSEN.set(chosen);
+}
+
+/// The release the wrath that handed this command over chose, which this one then acts on, and
+/// its configuration. Only a handed-over command takes one.
+pub(crate) fn handed(handed_over: bool) -> Result<Option<PathBuf>, String> {
+    let Some(text) = std::env::var_os(HANDED).filter(|_| handed_over) else {
+        return Ok(None);
+    };
+    let chosen: Chosen =
+        serde_json::from_str(&text.to_string_lossy()).map_err(|e| format!("{HANDED}: {e}"))?;
+    let config = chosen.config.clone();
+    choose(chosen);
+    Ok(Some(config))
+}
+
+/// What handing this command over to another wrath passes it, when a release was chosen: the
+/// release, in the environment, and its configuration as the one to act on, so the other wrath
+/// never fetches anything itself. One that knows nothing of releases then has no URL to follow
+/// and stops.
+pub(crate) fn handing_over() -> Option<(Vec<String>, (&'static str, String))> {
+    let chosen = CHOSEN.get()?;
+    let args = vec!["-C".to_owned(), chosen.config.display().to_string()];
+    let json = serde_json::to_string(chosen).ok()?;
+    Some((args, (HANDED, json)))
 }
 
 /// Refuses `system`, built from `model`, when it isn't the one the chosen release pins: what the
@@ -168,7 +215,7 @@ pub(crate) fn check_system(system: &Path, model: &Model) -> Result<(), String> {
     }
     Err(format!(
         "release {} pins {} for this machine, but its configuration builds {} here",
-        chosen.release.serial,
+        chosen.serial,
         chosen.system,
         system.display()
     ))
@@ -181,7 +228,7 @@ pub(crate) fn accepted() -> Result<(), String> {
         return Ok(());
     };
     let root = Path::new("/");
-    let mut retired = read_accepted(root).map(|a| a.retired).unwrap_or_default();
+    let mut retired = read_accepted(root)?.map(|a| a.retired).unwrap_or_default();
     let now_listed: Vec<Key> = listed
         .iter()
         .filter_map(|line| Key::parse(line).ok())
@@ -193,8 +240,8 @@ pub(crate) fn accepted() -> Result<(), String> {
         }
     }
     let accepted = Accepted {
-        serial: chosen.release.serial,
-        issued: chosen.release.issued,
+        serial: chosen.serial,
+        issued: chosen.issued,
         hash: chosen.hash.clone(),
         retired,
     };
@@ -208,8 +255,8 @@ pub(crate) fn done_message() -> Option<String> {
     let chosen = CHOSEN.get()?;
     Some(format!(
         "up to date with release {}, commit {}",
-        chosen.release.serial,
-        short(&chosen.release.commit)
+        chosen.serial,
+        short(&chosen.commit)
     ))
 }
 
@@ -239,19 +286,29 @@ fn found(url: &str) -> Result<Vec<Found>, String> {
 /// The releases in `dir`.
 pub(crate) fn found_in(dir: &Path) -> Result<Vec<Found>, String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Only `1042.toml`, so no two files can claim one serial.
+    let mut serials: Vec<u64> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let serial: u64 = name.strip_suffix(".toml")?.parse().ok()?;
+            (name == format!("{serial}.toml")).then_some(serial)
+        })
+        .collect();
+    serials.sort_unstable_by(|a, b| b.cmp(a));
+    serials.truncate(MOST_RELEASES);
     let mut found = Vec::new();
-    for entry in entries.flatten() {
-        let file = entry.file_name();
-        let Some(serial) = file
-            .to_str()
-            .and_then(|name| name.strip_suffix(".toml"))
-            .and_then(|serial| serial.parse::<u64>().ok())
-        else {
+    for serial in serials {
+        let (Some(record), signatures) = (
+            read_at_most(&dir.join(format!("{serial}.toml"))),
+            read_at_most(&dir.join(format!("{serial}.toml.sig"))),
+        ) else {
+            crate::style::warning(&format!(
+                "release {serial} is too big to read, or unreadable"
+            ));
             continue;
         };
-        let record = fs::read(entry.path()).map_err(|e| e.to_string())?;
-        let signatures =
-            fs::read_to_string(dir.join(format!("{serial}.toml.sig"))).unwrap_or_default();
+        let signatures = String::from_utf8_lossy(&signatures.unwrap_or_default()).into_owned();
         found.push(Found {
             serial,
             record,
@@ -259,6 +316,18 @@ pub(crate) fn found_in(dir: &Path) -> Result<Vec<Found>, String> {
         });
     }
     Ok(found)
+}
+
+/// The file at `path`, when it's there and no bigger than [`MOST_BYTES`].
+fn read_at_most(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MOST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MOST_BYTES).then_some(bytes)
 }
 
 /// The configuration `release` pins, in `dir` of its repository, checked against its `tree`.
@@ -299,14 +368,16 @@ fn configuration(release: &Release, dir: &str) -> Result<PathBuf, String> {
     Ok(config)
 }
 
-/// Keeps why an automatic upgrade took no release, and warns when releases stopped coming.
-fn stop(root: &Path, choice: Choice, found: &[Found], warn_days: i64) -> ExitCode {
+/// Keeps why an automatic upgrade took no release, and warns when releases stopped coming: by
+/// the release it took last, since a record nobody signed says nothing of that.
+fn stop(root: &Path, choice: Choice, accepted: Option<&Accepted>, warn_days: i64) -> ExitCode {
     let (kind, message) = match choice {
         Choice::Wait(why) => (Kind::Waiting, why),
-        _ => match days_since_newest(found) {
+        Choice::Held(why) => (Kind::Held, why),
+        _ => match accepted.map(|accepted| (now() - accepted.issued) / 86_400) {
             None => (
                 Kind::Held,
-                "no releases found where they're kept".to_owned(),
+                "no release this machine takes has been found where they're kept".to_owned(),
             ),
             Some(days) if days > warn_days => (
                 Kind::Held,
@@ -325,15 +396,6 @@ fn stop(root: &Path, choice: Choice, found: &[Found], warn_days: i64) -> ExitCod
     ExitCode::SUCCESS
 }
 
-fn days_since_newest(found: &[Found]) -> Option<i64> {
-    let newest = found
-        .iter()
-        .filter_map(|f| Release::parse(&String::from_utf8_lossy(&f.record)).ok())
-        .map(|release| release.issued)
-        .max()?;
-    Some((now() - newest) / 86_400)
-}
-
 fn keep_evidence(root: &Path, serial: u64, found: &[Found]) {
     let Some(found) = found.iter().find(|f| f.serial == serial) else {
         return;
@@ -349,9 +411,21 @@ fn keep_evidence(root: &Path, serial: u64, found: &[Found]) {
     );
 }
 
-fn read_accepted(root: &Path) -> Option<Accepted> {
-    let text = fs::read_to_string(root.join(ACCEPTED)).ok()?;
-    serde_json::from_str(&text).ok()
+/// What the machine at `root` accepted, refusing to go on when that can't be read: going on
+/// would take any older release.
+fn read_accepted(root: &Path) -> Result<Option<Accepted>, String> {
+    let path = root.join(ACCEPTED);
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    serde_json::from_str(&text).map(Some).map_err(|e| {
+        format!(
+            "{}: {e}; fix or remove it once you know which release runs",
+            path.display()
+        )
+    })
 }
 
 pub(crate) fn now() -> i64 {
@@ -399,5 +473,21 @@ mod tests {
             .map(|f| (f.serial, f.signatures.as_str()))
             .collect();
         assert_eq!(seen, [(1, "sig"), (2, "")]);
+    }
+
+    #[test]
+    fn one_file_per_serial_and_none_too_big() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["3.toml", "03.toml", "+3.toml"] {
+            fs::write(dir.path().join(name), name).unwrap();
+        }
+        let big = vec![b'x'; MOST_BYTES as usize + 1];
+        fs::write(dir.path().join("4.toml"), &big).unwrap();
+        fs::write(dir.path().join("5.toml"), "five").unwrap();
+        fs::write(dir.path().join("5.toml.sig"), &big).unwrap();
+        let found = found_in(dir.path()).unwrap();
+        let seen: Vec<_> = found.iter().map(|f| (f.serial, f.record.clone())).collect();
+        assert_eq!(seen, [(5, b"five".to_vec()), (3, b"3.toml".to_vec())]);
+        assert_eq!(found[0].signatures, "");
     }
 }

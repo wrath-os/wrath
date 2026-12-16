@@ -96,11 +96,17 @@ pub(crate) fn check(file: &Path) -> Result<ExitCode, String> {
         .map(|(release, _)| release);
     let mut everyone_takes = true;
     for (name, pinned) in &release.systems {
-        let running = before
+        let before_here = before
             .as_ref()
             .and_then(|before| before.systems.get(name))
-            .and_then(|pinned| model_of(&pinned.system))
-            .or_else(|| model_of(&pinned.system));
+            .and_then(|pinned| model_of(&pinned.system));
+        if before_here.is_none() {
+            println!(
+                "{name}: the system it runs now isn't here, so this goes by the keys the release \
+                 itself lists, and knows nothing of keys the machine retired"
+            );
+        }
+        let running = before_here.or_else(|| model_of(&pinned.system));
         let Some(settings) = running.as_ref().and_then(Settings::of) else {
             println!("{name}: lists no keys here to check against");
             everyone_takes = false;
@@ -205,6 +211,7 @@ fn changes(name: &str, pinned: &Pinned, before: Option<&Release>, model: &Model)
 
 #[cfg(test)]
 mod tests {
+    use super::super::record::tests::TREE;
     use super::*;
 
     #[test]
@@ -238,7 +245,7 @@ mod tests {
                 dir.path(),
                 "path:/srv/fleet",
                 commit,
-                "sha256-t",
+                TREE,
                 "",
                 &[built(name)],
             )
@@ -264,6 +271,6 @@ mod tests {
     }
 
     fn make_into(dir: &Path, repository: &str) -> Result<ExitCode, String> {
-        make(dir, repository, "c3", "sha256-t", "", &[built("cp1")])
+        make(dir, repository, "c3", TREE, "", &[built("cp1")])
     }
 }

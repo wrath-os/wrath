@@ -643,8 +643,17 @@ fn run() -> ExitCode {
             }
         }
     }
+    // A wrath this command was handed over to acts on the release the other one chose.
+    let handed = match release::follow::handed(std::env::var_os(HANDED_OVER).is_some()) {
+        Ok(handed) => handed,
+        Err(message) => {
+            style::error(&message);
+            return ExitCode::FAILURE;
+        }
+    };
     // With no configuration given, a machine that follows a URL acts on it.
-    let follows = (cli.config.is_none() && current_project().is_none() && !acts_on_home())
+    let given = cli.config.is_some() && handed.is_none();
+    let follows = (!given && current_project().is_none() && !acts_on_home())
         .then(config_from::running_follows)
         .flatten();
     if let Some(follows) = &follows {
@@ -698,11 +707,15 @@ fn run() -> ExitCode {
     // A machine that follows releases acts on the configuration of the release it takes.
     let releases = follows
         .as_ref()
-        .filter(|_| given_url.is_none() && fetches_follows)
+        .filter(|_| given_url.is_none() && fetches_follows && handed.is_none())
         .and_then(|_| switching::running_model())
         .and_then(|path| read_model(&path).ok())
         .filter(release::follow::follows_releases);
-    let url = given_url.or_else(|| follows.clone().filter(|_| fetches_follows));
+    let url = given_url.or_else(|| {
+        follows
+            .clone()
+            .filter(|_| fetches_follows && handed.is_none())
+    });
     let automatic = matches!(
         cli.command,
         Command::Apply {
@@ -2126,7 +2139,12 @@ fn hand_over(config: &Path, pin: &Source) -> ExitCode {
             work.join("store").join(wrath.hash()).join("bin/wrath")
         })
         .map(|program| {
-            let error = std::process::Command::new(&program)
+            let mut command = std::process::Command::new(&program);
+            // The release chosen goes along, so the other wrath acts on it.
+            if let Some((args, (name, value))) = release::follow::handing_over() {
+                command.args(args).env(name, value);
+            }
+            let error = command
                 .args(std::env::args_os().skip(1))
                 .env(HANDED_OVER, "1")
                 .exec();

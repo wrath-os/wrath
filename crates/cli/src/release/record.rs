@@ -1,6 +1,7 @@
 //! A release as it's kept on the releases branch: `SERIAL.toml`, signed beside it.
 
 use std::collections::BTreeMap;
+use std::path::{Component, Path};
 
 use toml_edit::{DocumentMut, Item};
 
@@ -65,15 +66,30 @@ impl Release {
                     configuration: field("configuration")?,
                     system: field("system")?,
                 };
+                let inside = Path::new(&pinned.configuration)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)));
+                if !inside {
+                    return Err(format!(
+                        "has a configuration for `{name}` outside its repository"
+                    ));
+                }
                 systems.insert(name.to_owned(), pinned);
             }
+        }
+        let tree = string("tree")?;
+        let hex = tree.strip_prefix("sha256-").unwrap_or_default();
+        if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "has `{tree}` for a tree, which isn't a tree's hash"
+            ));
         }
         Ok(Release {
             serial,
             issued,
             repository: string("repository")?,
             commit: string("commit")?,
-            tree: string("tree")?,
+            tree,
             systems,
         })
     }
@@ -140,6 +156,10 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 pub(crate) mod tests {
     use super::*;
 
+    /// The tree the release in [`text`] pins.
+    pub(crate) const TREE: &str =
+        "sha256-abababababababababababababababababababababababababababababababab";
+
     /// A release of serial `serial`, issued at `issued`, pinning a system for `cp1`.
     pub(crate) fn text(serial: u64, issued: &str) -> String {
         format!(
@@ -148,7 +168,7 @@ serial = {serial}
 issued = {issued}
 repository = "github:acme/fleet"
 commit = "3f9c"
-tree = "sha256-abc"
+tree = "{TREE}"
 
 [systems.cp1]
 configuration = "servers"
@@ -163,7 +183,7 @@ system = "/wrath/store/aaa-system"
         assert_eq!(release.serial, 1042);
         assert_eq!(release.issued, 1_797_415_200);
         assert_eq!(release.repository, "github:acme/fleet");
-        assert_eq!(release.tree, "sha256-abc");
+        assert_eq!(release.tree, TREE);
         assert_eq!(
             release.systems["cp1"],
             Pinned {
@@ -219,5 +239,19 @@ system = "/wrath/store/aaa-system"
             refused(&text(1, "2026-12-16T10:00:00Z").replace("system = ", "sys = ")),
             "has no `system` for `cp1`"
         );
+        for outside in ["/etc", "../other", "servers/../.."] {
+            let text = text(1, "2026-12-16T10:00:00Z").replace(
+                "configuration = \"servers\"",
+                &format!("configuration = {outside:?}"),
+            );
+            assert_eq!(
+                refused(&text),
+                "has a configuration for `cp1` outside its repository"
+            );
+        }
+        let text = text(1, "2026-12-16T10:00:00Z");
+        for bad in ["", "sha256-abc"] {
+            assert!(refused(&text.replace(TREE, bad)).contains("which isn't a tree's hash"));
+        }
     }
 }
