@@ -473,6 +473,7 @@ pub enum Why {
 
 /// What [`build_some`] would do, found by a dry run that builds nothing: each package's key worked
 /// out from the store and the caches' traces.
+#[derive(Clone)]
 pub(crate) struct Dry {
     pub built: Built,
     seed: StorePath,

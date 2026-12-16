@@ -2,9 +2,10 @@
 //! the same locks, recipes and source trees many times, and a watcher does it on every save.
 //! Each file is looked at again every time, so a change on disk is never missed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -84,7 +85,7 @@ impl<K: std::hash::Hash + Eq + Clone, T> Memo<K, T> {
         work: impl FnOnce() -> Result<T, String>,
     ) -> Result<Arc<T>, String> {
         let now = SystemTime::now();
-        let stamps: Vec<Option<Stamp>> = files.iter().map(|file| stamp(file)).collect();
+        let stamps = looked_at(files);
         if let Some((kept, value)) = self.lock().as_ref().and_then(|kept| kept.get(key))
             && *kept == stamps
         {
@@ -110,6 +111,89 @@ impl<K: std::hash::Hash + Eq + Clone, T> Memo<K, T> {
         self.kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// What memos looked at while each [`Reading`] runs, by reading: each file with what it was then.
+/// A file goes to every reading running, which can only make one see more than its own work read.
+static READ: Mutex<BTreeMap<u64, Stamped>> = Mutex::new(BTreeMap::new());
+
+/// Files, each with what it was when it was looked at.
+type Stamped = Vec<(PathBuf, Option<Stamp>)>;
+
+fn readings() -> std::sync::MutexGuard<'static, BTreeMap<u64, Stamped>> {
+    READ.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What `files` are now, added to every reading running.
+fn looked_at(files: &[PathBuf]) -> Vec<Option<Stamp>> {
+    let stamps: Vec<Option<Stamp>> = files.iter().map(|file| stamp(file)).collect();
+    for read in readings().values_mut() {
+        read.extend(files.iter().cloned().zip(stamps.iter().cloned()));
+    }
+    stamps
+}
+
+/// Gathers every file a larger piece of work looks at through memos, and those it's given, so
+/// what the work made can be kept for as long as none of them changes.
+pub(crate) struct Reading {
+    id: u64,
+    began: SystemTime,
+}
+
+impl Reading {
+    pub(crate) fn start() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let began = SystemTime::now();
+        readings().insert(id, Vec::new());
+        Self { id, began }
+    }
+
+    /// Adds `files`, as they are now.
+    pub(crate) fn stamp(&self, files: &[PathBuf]) {
+        looked_at(files);
+    }
+
+    /// What was read, unless something changed too recently to tell a later change from it.
+    pub(crate) fn finish(self) -> Option<Read> {
+        self.finish_with(SETTLED, |_| true)
+    }
+
+    /// [`Reading::finish`] for the files `mine` says are, after `settled`.
+    fn finish_with(self, settled: Duration, mine: impl Fn(&Path) -> bool) -> Option<Read> {
+        let files = readings().remove(&self.id).unwrap_or_default();
+        let mut seen = HashSet::new();
+        let files: Vec<_> = files
+            .into_iter()
+            .filter(|(file, _)| mine(file))
+            .filter(|read| seen.insert(read.clone()))
+            .collect();
+        let unsettled = files
+            .iter()
+            .filter_map(|(_, stamp)| stamp.as_ref())
+            .any(|stamp| stamp.unsettled(self.began, settled));
+        (!unsettled).then_some(Read { files })
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        readings().remove(&self.id);
+    }
+}
+
+/// The files a [`Reading`] gathered, each with what it was.
+#[derive(Debug, Clone)]
+pub(crate) struct Read {
+    files: Stamped,
+}
+
+impl Read {
+    /// Whether every file is still what it was.
+    pub(crate) fn unchanged(&self) -> bool {
+        self.files.iter().all(|(file, was)| stamp(file) == *was)
     }
 }
 
@@ -139,6 +223,11 @@ pub(crate) fn files_under(paths: &[PathBuf], skip: &[&str]) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    /// Only what a test made: tests running at the same time add theirs to every reading.
+    fn mine(dir: &tempfile::TempDir) -> impl Fn(&Path) -> bool + use<'_> {
+        |file| file.starts_with(dir.path())
+    }
 
     #[test]
     fn a_value_is_kept_until_a_file_it_came_from_changes() {
@@ -188,6 +277,54 @@ mod tests {
         let memo: Memo<u8, u8> = Memo::new();
         assert!(memo.get(&0, &[], || Err("no".to_owned())).is_err());
         assert_eq!(*memo.get(&0, &[], || Ok(1)).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_reading_has_what_memos_looked_at_and_sees_when_any_of_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (memoed, given) = (dir.path().join("a.lock"), dir.path().join("b.toml"));
+        std::fs::write(&memoed, "one").unwrap();
+        std::fs::write(&given, "two").unwrap();
+        let memo: Memo<u8, u8> = Memo::new();
+        let reading = Reading::start();
+        reading.stamp(std::slice::from_ref(&given));
+        memo.get(&0, std::slice::from_ref(&memoed), || Ok(1))
+            .unwrap();
+        let read = reading.finish_with(Duration::ZERO, mine(&dir)).unwrap();
+        assert_eq!(read.files.len(), 2);
+        assert!(read.unchanged());
+        std::fs::write(&memoed, "three").unwrap();
+        assert!(!read.unchanged());
+        // A memo looking after the reading finished doesn't add to it.
+        let other = dir.path().join("c.lock");
+        memo.get(&1, std::slice::from_ref(&other), || Ok(2))
+            .unwrap();
+        assert!(!read.files.iter().any(|(file, _)| *file == other));
+    }
+
+    #[test]
+    fn a_reading_of_a_file_that_just_changed_keeps_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.lock");
+        std::fs::write(&file, "one").unwrap();
+        let reading = Reading::start();
+        reading.stamp(std::slice::from_ref(&file));
+        assert!(reading.finish_with(SETTLED, mine(&dir)).is_none());
+    }
+
+    #[test]
+    fn readings_at_once_each_have_all_they_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let first = Reading::start();
+        first.stamp(std::slice::from_ref(&a));
+        let second = Reading::start();
+        second.stamp(std::slice::from_ref(&b));
+        let first = first.finish_with(Duration::ZERO, mine(&dir)).unwrap();
+        let second = second.finish_with(Duration::ZERO, mine(&dir)).unwrap();
+        let has = |read: &Read, file: &PathBuf| read.files.iter().any(|(f, _)| f == file);
+        assert!(has(&first, &a) && has(&first, &b));
+        assert!(has(&second, &b) && !has(&second, &a));
     }
 
     #[test]

@@ -382,6 +382,17 @@ fn archive_name(path: &str) -> String {
 /// configurations the command reads.
 static CACHES: Mutex<(Vec<Location>, Vec<TrustedKey>)> = Mutex::new((Vec::new(), Vec::new()));
 
+/// The caches in use and the keys trusted, as text that differs when either does.
+pub(crate) fn in_use() -> String {
+    let using = CACHES.lock().expect("the caches in use are readable");
+    let keys: Vec<(&str, &[u8])> = using
+        .1
+        .iter()
+        .map(|key| (key.name.as_str(), key.key.as_bytes().as_slice()))
+        .collect();
+    format!("{:?} {keys:?}", using.0)
+}
+
 /// Makes builds fetch from `caches`, as well as those already in use, what a key in `trusted`
 /// or one trusted already signed, before building it.
 pub fn use_caches(caches: Vec<Location>, trusted: Vec<TrustedKey>) {

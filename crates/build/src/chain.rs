@@ -1356,6 +1356,7 @@ type Pins = (
 
 /// The pinned hashes of sources, in the lock beside each recipe file. A URL not pinned yet is
 /// pinned in its recipe's lock the first time it's fetched.
+#[derive(Clone)]
 pub(crate) struct Sources {
     repository: PathBuf,
     /// Every pin, by URL.
@@ -3926,10 +3927,16 @@ fn forget_references(lab: &Lab, path: &StorePath) -> Result<(), String> {
 /// The store paths `path` refers to, other than itself. A store path never changes, so they're
 /// recorded the first time they're found and read from the record afterwards.
 pub fn references_of(lab: &Lab, path: &StorePath) -> Result<Vec<StorePath>, String> {
+    static RECORDED: Memo<PathBuf, Vec<StorePath>> = Memo::new();
     let record = references_record(lab, path);
-    if let Ok(text) = fs::read_to_string(&record) {
+    // A record that can't be read is only a scan to do again.
+    let read = RECORDED.get(&record, std::slice::from_ref(&record), || {
+        let text = fs::read_to_string(&record).map_err(with_path(&record))?;
         let found = others(lab, path, text.lines());
-        return Ok(found.iter().map(|e| StorePath::from_hash(e)).collect());
+        Ok(found.iter().map(|e| StorePath::from_hash(e)).collect())
+    });
+    if let Ok(found) = read {
+        return Ok(Vec::clone(&found));
     }
     let scanned = references(&lab.on_host(path))?;
     let found = others(lab, path, scanned.keys().map(String::as_str));

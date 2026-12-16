@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use crate::building;
 use crate::chain::{self, Built, names_of, recipe_files};
 use crate::early;
 use crate::initrd;
+use crate::memo;
 use crate::sandbox;
 use crate::split;
 use crate::store::{Lab, STORE_DIR, StorePath, hex, is_entry, with_path};
@@ -3458,12 +3459,82 @@ fn keys(built: &Built, wanted: impl Fn(&str) -> bool) -> BTreeMap<String, String
         .collect()
 }
 
+/// The package graph worked out last, with what it came from.
+struct KeptGraph {
+    key: String,
+    read: memo::Read,
+    dry: building::Dry,
+    ids: BTreeSet<String>,
+}
+
 /// Works out the key of every package the system `model` describes, its builds among them, from
 /// the recipes and what the packages they're built with hold, in the store, in the listings kept
 /// beside it or in a cache's traces, building nothing (0050). Gives the dry run and the packages
 /// the system uses. What no store or cache has is among the dry run's `missing`, as is a package
 /// the system runs that's recorded but whose programs nothing could bring into the store.
+///
+/// A graph with nothing to build is kept while the model asks for the same packages, builds and
+/// caches, and no file in the repository, nor any other one working it out read, changes: a
+/// watcher works out a system on every save, and one that only changes settings changes none of
+/// that. Whether the store still has what was found there is looked at again each time.
 fn worked_out(
+    lab: &Lab,
+    repository: &Path,
+    model: &Value,
+) -> Result<(building::Dry, BTreeSet<String>), String> {
+    static KEPT: Mutex<Option<KeptGraph>> = Mutex::new(None);
+    let key = json!({
+        "work": lab.work,
+        "repository": repository,
+        "seed": crate::seed::path(lab)?.hash(),
+        "packages": system_packages(model),
+        "builds": model["builds"],
+        "caches": crate::cache::in_use(),
+    })
+    .to_string();
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let reused = kept
+        .as_ref()
+        .filter(|graph| graph.key == key && graph.read.unchanged())
+        .map(|graph| (graph.dry.clone(), graph.ids.clone()));
+    let (mut dry, ids, read) = match reused {
+        Some((dry, ids)) => (dry, ids, None),
+        None => {
+            *kept = None;
+            let reading = memo::Reading::start();
+            reading.stamp(&memo::files_under(
+                &[repository.to_owned()],
+                &[".git", ".jj", "target"],
+            ));
+            let (dry, ids) = packages_of(lab, repository, model)?;
+            (dry, ids, reading.finish())
+        }
+    };
+    for id in &ids {
+        let unreachable = dry.built.paths.contains_key(id)
+            && !dry.missing.contains_key(id)
+            && !dry
+                .built
+                .run_outputs(id)
+                .iter()
+                .all(|path| there(lab, path));
+        if unreachable {
+            dry.missing.insert(id.clone(), building::Why::Nowhere);
+        }
+    }
+    if let Some(read) = read.filter(|_| dry.missing.is_empty()) {
+        *kept = Some(KeptGraph {
+            key,
+            read,
+            dry: dry.clone(),
+            ids: ids.clone(),
+        });
+    }
+    Ok((dry, ids))
+}
+
+/// The package graph a system from `model` has, worked out from the repository.
+fn packages_of(
     lab: &Lab,
     repository: &Path,
     model: &Value,
@@ -3478,18 +3549,6 @@ fn worked_out(
             dry.add(lab, repository, &variant)?;
         }
         ids.insert(variant.id.clone());
-    }
-    for id in &ids {
-        let unreachable = dry.built.paths.contains_key(id)
-            && !dry.missing.contains_key(id)
-            && !dry
-                .built
-                .run_outputs(id)
-                .iter()
-                .all(|path| there(lab, path));
-        if unreachable {
-            dry.missing.insert(id.clone(), building::Why::Nowhere);
-        }
     }
     Ok((dry, ids))
 }
