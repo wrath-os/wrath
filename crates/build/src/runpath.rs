@@ -134,7 +134,7 @@ fn named_libraries(bytes: &[u8]) -> BTreeSet<String> {
 }
 
 /// The run path to keep: what isn't in the store, the package's own directories, and directories
-/// holding a library the file needs or names.
+/// holding a library in `wanted`.
 fn keep<'a>(
     runpath: &'a str,
     own: &str,
@@ -151,16 +151,38 @@ fn keep<'a>(
         .collect()
 }
 
-/// The new contents, if the run path gets shorter. An old-style run path stays whole: what the
-/// file needs says nothing about what the libraries it loads need from it.
+/// The new contents, if the run path gets shorter. An old-style run path is also where the
+/// libraries the file loads look, and the ones they load in turn, so a directory stays when it
+/// holds a library anything along the way needs or names. `$ORIGIN` is `origin`, the file's own
+/// directory, and `loads` says what a library in a directory needs and names.
 fn shrink(
     bytes: &[u8],
     own: &str,
+    origin: &str,
     provides: &mut impl FnMut(&str) -> BTreeSet<String>,
+    loads: &mut impl FnMut(&str, &str) -> BTreeSet<String>,
 ) -> Option<(Vec<u8>, Shrunk)> {
-    let dynamic = parse(bytes).filter(|dynamic| !dynamic.inherited)?;
+    let dynamic = parse(bytes)?;
     let mut wanted = named_libraries(bytes);
     wanted.extend(dynamic.needed.iter().cloned());
+    if dynamic.inherited {
+        let dirs: Vec<String> = dynamic
+            .runpath
+            .split(':')
+            .map(|dir| dir.replace("${ORIGIN}", origin).replace("$ORIGIN", origin))
+            .collect();
+        let mut todo: Vec<String> = wanted.iter().cloned().collect();
+        while let Some(library) = todo.pop() {
+            let Some(dir) = dirs.iter().find(|dir| provides(dir).contains(&library)) else {
+                continue;
+            };
+            for more in loads(dir, &library) {
+                if wanted.insert(more.clone()) {
+                    todo.push(more);
+                }
+            }
+        }
+    }
     let kept = keep(&dynamic.runpath, own, &wanted, provides);
     let before = dynamic.runpath.split(':').count();
     if kept.len() == before {
@@ -200,13 +222,15 @@ impl Shrunk {
     }
 }
 
-fn libraries_in(lab: &Lab, dir: &str) -> BTreeSet<String> {
-    let Some(rest) = dir.strip_prefix("/wrath/store/") else {
-        return BTreeSet::new();
-    };
+/// Where `dir`, a directory in the store, is on the host.
+fn on_host(lab: &Lab, dir: &str) -> Option<PathBuf> {
+    let rest = dir.strip_prefix("/wrath/store/")?;
     let (hash, relative) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = lab.on_host(&StorePath::from_hash(hash)).join(relative);
-    let Ok(entries) = fs::read_dir(host) else {
+    Some(lab.on_host(&StorePath::from_hash(hash)).join(relative))
+}
+
+fn libraries_in(lab: &Lab, dir: &str) -> BTreeSet<String> {
+    let Some(Ok(entries)) = on_host(lab, dir).map(fs::read_dir) else {
         return BTreeSet::new();
     };
     entries
@@ -214,6 +238,20 @@ fn libraries_in(lab: &Lab, dir: &str) -> BTreeSet<String> {
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains(".so"))
         .collect()
+}
+
+/// The libraries the library `name` in `dir` needs and names.
+fn loaded_by(lab: &Lab, dir: &str, name: &str) -> BTreeSet<String> {
+    let Some(Ok(bytes)) = on_host(lab, dir).map(|dir| fs::read(dir.join(name))) else {
+        return BTreeSet::new();
+    };
+    let mut names = named_libraries(&bytes);
+    names.extend(
+        parse(&bytes)
+            .map(|dynamic| dynamic.needed)
+            .unwrap_or_default(),
+    );
+    names
 }
 
 /// Shrinks the run path of every ELF file in `files`, which all belong to `out`.
@@ -224,11 +262,19 @@ pub fn shrink_files(
     write: impl Fn(&Path, &[u8]) -> Result<(), String>,
 ) -> Result<Shrunk, String> {
     let own = format!("{}/", out.inside());
+    let root = lab.on_host(out);
     let mut cache = BTreeMap::new();
     let mut provides = |dir: &str| {
         cache
             .entry(dir.to_owned())
             .or_insert_with(|| libraries_in(lab, dir))
+            .clone()
+    };
+    let mut loaded = BTreeMap::new();
+    let mut loads = |dir: &str, name: &str| {
+        loaded
+            .entry((dir.to_owned(), name.to_owned()))
+            .or_insert_with(|| loaded_by(lab, dir, name))
             .clone()
     };
     let mut total = Shrunk::default();
@@ -238,7 +284,14 @@ pub fn shrink_files(
             continue;
         }
         let bytes = fs::read(file).map_err(with_path(file))?;
-        if let Some((new, shrunk)) = shrink(&bytes, &own, &mut provides) {
+        let parent = file.parent().and_then(|dir| dir.strip_prefix(&root).ok());
+        let origin = match parent {
+            Some(dir) if !dir.as_os_str().is_empty() => {
+                format!("{}/{}", out.inside(), dir.display())
+            }
+            _ => out.inside(),
+        };
+        if let Some((new, shrunk)) = shrink(&bytes, &own, &origin, &mut provides, &mut loads) {
             write(file, &new)?;
             total.add(shrunk);
         }
@@ -307,6 +360,19 @@ mod tests {
             "/wrath/store/a/lib" => &["libz.so.1"],
             "/wrath/store/b/lib" => &["libkmod.so.2"],
             "/wrath/store/c/lib" => &["libunused.so.3"],
+            "/wrath/store/self/bin" => &["libapp.so"],
+            _ => &[],
+        };
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    const ORIGIN: &str = "/wrath/store/self/bin";
+
+    /// What each library loads: libz loads libkmod, and the program's own libapp loads libz.
+    fn loads(dir: &str, name: &str) -> BTreeSet<String> {
+        let names: &[&str] = match (dir, name) {
+            ("/wrath/store/a/lib", "libz.so.1") => &["libkmod.so.2"],
+            ("/wrath/store/self/bin", "libapp.so") => &["libz.so.1"],
             _ => &[],
         };
         names.iter().map(|name| (*name).to_owned()).collect()
@@ -320,7 +386,14 @@ mod tests {
     fn keeps_what_is_needed_or_named_and_drops_the_rest() {
         let path = "/wrath/store/a/lib:/wrath/store/b/lib:/wrath/store/c/lib";
         let (bytes, at) = elf(path, &["libz.so.1"], b"\0libkmod.so.2\0");
-        let (new, shrunk) = shrink(&bytes, "/wrath/store/self/", &mut provider).unwrap();
+        let (new, shrunk) = shrink(
+            &bytes,
+            "/wrath/store/self/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
         assert_eq!(
             runpath_of(&new, at),
             "/wrath/store/a/lib:/wrath/store/b/lib"
@@ -330,18 +403,64 @@ mod tests {
     }
 
     #[test]
-    fn leaves_an_old_style_run_path_whole_since_what_the_program_loads_uses_it_too() {
+    fn an_old_style_run_path_keeps_what_the_libraries_it_loads_need_in_turn() {
         let path = "/wrath/store/a/lib:/wrath/store/b/lib:/wrath/store/c/lib";
         let (bytes, at) = elf_with(DT_RPATH, path, &["libz.so.1"], b"");
-        assert!(shrink(&bytes, "/wrath/store/self/", &mut provider).is_none());
-        assert_eq!(runpath_of(&bytes, at), path);
+        let (new, ..) = shrink(
+            &bytes,
+            "/wrath/store/self/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
+        assert_eq!(
+            runpath_of(&new, at),
+            "/wrath/store/a/lib:/wrath/store/b/lib"
+        );
+        // A new-style one is the file's alone.
+        let (bytes, at) = elf(path, &["libz.so.1"], b"");
+        let (new, ..) = shrink(
+            &bytes,
+            "/wrath/store/self/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
+        assert_eq!(runpath_of(&new, at), "/wrath/store/a/lib");
+    }
+
+    #[test]
+    fn an_old_style_run_path_follows_libraries_beside_the_file() {
+        let path = "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib:/wrath/store/c/lib";
+        let (bytes, at) = elf_with(DT_RPATH, path, &["libapp.so"], b"");
+        let (new, ..) = shrink(
+            &bytes,
+            "/wrath/store/other/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
+        assert_eq!(
+            runpath_of(&new, at),
+            "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib"
+        );
     }
 
     #[test]
     fn keeps_own_directories_and_anything_outside_the_store() {
         let path = "$ORIGIN/../lib:/wrath/store/self/lib/private:/wrath/store/c/lib";
         let (bytes, at) = elf(path, &[], b"");
-        let (new, ..) = shrink(&bytes, "/wrath/store/self/", &mut provider).unwrap();
+        let (new, ..) = shrink(
+            &bytes,
+            "/wrath/store/self/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
         assert_eq!(
             runpath_of(&new, at),
             "$ORIGIN/../lib:/wrath/store/self/lib/private"
@@ -351,13 +470,29 @@ mod tests {
     #[test]
     fn leaves_a_file_alone_when_everything_is_used() {
         let (bytes, _) = elf("/wrath/store/a/lib", &["libz.so.1"], b"");
-        assert!(shrink(&bytes, "/wrath/store/self/", &mut provider).is_none());
+        assert!(
+            shrink(
+                &bytes,
+                "/wrath/store/self/",
+                ORIGIN,
+                &mut provider,
+                &mut loads
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn can_empty_a_run_path() {
         let (bytes, at) = elf("/wrath/store/c/lib", &[], b"");
-        let (new, ..) = shrink(&bytes, "/wrath/store/self/", &mut provider).unwrap();
+        let (new, ..) = shrink(
+            &bytes,
+            "/wrath/store/self/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
         assert_eq!(runpath_of(&new, at), "");
     }
 
