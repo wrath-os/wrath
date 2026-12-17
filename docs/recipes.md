@@ -90,6 +90,51 @@ files = ["site"]
 So a build with python3 and jinja2 among its dependencies finds jinja2's modules without saying
 where they are. `separator` sets what goes between the directories, `:` when it's left out.
 
+## More than one version
+
+Some packages are kept in more than one release series, because projects ask for them: Node 22
+and 24 beside 26, Python 3.12 to 3.15. Each series is another `[[package]]` with the same `id` in
+the same file, and every one but the default says which series it follows with `track`:
+
+```toml
+[[package]]
+id = "node"
+version = "26.2.0"
+# ...
+
+[[package]]
+id = "node"
+version = "22.24.0"
+track = "22."
+# ...
+```
+
+People pick one as `node@22`, anywhere a package is named. Plain `node` is the newest, unless one
+entry says `default = true`, as python3 does to keep what builds with Python on 3.13 for now. A
+series is worth keeping while upstream still fixes it and projects use it. Everything grapes
+builds with the package uses the default.
+
+## What the builder does for you
+
+A recipe says how to build and install. The rest is the same for every package, whether a style
+wrote the script or the recipe did, so a recipe never deals with it:
+
+- **Paths.** Programs get wrath's loader and a run path to their libraries. After the install,
+  each file's run path is cut down to the directories it loads from, and scripts' `#!` lines
+  point at the interpreter in the store. A `#!` line the build can't resolve becomes
+  `#!/usr/bin/env NAME`.
+- **Splitting.** Libraries, headers and static libraries, and documentation go to outputs of
+  their own, so what needs only the libraries doesn't pull in the rest. `.la` files go, and
+  debug information is stripped.
+- **What a package needs when it runs** is found by scanning its files for store paths. Nothing
+  is declared for it. `runtime_deps` is only for what it uses without writing down a path.
+- **The same build everywhere.** The clock is fixed (`SOURCE_DATE_EPOCH=1`), Perl and Python hash
+  with a fixed seed, addresses aren't randomised, and the user, hostname, locale and time zone
+  are always the same. There's no network.
+- **Checks.** `--check` fails a package that installed its build logs, a program that can't find
+  a library it needs, a smoke command that fails, or a package that refers to the prebuilt
+  compilers the toolchain starts from.
+
 ## What the lock holds
 
 Beside each recipe file is a lock, which wrath writes and nobody edits. For each package it pins
@@ -125,26 +170,36 @@ without hashes, such as Go's module list, gets every module pinned in the recipe
 
 ## Styles
 
-There are seven so far:
+A style writes the build script from the project's own files, so a recipe only says what's
+different. There are nine:
 
-| Style | For | Notable options |
+| Style | For | Picked by |
 |---|---|---|
-| `autotools` | `./configure && make` | `args`, `cflags` |
-| `meson` | Meson projects | `args`, checked against the project's own options |
-| `cmake` | CMake projects | `args`, `cflags` |
-| `cargo` | Rust, from `Cargo.lock` | `packages`, `programs`, `features` |
-| `go` | Go, from `go.sum` | `packages`, `ldflags` |
-| `zig` | Zig, from `build.zig.zon.json` | `args`, `deps` |
-| `prebuilt` | a project's own build for other distributions, such as a browser | `programs`, `remove` |
+| `autotools` | `./configure && make` | `configure` |
+| `meson` | Meson projects | `meson.build` |
+| `cmake` | CMake projects | `CMakeLists.txt` |
+| `cargo` | Rust | `Cargo.lock` |
+| `go` | Go | `go.sum` |
+| `zig` | Zig | `build.zig.zon.json` |
+| `python` | Python programs | `uv.lock` |
+| `npm` | JavaScript programs | `package-lock.json`, `pnpm-lock.yaml` |
+| `prebuilt` | a project's own build for other distributions, such as a browser | never: a recipe names it |
 
-Every style takes `env` and `install` (shell run after installing, for what the project's install
-leaves out), and the autotools, meson, cmake and zig styles take `prepare` (shell run before
-configuring) too. The cargo, go and zig styles read the project's own list of dependencies,
-fetch each crate, module or package separately and build offline. You never write a vendor hash.
-`prebuilt` copies a build made elsewhere into the package and points its programs at wrath's
-loader and libraries; it's never picked from the files, so a recipe names it.
+Every option of every style, with its type and default, is in grapes'
+[styles reference](https://github.com/wrath-os/grapes/blob/main/docs/reference/styles.md), which
+`wrath dev docs` writes from the styles themselves. Every style takes `env` and `install` (shell
+run after installing, for what the project's install leaves out). The cargo, go, zig, python and
+npm styles read the project's own lock, fetch each crate, module or package on its own and build
+offline. You never write a vendor hash. `prebuilt` copies a build made elsewhere into the package
+and points its programs at wrath's loader and libraries.
 
-Styles are Starlark too, in grapes' `styles/`. A style is a `build(recipe, options)` function that
+A style also fixes what it knows about its ecosystem once, for every recipe: the cargo style
+tells `openssl-sys` to use the system's OpenSSL, and puts the vendored copy of a crate whose
+build script writes its code in a different order each time into one order. When a recipe needs
+a fix that any other project using the same crate or module would need too, it belongs in the
+style.
+
+Styles are Starlark, in grapes' `styles/`. A style is a `build(recipe, options)` function that
 returns the script and the dependencies it adds, plus a `style(...)` declaration of its options.
 `meson.star` is a good one to read: it's short, and it shows how a style can check a recipe
 against the project before anything builds. A value a style puts in the script goes through
@@ -213,6 +268,50 @@ wrath apply --source grapes=~/src/grapes
 When packaging goes wrong in a way the tool could have caught, it goes in grapes'
 [packaging findings](https://github.com/wrath-os/grapes/blob/main/docs/packaging-findings.md):
 what happened, what we did, what would prevent it. Most of the hints above started out there.
+
+## Lean packages
+
+A machine downloads a package and what it refers to, never what built it, unless it has to build
+it itself. So whatever a package keeps a path to is something every machine with it downloads.
+One stray path can be expensive: a test script whose `#!` line named the build's own bash used to
+pull every prebuilt compiler into python3, 330 MiB for one line.
+
+What to leave out:
+
+- **Tests and examples the project installs.** Most projects have a switch for it, such as
+  Python's `--disable-test-modules`. A project's tests belong in `check`, which runs them in the
+  build tree.
+- **Static libraries nothing links,** such as Python's `--without-static-libpython`. Those in
+  `lib/` go to the development output anyway; one somewhere else stays with the program.
+- **Build tools a program only mentions,** such as a compiler's path written into a
+  configuration file for show. Remove the file, or the line, in `install`.
+
+`wrath build PKG --check` says what a machine with the package downloads: how much, and the
+biggest store paths in it. It fails a package that refers to the seed. `wrath dev lint
+--redundant PKG` shows dependencies the recipe lists that another one already brings.
+
+## Reproducible packages
+
+The same recipe should build the same bytes anywhere. That's what lets a machine trust a cache:
+anyone can rebuild a package and compare. It also saves downloads, since a package that comes out
+the same keeps its store path, so nothing that depends on it changes either. The builder takes
+care of the usual causes (see above). `wrath dev repro PKG` builds it a second time in a VM, a
+year ahead, as another user on fewer cores, and keeps both copies of each file that differs in
+`build/work/diffs/PKG/`.
+
+When it differs, the cause is almost always something walked in an order that changes from one
+run to the next:
+
+- **Hash tables seeded at random,** in a build script or code generator: Rust's `HashMap`, Lua's
+  tables, Go's maps. Old releases are the usual culprits; Fennel 1.0 wrote its output in Lua's
+  table order and 1.6 doesn't. A crate or module that does it gets its fix in the style, so every
+  recipe that uses it is fixed at once.
+- **Directory listings,** whose order is the filesystem's. Sorting them fixes it.
+- **Timestamps and build paths** a build writes despite `SOURCE_DATE_EPOCH`. A project's switch
+  for reproducible builds, when it has one, usually covers them.
+
+A file that differs in its first bytes, such as a `.pyc` file, says where to look. For a program,
+`strings` on both copies and a `diff` of the output usually finds the part that moved.
 
 ## What's not there yet
 
