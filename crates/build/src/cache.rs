@@ -1466,18 +1466,9 @@ fn carries_configuration(path: &Path) -> bool {
 }
 
 /// Pushes to the directory `cache` every build `lab` keeps under the current fix-up rules whose
-/// paths are all in the store, signed by `signer`. Paths go up before the trace naming them.
-/// With `only`, just the builds under those keys, and only the pinned seed.
-pub fn push(
-    lab: &Lab,
-    cache: &Location,
-    signer: &SigningKeyFile,
-    only: Option<&BTreeSet<String>>,
-) -> Result<Pushed, String> {
-    push_withholding(lab, cache, signer, only, &BTreeSet::new())
-}
-
-/// [`push`], leaving out the builds of the packages `withheld` names.
+/// paths are all in the store, signed by `signer`, leaving out the builds of the packages
+/// `withheld` names. Paths go up before the trace naming them. With `only`, just the builds
+/// under those keys, and only the pinned seed.
 pub fn push_withholding(
     lab: &Lab,
     cache: &Location,
@@ -1900,6 +1891,15 @@ fn pack(lab: &Lab, path: &str, archive: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn push(
+        lab: &Lab,
+        cache: &Location,
+        signer: &SigningKeyFile,
+        only: Option<&BTreeSet<String>>,
+    ) -> Result<Pushed, String> {
+        push_withholding(lab, cache, signer, only, &BTreeSet::new())
+    }
 
     #[test]
     fn the_seed_downloads_from_a_file_or_isnt_there() {
