@@ -35,6 +35,12 @@ pub fn write(
             "The module API",
             wrath_starlark::module_api(),
         ),
+        (
+            &set,
+            "styles.md",
+            "Build styles",
+            styles(&modules.parent().unwrap_or(root).join("styles"))?,
+        ),
     ];
     let mut stale = Vec::new();
     for (dir, file, title, body) in pages {
@@ -59,6 +65,66 @@ pub fn write(
         stale.join(", "),
         if stale.len() == 1 { "is" } else { "are" }
     ))
+}
+
+/// Every build style in `dir`, by name, as recipe authors look them up.
+pub fn styles(dir: &Path) -> Result<String, String> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "star"))
+        .collect();
+    files.sort();
+    let mut out = String::from(
+        "A recipe picks a style with a table named after it, such as `[package.cargo]`, which \
+         holds its options. Without one, the files at the top of the source pick it.\n\n",
+    );
+    for file in files {
+        let text =
+            std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        out += &style_page(&file.display().to_string(), &text)?;
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// One style: the comment it opens with, what picks it and its options.
+fn style_page(path: &str, text: &str) -> Result<String, String> {
+    let style = wrath_starlark::style::load(path, text)?;
+    let mut out = format!("## {}\n\n", style.name());
+    let about: Vec<&str> = text
+        .trim_start()
+        .lines()
+        .map_while(|line| line.strip_prefix('#'))
+        .map(str::trim)
+        .collect();
+    for paragraph in about.split(|line| line.is_empty()) {
+        if !paragraph.is_empty() {
+            let _ = writeln!(out, "{}\n", paragraph.join(" "));
+        }
+    }
+    let picked: Vec<String> = style
+        .locks()
+        .iter()
+        .chain(style.files())
+        .map(|file| format!("`{file}`"))
+        .collect();
+    if picked.is_empty() {
+        out.push_str("Never picked by the files, so a recipe names it.\n\n");
+    } else {
+        let _ = writeln!(out, "Picked by {}.\n", picked.join(", "));
+    }
+    let mut options = style.options().to_vec();
+    options.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, spec) in &options {
+        let _ = write!(out, "- `{name}`: {}.", crate::options::about(spec));
+        if !spec.doc.is_empty() {
+            let _ = write!(out, " {}", spec.doc);
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// Every command that isn't hidden, with what it does, how it's called and its options.
@@ -136,6 +202,42 @@ fn visible(cmd: &clap::Command) -> impl Iterator<Item = &clap::Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styles_say_what_picks_them_what_they_are_for_and_their_options() {
+        let style = r#"
+# Programs built by Make.
+#
+# Nothing is fetched.
+
+NOTE = 1
+
+def build(recipe: Recipe, options: dict[str, typing.Any]) -> dict[str, typing.Any]:
+    return {"script": "make\n"}
+
+style(
+    name = "make",
+    files = ["Makefile"],
+    options = {
+        "targets": option(types.list(types.str), doc = "What to make."),
+        "jobs": option(types.int, default = 4),
+    },
+    build = build,
+)
+"#;
+        insta::assert_snapshot!(style_page("styles/make.star", style).unwrap(), @"
+        ## make
+
+        Programs built by Make.
+
+        Nothing is fetched.
+
+        Picked by `Makefile`.
+
+        - `jobs`: an integer, default 4.
+        - `targets`: a list of items that are each a string, default []. What to make.
+        ");
+    }
 
     #[test]
     fn commands_are_listed_with_their_usage_and_options_but_not_hidden_ones() {

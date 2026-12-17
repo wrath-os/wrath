@@ -138,7 +138,7 @@ fn render(entries: &[Entry]) -> String {
 }
 
 /// An option's type, with its default or whether it's optional or required.
-fn about(spec: &OptionSpec) -> String {
+pub(crate) fn about(spec: &OptionSpec) -> String {
     let mut about = describe(&spec.ty);
     match &spec.default {
         Some(default) => {
