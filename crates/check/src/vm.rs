@@ -82,29 +82,16 @@ pub enum Step {
     /// as root with a key made for the run, and leaves the configuration in
     /// `/run/wrath-share/configs/<name>`. The VM's configuration needs SSH and DHCP.
     ApplyHost { config: String },
-    /// Applies a user's own configuration in the VM as `user`, without root. Wrath's own store
-    /// can't do this yet, so the step fails with a reason.
-    ApplyHome {
-        config: String,
-        user: String,
-        try_for: Option<String>,
-    },
     /// Builds `config` on the host and copies it into the guest's store, leaving its path in
     /// `/run/wrath-share/system` and the configuration in `/run/wrath-share/configs/<name>`,
     /// for a step that installs it.
-    PrepareBuild {
-        config: String,
-        /// What to build: `test-generation`, the default, `generation`, `image` or `test-image`.
-        target: Option<String>,
-    },
+    PrepareBuild { config: String },
     /// Stops the VM and boots what was installed on its blank disks, with UEFI, typing
     /// `passphrase` on the console when the disks ask for one.
-    /// `missing` leaves out those blank disks, by index, to boot with them gone.
     BootInstalled {
         passphrase: Option<String>,
         /// The PIN typed on the console when the TPM asks for one.
         pin: Option<String>,
-        missing: Vec<usize>,
         /// A private key, relative to the repository, that logs in to the initrd over SSH, where
         /// the passphrase is typed instead of at the console.
         ssh_key: Option<String>,
@@ -212,22 +199,18 @@ impl TryFrom<RawVmSpec> for VmSpec {
 }
 
 /// Every field a step may have, so scenarios using steps from later milestones can wait for them.
-pub const STEP_FIELDS: [&str; 25] = [
+pub const STEP_FIELDS: [&str; 21] = [
     "run_as",
     "on",
     "apply_config",
     "apply_host",
     "prepare_build",
-    "target",
     "boot_installed",
     "passphrase",
     "pin",
-    "missing",
     "ssh_key",
     "ssh_host_key",
     "refused",
-    "apply_home",
-    "as_user",
     "expect_plan",
     "try_for",
     "run",
@@ -246,17 +229,12 @@ struct RawStep {
     apply_config: Option<String>,
     apply_host: Option<String>,
     prepare_build: Option<String>,
-    target: Option<String>,
     boot_installed: Option<bool>,
     passphrase: Option<String>,
     pin: Option<String>,
-    #[serde(default)]
-    missing: Vec<usize>,
     ssh_key: Option<String>,
     ssh_host_key: Option<String>,
     refused: Option<String>,
-    apply_home: Option<String>,
-    as_user: Option<String>,
     #[serde(default)]
     expect_plan: Vec<String>,
     try_for: Option<String>,
@@ -288,16 +266,12 @@ impl TryFrom<RawStep> for Step {
             };
         }
         if let Some(config) = raw.prepare_build {
-            return Ok(Self::PrepareBuild {
-                config,
-                target: raw.target,
-            });
+            return Ok(Self::PrepareBuild { config });
         }
         if raw.boot_installed == Some(true) {
             return Ok(Self::BootInstalled {
                 passphrase: raw.passphrase,
                 pin: raw.pin,
-                missing: raw.missing,
                 ssh_key: raw.ssh_key,
                 ssh_host_key: raw.ssh_host_key,
                 refused: raw.refused,
@@ -317,16 +291,6 @@ impl TryFrom<RawStep> for Step {
         }
         if let Some(config) = raw.apply_host {
             return Ok(Self::ApplyHost { config });
-        }
-        if let Some(config) = raw.apply_home {
-            let user = raw
-                .as_user
-                .ok_or("`apply_home` needs `as_user`, the user it belongs to")?;
-            return Ok(Self::ApplyHome {
-                config,
-                user,
-                try_for: raw.try_for,
-            });
         }
         let run_fields = raw.exit != 0 || raw.stdout_contains.is_some();
         let apply_fields = !raw.expect_plan.is_empty() || raw.try_for.is_some();
@@ -385,18 +349,6 @@ pub enum Firmware {
 #[serde(rename_all = "lowercase")]
 enum Store {
     Wrath,
-}
-
-/// What `wrath build` is given for `target`: a test generation, which the VM switches to or
-/// installs, unless it names another of `generation`, `image` or `test-image`.
-fn build_flags(target: Option<&str>) -> Result<&'static [&'static str], String> {
-    match target.unwrap_or("test-generation") {
-        "test-generation" => Ok(&["--test"]),
-        "generation" => Ok(&[]),
-        "test-image" => Ok(&["--image", "--test"]),
-        "image" => Ok(&["--image"]),
-        other => Err(format!("unknown build target `{other}`")),
-    }
 }
 
 /// How the VM boots.
@@ -521,7 +473,7 @@ impl VmRun<'_> {
         let mut peers = self.start_peers(&firmware)?;
 
         let _tpm = self.spec.tpm.then(|| self.start_swtpm()).transpose()?;
-        let args = self.qemu_args(Boot::Image, &firmware, pick_cid(), &[], &self.hub())?;
+        let args = self.qemu_args(Boot::Image, &firmware, pick_cid(), &self.hub())?;
         self.write_interactive_script(&args)?;
 
         let mut qemu = self.spawn(&args)?;
@@ -583,7 +535,7 @@ impl VmRun<'_> {
             run.prepare_dir(firmware)?;
             let mut lan = link("lan", "lan.sock", "hub.sock");
             lan.extend(lan_nic(n + 2));
-            let args = run.qemu_args(Boot::Image, firmware, cid, &[], &lan)?;
+            let args = run.qemu_args(Boot::Image, firmware, cid, &lan)?;
             run.write_interactive_script(&args)?;
             let qemu = run.spawn(&args)?;
             peers.push(PeerVm {
@@ -686,7 +638,6 @@ impl VmRun<'_> {
         boot: Boot,
         firmware: &FirmwarePaths,
         cid: u32,
-        missing: &[usize],
         lan: &[String],
     ) -> Result<QemuArgs, String> {
         let mut argv: Vec<String> = [
@@ -778,7 +729,7 @@ impl VmRun<'_> {
                 argv.extend(self.store_share()?);
             }
         }
-        for n in (0..self.spec.blank_disks.len()).filter(|n| !missing.contains(n)) {
+        for n in 0..self.spec.blank_disks.len() {
             argv.extend([
                 "-drive".into(),
                 format!("if=virtio,format=qcow2,file=blank{n}.qcow2"),
@@ -1126,16 +1077,10 @@ impl VmRun<'_> {
                     self.apply_host(agent, config, ssh_port(cid), deadline)?;
                     current = config;
                 }
-                Step::ApplyHome { .. } => {
-                    return Err("homes in the guest don't work with wrath's own store yet".into());
-                }
-                Step::PrepareBuild { config, target } => {
-                    self.prepare_build(agent, config, target.as_deref(), deadline)?;
-                }
+                Step::PrepareBuild { config } => self.prepare_build(agent, config, deadline)?,
                 Step::BootInstalled {
                     passphrase,
                     pin,
-                    missing,
                     ssh_key,
                     ssh_host_key,
                     refused,
@@ -1149,7 +1094,7 @@ impl VmRun<'_> {
                     if let Some(refused) = refused {
                         return self.boot_refused(qemu, firmware, &unlock, refused, deadline);
                     }
-                    cid = self.boot_installed(qemu, agent, firmware, &unlock, missing, deadline)?;
+                    cid = self.boot_installed(qemu, agent, firmware, &unlock, deadline)?;
                     booted = boot_id(agent, deadline)?;
                 }
                 Step::Reboot => {
@@ -1223,7 +1168,7 @@ impl VmRun<'_> {
                 "the plan for `{config}` does not contain {missing:?}:\n{plan}"
             ));
         }
-        let name = self.copy_generation(agent, config, None, deadline)?;
+        let name = self.copy_generation(agent, config, deadline)?;
         let system = format!("{STORE_DIR}/{name}");
         let system = system.as_str();
         let switch = match try_for {
@@ -1324,10 +1269,9 @@ impl VmRun<'_> {
         agent: &mut Client<VsockStream>,
         firmware: &FirmwarePaths,
         unlock: &Unlock,
-        missing: &[usize],
         deadline: Instant,
     ) -> Result<u32, String> {
-        let cid = self.start_installed(qemu, firmware, unlock, missing, deadline)?;
+        let cid = self.start_installed(qemu, firmware, unlock, deadline)?;
         *agent = self.connect(cid, &mut qemu.0, deadline)?;
         Ok(cid)
     }
@@ -1342,19 +1286,17 @@ impl VmRun<'_> {
         refused: &str,
         deadline: Instant,
     ) -> Result<(), String> {
-        self.start_installed(qemu, firmware, unlock, &[], deadline)?;
+        self.start_installed(qemu, firmware, unlock, deadline)?;
         self.wait_for_console(refused, deadline)
             .map_err(|()| format!("the installed system's console never said `{refused}`"))
     }
 
-    /// Starts the installed system from the start, with the devices `missing` gone, and unlocks
-    /// its disks as `unlock` says. Gives the CID the guest's agent answers on.
+    /// Starts the installed system from the start and unlocks its disks as `unlock` says. Gives the CID the guest's agent answers on.
     fn start_installed(
         &self,
         qemu: &mut KillOnDrop,
         firmware: &FirmwarePaths,
         unlock: &Unlock,
-        missing: &[usize],
         deadline: Instant,
     ) -> Result<u32, String> {
         let _ = qemu.0.kill();
@@ -1364,8 +1306,7 @@ impl VmRun<'_> {
             self.dir.join("console.log"),
             self.dir.join("console-live.log"),
         );
-        let mut args =
-            self.qemu_args(Boot::Installed, firmware, pick_cid(), missing, &self.hub())?;
+        let mut args = self.qemu_args(Boot::Installed, firmware, pick_cid(), &self.hub())?;
         let port = 20000 + (args.cid % 20000) as u16;
         if unlock.ssh_key.is_some() {
             args.argv.extend([
@@ -1475,17 +1416,15 @@ impl VmRun<'_> {
         Ok(())
     }
 
-    /// Builds `config` on the host as `target`, a test generation unless said, copies it into the
-    /// guest's store and leaves its path in `/run/wrath-share/system` and the configuration in
+    /// Builds `config` on the host as a test generation, copies it into the guest's store and leaves its path in `/run/wrath-share/system` and the configuration in
     /// `/run/wrath-share/configs/<name>`, for a step that installs it.
     fn prepare_build(
         &self,
         agent: &mut Client<VsockStream>,
         config: &str,
-        target: Option<&str>,
         deadline: Instant,
     ) -> Result<(), String> {
-        let name = self.copy_generation(agent, config, target, deadline)?;
+        let name = self.copy_generation(agent, config, deadline)?;
         fs::write(
             self.dir.join(SHARE).join("system"),
             format!("{STORE_DIR}/{name}\n"),
@@ -1589,18 +1528,15 @@ impl VmRun<'_> {
         self.share_config(config)
     }
 
-    /// Builds `config` on the host as `target`, copies the generation into the guest's store and
+    /// Builds `config` on the host as a test generation, copies it into the guest's store and
     /// returns its name there.
     fn copy_generation(
         &self,
         agent: &mut Client<VsockStream>,
         config: &str,
-        target: Option<&str>,
         deadline: Instant,
     ) -> Result<String, String> {
-        let mut args = vec!["build", "--config", config];
-        args.extend(build_flags(target)?);
-        let built = self.host.wrath(&args)?;
+        let built = self.host.wrath(&["build", "--config", config, "--test"])?;
         let name = Path::new(built.trim())
             .file_name()
             .ok_or("a generation has a name")?
