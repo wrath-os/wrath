@@ -3658,6 +3658,7 @@ name = "wrath-cli"
 version = "0.0.0"
 dependencies = [
  "age",
+ "base64 0.22.1",
  "blake3",
  "clap",
  "ctrlc",

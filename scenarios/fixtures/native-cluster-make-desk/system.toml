@@ -1,6 +1,6 @@
 # The machine a person sits at, which is in no cluster.
 include = ["../native-cluster-join/ssh.toml"]
-packages = ["age", "kubectl"]
+packages = ["age", "kubectl", "wrath-kube"]
 
 [system]
 hostname = "desk"

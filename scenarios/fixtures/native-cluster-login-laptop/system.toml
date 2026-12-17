@@ -1,6 +1,7 @@
-# A laptop on the server's starmole network, with kubectl. Its only link is to the server. The
-# network key in test-keys, a copy of the server's, was made for tests only.
-packages = ["jq", "kubectl", "openssl"]
+# A laptop on the server's starmole network, with kubectl and what `wrath cluster` runs. Its only
+# link is to the server. The network key in test-keys, a copy of the server's, was made for tests
+# only.
+packages = ["jq", "kubectl", "openssl", "wrath-kube"]
 
 [system]
 hostname = "laptop"

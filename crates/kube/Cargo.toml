@@ -15,7 +15,7 @@ base64 = "0.22"
 blake3.workspace = true
 clap.workspace = true
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring", "x509-parser"] }
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "termios"] }
 tempfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true

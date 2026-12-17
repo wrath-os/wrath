@@ -46,6 +46,9 @@ It shows what it's about to do and asks first. One control plane is enough for a
 with three you can lose any one of them and go on. wrath reaches each machine with `ssh MACHINE`,
 or through starmole when you have it.
 
+`wrath cluster` runs `wrath-kube`, the program the Kubernetes module adds. Put `wrath-kube` in the
+`packages` of the machine you run it from, or wrath gets it the first time, as `wrath run` does.
+
 The cluster's keys are made on the first control plane, and you get a copy in `prod-keys.age`,
 which only the key you named opens. Keep it somewhere safe: without it a snapshot of the cluster is
 no good, and there's no other copy once every control plane is gone.

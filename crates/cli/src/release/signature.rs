@@ -3,10 +3,10 @@
 
 use std::collections::BTreeSet;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest, Sha256, Sha512};
-
-use crate::cluster::from_base64;
 
 /// What a release's signatures are made for, so one made for anything else can't pass for one.
 pub(crate) const NAMESPACE: &str = "wrath-release";
@@ -34,7 +34,7 @@ impl Key {
         let (Some(kind), Some(blob)) = (words.next(), words.next()) else {
             return Err(not_a_key());
         };
-        let bytes = from_base64(blob).ok_or_else(not_a_key)?;
+        let bytes = BASE64.decode(blob).map_err(|_| not_a_key())?;
         let mut reader = Reader(&bytes);
         let key = Key::read(&mut reader)?;
         reader.end().map_err(|_| not_a_key())?;
@@ -109,7 +109,7 @@ pub(crate) fn signer(
         .ok_or("isn't an SSH signature")?
         .split_whitespace()
         .collect();
-    let blob = from_base64(&body).ok_or("isn't an SSH signature")?;
+    let blob = BASE64.decode(&body).map_err(|_| "isn't an SSH signature")?;
     let mut reader = Reader(&blob);
     if reader.take(MAGIC.len())? != MAGIC {
         return Err("isn't an SSH signature".into());

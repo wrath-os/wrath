@@ -153,11 +153,6 @@ impl Remote {
         })
     }
 
-    /// Whether starmole reaches the agent on `name`, for asking machines nobody named.
-    pub fn offers_agent(name: &str) -> bool {
-        offers_agent(&command_from("WRATH_STARMOLE", "starmole"), name).is_ok()
-    }
-
     /// Opens the stream to the machine's agent now, if it isn't open, so sudo asks for its
     /// password while someone's there to answer.
     pub fn reach(&self) -> Result<(), String> {
@@ -313,11 +308,6 @@ impl Remote {
         crate::machine::Given::parse(&text, &format!("{}:{file}", self.name))
     }
 
-    /// The machine as it was named, for a command that names it again.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
     /// The machine's name as `ssh` is given it, without a user or port: `root@framework` is
     /// `framework`.
     pub fn host_name(&self) -> &str {
@@ -421,16 +411,43 @@ impl Remote {
         self.operate(request, &mut |line| self.say(line))
     }
 
-    /// Runs a module's command on the machine, as [`Remote::command`] does, and returns what it
-    /// prints. What it says of errors goes to the terminal.
-    pub fn ask(&self, words: &[String]) -> Result<String, String> {
-        let mut said = String::new();
-        let request = json!({ "verb": "command", "words": words });
-        self.operate(request, &mut |line| {
-            said.push_str(line);
-            said.push('\n');
-        })?;
-        Ok(said)
+    /// `wrath --host NAME agent`: passes `requests` on to the machine's agent, and what it says
+    /// back on to `replies`, for another program that reaches machines as wrath does. The machine
+    /// is reached once, before the first request. A command that loses the agent while it runs
+    /// is followed again, as here; its errors go to the terminal.
+    pub fn relay(&self, requests: impl BufRead, mut replies: impl Write) -> Result<(), String> {
+        self.reach()?;
+        // Writing fails only when the caller has gone, which ends the requests too.
+        let mut emit = |reply: Value| {
+            let _ = writeln!(replies, "{reply}").and_then(|()| replies.flush());
+        };
+        for line in requests.lines() {
+            let line = line.map_err(|e| format!("the requests: {e}"))?;
+            let request: Value = serde_json::from_str(&line)
+                .map_err(|e| format!("a request that isn't JSON: {e}"))?;
+            let verb = request["verb"].as_str().unwrap_or_default().to_owned();
+            let ended = match verb.as_str() {
+                // Its archive follows in pieces that aren't lines.
+                "send" => Err("`send` isn't passed on; `apply --host` sends".to_owned()),
+                "command" => self.operate(request, &mut |line| emit(json!({ "out": line }))),
+                _ => self
+                    .agent()?
+                    .client
+                    .call(&request, |said| {
+                        emit(match said {
+                            Said::Out(line) => json!({ "out": line }),
+                            Said::Err(line) => json!({ "err": line }),
+                            Said::Data(data) => json!({ "data": data }),
+                        });
+                    })
+                    .and_then(|ended| self.ended(&verb, ended)),
+            };
+            emit(match ended {
+                Ok(()) => json!({ "exit": 0 }),
+                Err(error) => json!({ "exit": 1, "error": error }),
+            });
+        }
+        Ok(())
     }
 
     /// Prints a line the machine said, unless quiet.
@@ -824,6 +841,31 @@ mod tests {
             remote.wrath_as_root("shell"),
             Err("w-01@here: there's no verb `shell`".into())
         );
+    }
+
+    #[test]
+    fn the_relay_passes_requests_on_and_says_how_each_ended() {
+        let (_root, remote) = reached(0);
+        let requests = [
+            json!({ "verb": "facts" }),
+            json!({ "verb": "shell" }),
+            json!({ "verb": "send" }),
+        ];
+        let requests: String = requests.iter().map(|r| format!("{r}\n")).collect();
+        let mut replies = Vec::new();
+        remote.relay(requests.as_bytes(), &mut replies).unwrap();
+        let replies: Vec<Value> = String::from_utf8(replies)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let [facts, ended, shell, send] = &replies[..] else {
+            panic!("{replies:?}");
+        };
+        assert!(facts["data"]["machine"].is_string(), "{facts}");
+        assert_eq!(*ended, json!({ "exit": 0 }));
+        assert_eq!(shell["error"], "w-01@here: there's no verb `shell`");
+        assert_eq!(send["exit"], 1);
     }
 
     #[test]

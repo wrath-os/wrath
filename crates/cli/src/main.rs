@@ -421,9 +421,11 @@ enum Command {
     #[command(external_subcommand)]
     External(Vec<String>),
     /// Make clusters of machines that are running, and let machines in or take them out
+    #[command(disable_help_flag = true)]
     Cluster {
-        #[command(subcommand)]
-        command: cluster::ClusterCommand,
+        /// What `wrath cluster --help` lists
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
     },
     /// How the machine's encrypted disks unlock, such as enrolling its TPM again
     Unlock {
@@ -445,7 +447,8 @@ enum Command {
         #[command(subcommand)]
         command: DevCommand,
     },
-    /// Answer requests from another machine on standard input and output, for `--host`
+    /// Answer requests from another machine on standard input and output, for `--host`. With
+    /// `--host NAME` before it, pass them on to that machine's agent instead
     #[command(hide = true)]
     Agent {
         /// What opened the stream, and so who calls
@@ -633,7 +636,7 @@ fn run() -> ExitCode {
             ExitCode::FAILURE
         });
     }
-    if cli.on.is_some() && !matches!(cli.command, Command::External(_)) {
+    if cli.on.is_some() && !matches!(cli.command, Command::External(_) | Command::Agent { .. }) {
         style::error(
             "`--host` before a command is for those modules add; `plan`, `apply` and `try` take \
              their own, as in `wrath apply --host NAME`",
@@ -1323,7 +1326,10 @@ fn run() -> ExitCode {
         Command::Secret { command } => {
             config().and_then(|config| secret::run(command, &config, &modules))
         }
-        Command::Cluster { command } => cluster::run(command),
+        Command::Cluster { args } => cluster::run(&args, || {
+            package_context_with(running_system, cli.config.as_deref(), &modules)
+                .map(|(model, _)| model)
+        }),
         Command::Unlock { command } => unlock::run(command),
         Command::External(args) => match &cli.on {
             Some(host) => host::Remote::new(host)
@@ -1412,7 +1418,17 @@ fn run() -> ExitCode {
             std::env::var("EXIT_STATUS").ok().as_deref(),
         )
         .map(|()| ExitCode::SUCCESS),
-        Command::Agent { front, .. } => agent::run(front),
+        Command::Agent { front, .. } => match &cli.on {
+            Some(host) => {
+                host::say_nothing_of_how();
+                host::Remote::new(host)
+                    .and_then(|remote| {
+                        remote.relay(std::io::stdin().lock(), std::io::stdout().lock())
+                    })
+                    .map(|()| ExitCode::SUCCESS)
+            }
+            None => agent::run(front),
+        },
         Command::Activate { system, mode, root } => {
             activate::activate(&system, mode, &root).map(|()| ExitCode::SUCCESS)
         }

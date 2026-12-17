@@ -11,6 +11,7 @@ name = "wrath"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 blake3.workspace = true
 clap.workspace = true
 wrath-build.workspace = true

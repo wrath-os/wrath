@@ -317,84 +317,10 @@ wrath secret machine [OPTIONS] <NAME>
 Make clusters of machines that are running, and let machines in or take them out
 
 ```text
-wrath cluster <COMMAND>
+wrath cluster [ARGS]...
 ```
 
-## `wrath cluster create`
-
-Make a cluster of machines that are in none: those whose configuration makes them control planes first, and then the workers
-
-```text
-wrath cluster create [OPTIONS] <NAME> <MACHINES>...
-```
-
-- `<NAME>`: The cluster's name
-- `<MACHINES>...`: The machines, each reached through starmole or `ssh MACHINE`
-- `--keys-for <KEY>`: Who keeps a copy of the cluster's keys, which a snapshot is no good without: an age or SSH public key, or a file with one, such as `~/.ssh/id_ed25519.pub`
-- `--keys-to <FILE>`: Where to write that copy [default: NAME-keys.age here]
-- `-y, --yes`: Go ahead without asking
-
-## `wrath cluster add`
-
-Let machines into a cluster
-
-```text
-wrath cluster add [OPTIONS] <NAME> <MACHINES>...
-```
-
-- `<NAME>`: The cluster's name
-- `<MACHINES>...`: The machines, each reached through starmole or `ssh MACHINE`
-- `--at <MACHINE>`: One of the cluster's control planes [default: those this user reached last, or that starmole knows]
-- `--replace`: Take over the name of a machine that had it before, such as a broken one's
-- `-y, --yes`: Go ahead without asking
-
-## `wrath cluster remove`
-
-Take machines out of a cluster, once their pods have moved
-
-```text
-wrath cluster remove [OPTIONS] <NAME> <MACHINES>...
-```
-
-- `<NAME>`: The cluster's name
-- `<MACHINES>...`: The machines
-- `--at <MACHINE>`: One of the cluster's control planes [default: those this user reached last, or that starmole knows]
-- `--gone`: The machines won't be back, so don't ask them; they're named as the cluster knows them
-- `-y, --yes`: Go ahead without asking
-
-## `wrath cluster status`
-
-Show a cluster's machines, and what isn't well
-
-```text
-wrath cluster status [OPTIONS] <NAME>
-```
-
-- `<NAME>`: The cluster's name
-- `--at <MACHINE>`: One of the cluster's control planes [default: those this user reached last, or that starmole knows]
-
-## `wrath cluster login`
-
-Set kubectl up to use a cluster as you: it has wrath ask a control plane for a certificate with your names that works for 15 minutes, whenever it needs one
-
-```text
-wrath cluster login [OPTIONS] <NAME>
-```
-
-- `<NAME>`: The cluster's name
-- `--at <MACHINE>`: One of the cluster's control planes [default: those this user reached last, or that starmole knows]
-
-## `wrath cluster kubeconfig`
-
-Print an admin's kubeconfig that works for 12 hours, for where wrath isn't
-
-```text
-wrath cluster kubeconfig [OPTIONS] <NAME>
-```
-
-- `<NAME>`: The cluster's name
-- `--at <MACHINE>`: One of the cluster's control planes [default: those this user reached last, or that starmole knows]
-- `--hours <HOURS>`: How many hours it works, up to a week
+- `[ARGS]...`: What `wrath cluster --help` lists
 
 ## `wrath unlock`
 

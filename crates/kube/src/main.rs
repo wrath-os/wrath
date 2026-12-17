@@ -17,6 +17,8 @@ mod health;
 mod input;
 mod keys;
 mod leaving;
+mod machine;
+mod operator;
 mod paths;
 mod pki;
 mod record;
@@ -157,6 +159,10 @@ enum Verb {
 }
 
 fn main() -> ExitCode {
+    // Run by `wrath cluster`, on a person's own machine.
+    if std::env::args().nth(1).as_deref() == Some("cluster") {
+        return operator::main(std::env::args().skip(1));
+    }
     let run = || -> Result<(), Exit> {
         let Some(path) = std::env::var_os("WRATH_INPUT").map(PathBuf::from) else {
             // Run by hand, it can still say what it does.

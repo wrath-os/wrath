@@ -15,7 +15,12 @@ use crate::project;
 /// Runs `package`'s program with `args`, in place of this process: the one named like the
 /// package, or its only one.
 pub fn run(model: Model, package: &str, args: &[String]) -> Result<ExitCode, String> {
-    let environment = Environment::build(&model, &[package.to_owned()], None)?;
+    Err(exec(program(&model, package)?.args(args)))
+}
+
+/// `package`'s program, as [`run`] runs it: the one named like the package, or its only one.
+pub fn program(model: &Model, package: &str) -> Result<Command, String> {
+    let environment = Environment::build(model, &[package.to_owned()], None)?;
     let name = &environment.packages[0];
     let programs = environment.programs();
     let program = if programs.contains(name) {
@@ -28,8 +33,15 @@ pub fn run(model: Model, package: &str, args: &[String]) -> Result<ExitCode, Str
             programs.join(", ")
         ));
     };
-    let program = environment.bin().join(program);
-    Err(exec(environment.command(&program).args(args)))
+    Ok(environment.command(&environment.bin().join(program)))
+}
+
+/// Where `program` is on the `PATH`, when it's there.
+pub fn installed(program: &str) -> Option<PathBuf> {
+    inherited_path()
+        .into_iter()
+        .map(|dir| dir.join(program))
+        .find(|path| path.is_file())
 }
 
 /// Starts the user's shell, or runs `command`, with `packages` first on the `PATH`, in place of
@@ -226,7 +238,7 @@ fn data_dirs(shares: &[PathBuf], inherited: Option<OsString>) -> Result<OsString
     .map_err(|e| format!("cannot set XDG_DATA_DIRS: {e}"))
 }
 
-fn exec(command: &mut Command) -> String {
+pub fn exec(command: &mut Command) -> String {
     let program = command.get_program().to_string_lossy().into_owned();
     format!("cannot run {program}: {}", command.exec())
 }
