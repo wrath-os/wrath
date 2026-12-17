@@ -1,5 +1,7 @@
 # What next: from the reviews and the research
 
+The order of work now lives in `roadmap.md`; this is kept for the reasoning behind it.
+
 Four reviews (a user of another declarative system, a platform engineer, a build-systems
 engineer, a new user with only the docs) and three research passes (the builder, configuration,
 fleets) fed this. Each section says what's wrong, what others do, the options, a
