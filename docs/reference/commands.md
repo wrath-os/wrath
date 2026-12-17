@@ -197,6 +197,10 @@ wrath install [OPTIONS]
 - `--wipe`: Erase disks that have partitions already
 - `--built <PATH>`: A system already built and in /wrath/store, to install instead of building one [default: the one an image of a configuration with disks carries to install]
 - `-y, --yes`: Go ahead without asking
+- `--release`: Install the newest signed release of the configuration `-C URL` names that passes for this machine, which then takes nothing older; checked against the keys the system this runs lists in `updates.signed_by`, or `--signed-by`
+- `--signed-by <FILE>`: A file of public keys, one per line, to check releases against instead
+- `--signatures <SIGNATURES>`: How many of those keys must have signed a release
+- `--releases <URL>`: Where releases are kept, when it isn't the releases branch of the GitHub repository and the system this runs doesn't say
 
 ## `wrath update`
 

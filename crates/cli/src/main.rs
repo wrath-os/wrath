@@ -55,8 +55,8 @@ mod platforms;
 mod project;
 mod recovery;
 mod reference;
-mod reload;
 mod release;
+mod reload;
 mod roots;
 mod run;
 mod schema;
@@ -355,6 +355,21 @@ enum Command {
         /// Install a test generation, which the scenario harness can reach once it boots
         #[arg(long, hide = true)]
         test: bool,
+        /// Install the newest signed release of the configuration `-C URL` names that passes for
+        /// this machine, which then takes nothing older; checked against the keys the system this
+        /// runs lists in `updates.signed_by`, or `--signed-by`
+        #[arg(long, conflicts_with = "system")]
+        release: bool,
+        /// A file of public keys, one per line, to check releases against instead
+        #[arg(long, value_name = "FILE", requires = "release")]
+        signed_by: Option<PathBuf>,
+        /// How many of those keys must have signed a release
+        #[arg(long, default_value_t = 1, requires = "signed_by")]
+        signatures: usize,
+        /// Where releases are kept, when it isn't the releases branch of the GitHub repository
+        /// and the system this runs doesn't say
+        #[arg(long, value_name = "URL", requires = "release")]
+        releases: Option<String>,
     },
     /// Move sources to their newest versions and lock them
     Update {
@@ -731,13 +746,31 @@ fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Some(url) = &url {
-        let fetched = match &releases {
-            Some(running) => match release::follow::resolve(running, url, automatic) {
+        let fetched = match (&releases, &cli.command) {
+            (Some(running), _) => match release::follow::resolve(running, url, automatic) {
                 Ok(Next::Config(dir)) => Ok(dir),
                 Ok(Next::Done(code)) => return code,
                 Err(message) => Err(message),
             },
-            None => config_from::fetch(url),
+            (
+                None,
+                Command::Install {
+                    release: true,
+                    name,
+                    signed_by,
+                    signatures,
+                    releases,
+                    ..
+                },
+            ) => {
+                let trust = release::follow::Trust {
+                    keys: signed_by.as_deref(),
+                    signatures: *signatures,
+                    releases: releases.as_deref(),
+                };
+                release::follow::for_install(url, name.as_deref(), &trust)
+            }
+            (None, _) => config_from::fetch(url),
         };
         match fetched {
             Ok(dir) => {
@@ -1183,7 +1216,12 @@ fn run() -> ExitCode {
             yes,
             system,
             test,
+            release,
+            ..
         } => machine().and_then(|config| {
+            if release && !release::follow::chosen() {
+                return Err("`--release` installs from a URL; give it with `-C URL`".to_owned());
+            }
             let system = system.or_else(|| fs::read_link(Path::new("/").join(INSTALL)).ok());
             // A system built already is installed as it is, with the disks its own model
             // describes: nothing to evaluate, lock or build, as on an image, and no grapes needed.
@@ -2140,20 +2178,35 @@ fn hand_over(config: &Path, pin: &Source) -> ExitCode {
         })
         .map(|program| {
             let mut command = std::process::Command::new(&program);
+            let mut given: Vec<_> = std::env::args_os().skip(1).collect();
             // The release chosen goes along, so the other wrath acts on it.
             if let Some((args, (name, value))) = release::follow::handing_over() {
                 command.args(args).env(name, value);
+                given = without_config(given);
             }
-            let error = command
-                .args(std::env::args_os().skip(1))
-                .env(HANDED_OVER, "1")
-                .exec();
+            let error = command.args(given).env(HANDED_OVER, "1").exec();
             format!("cannot run {}: {error}", program.display())
         });
     style::error(&match program {
         Ok(message) | Err(message) => format!("{message}; the lock's wrath couldn't take over"),
     });
     ExitCode::FAILURE
+}
+
+/// `args` without the configuration they gave, `-C X`, `-CX`, `--config X` or `--config=X`.
+fn without_config(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut kept = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("-C" | "--config") => {
+                args.next();
+            }
+            Some(text) if text.starts_with("--config=") || text.starts_with("-C") => {}
+            _ => kept.push(arg),
+        }
+    }
+    kept
 }
 
 fn exit_code(passed: bool) -> ExitCode {
@@ -2818,6 +2871,23 @@ pub(crate) fn fake_program(path: &Path, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handing_over_leaves_out_the_configuration_given() {
+        let args =
+            |list: &[&str]| -> Vec<std::ffi::OsString> { list.iter().map(Into::into).collect() };
+        let given = args(&[
+            "-C",
+            "github:a/b",
+            "--config=x",
+            "-Cy",
+            "--config",
+            "z",
+            "install",
+            "--release",
+        ]);
+        assert_eq!(without_config(given), args(&["install", "--release"]));
+    }
 
     #[test]
     fn copying_diffs_keeps_directories_and_files_and_leaves_out_the_rest() {

@@ -1,0 +1,22 @@
+title = "an installer installs the newest signed release, and the machine starts with it accepted"
+notes = "The releases are made and signed in the VM. The installer lists no keys itself, so `--signed-by` gives them. A test generation isn't the system a release pins, so the disk is opened with its passphrase to look at what was installed."
+
+[vm]
+config = "scenarios/fixtures/native-installer"
+store = "wrath"
+tpm = true
+cache = true
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { cache_build = "scenarios/fixtures/native-install" },
+  { run = '''ssh-keygen -q -t ed25519 -N '' -C ci -f /root/ci && mkdir -p /srv/m /srv/releases && cp -r /run/wrath-share/configs/native-install /srv/m/box && printf '\n[updates]\nfrom = "path:/srv/m//box"\nreleases = "path:/srv/releases"\nsigned_by = ["%s"]\n' "$(cat /root/ci.pub)" >> /srv/m/box/system.toml && echo ready''', stdout_contains = "ready" },
+  { run = "wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases 2>&1 | grep -o 't-01: new'", stdout_contains = "t-01: new" },
+  # Nothing signed yet: nothing to install.
+  { run = "printf 'correct horse' > /tmp/passphrase && printf 'battery staple' > /tmp/keypass && wrath --source grapes=/run/system/grapes install -C path:/srv/m//box --release --signed-by /root/ci.pub --releases path:/srv/releases --disk /dev/vdb --passphrase-file /tmp/passphrase --key-passphrase-file /tmp/keypass -y 2>&1; echo exit=$?", stdout_contains = "no release of `path:/srv/m` passes for `t-01`" },
+  # A second release, signed, over a first one that is too: the newest is installed.
+  { run = '''ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/1.toml >> /srv/releases/1.toml.sig && printf '\n[files."/etc/hello"]\ntext = "release 2\\n"\n' >> /srv/m/box/system.toml && wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases >/dev/null 2>&1 && ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/2.toml >> /srv/releases/2.toml.sig && echo signed''', stdout_contains = "signed" },
+  { run = "wrath --source grapes=/run/system/grapes install -C path:/srv/m//box --release --signed-by /root/ci.pub --releases path:/srv/releases --disk /dev/vdb --passphrase-file /tmp/passphrase --key-passphrase-file /tmp/keypass -y 2>&1 | grep -E -o 'release 2, commit|installed .* on the disks'", stdout_contains = "release 2, commit" },
+  { run = "cryptsetup open /dev/vdb2 installed --key-file /tmp/passphrase && mkdir -p /mnt/i && mount -o subvol=@wrath /dev/mapper/installed /mnt/i && grep -o '\"serial\": 2' /mnt/i/system/release.json && umount /mnt/i && cryptsetup close installed", stdout_contains = "\"serial\": 2" },
+]
+timeout_secs = 2400

@@ -203,6 +203,16 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
         Some(system) => system.to_path_buf(),
         None => generations::build_generation(&model, how.test)?,
     };
+    if crate::release::follow::chosen() {
+        if !crate::release::follow::follows_releases(&model) {
+            return Err(
+                "the release's configuration lists no `updates.signed_by`, so the machine \
+                 wouldn't follow releases once it's installed"
+                    .to_owned(),
+            );
+        }
+        crate::release::follow::check_system(&system, &model)?;
+    }
     let result = lay_out(&partitions, storage, how, &key, work.path())
         // Before switching, which decrypts the secrets with them and seals the initrd's key.
         .and_then(|()| place_keys(how.target, &keys))
@@ -212,6 +222,8 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
         // Before switching too, which finds the machine's Secure Boot keys by its name.
         .and_then(|()| record_machine(how))
         .and_then(|()| crate::switching::install(&system, how.target))
+        // So it never takes a release older than the one it was installed with.
+        .and_then(|()| crate::release::follow::accepted_at(how.target))
         // A machine that follows `updates.from` never reads a copy, which would only go stale.
         .and_then(|()| match crate::config_from::follows(&model) {
             Some(_) => Ok(()),

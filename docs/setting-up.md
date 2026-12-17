@@ -598,6 +598,19 @@ catches up. A machine never goes back to an older release than it took, and a ma
 off for a while applies the newest one it finds. Two different releases under one number are
 refused and kept in `/wrath/system/release-evidence`.
 
+To install a machine from a release, so it never takes one older than what it was installed
+with, add `--release` to `install`:
+
+```sh
+wrath -C github:you/machines//servers install --release --name web-1 --signed-by keys.pub
+```
+
+The releases are checked against keys you hand the installer, never against what the
+repository says: those in `--signed-by`, a file with one key per line (`--signatures` says how
+many must have signed), or the `updates.signed_by` of the image the installer runs. `--name`
+can be left out when releases name only one machine, and `--releases URL` says where they're
+kept when it isn't the repository's GitHub branch.
+
 Keys change through releases: a release signed by today's keys can list new ones for the next.
 A key a release drops is never trusted again on that machine, even after a rollback. Losing
 enough keys to sign means applying a new configuration to each machine by hand.

@@ -148,25 +148,138 @@ pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next
             (Release::parse(&text)?, accepted.hash.clone())
         }
     };
-    let pinned = release.systems[&name].clone();
+    take(release, hash, &name, settings.signed_by, from).map(Next::Config)
+}
+
+/// Fetches the configuration `release` pins for `name` and keeps it as the one this command
+/// acts on, with `signed_by` the keys it was checked against.
+fn take(
+    release: Release,
+    hash: String,
+    name: &str,
+    signed_by: Vec<String>,
+    from: &str,
+) -> Result<PathBuf, String> {
+    let pinned = release.systems[name].clone();
     println!(
         "release {}, commit {}",
         release.serial,
         short(&release.commit)
     );
     let config = configuration(&release, &pinned.configuration)?;
-    let chosen = Chosen {
+    choose(Chosen {
         serial: release.serial,
         issued: release.issued,
         commit: release.commit,
         hash,
         system: pinned.system,
-        signed_by: settings.signed_by,
+        signed_by,
         from: from.to_owned(),
         config: config.clone(),
+    });
+    Ok(config)
+}
+
+/// What install checks releases against: the keys the system it runs from lists, or those in a
+/// file, never what the repository it installs from says.
+pub(crate) struct Trust<'a> {
+    pub keys: Option<&'a Path>,
+    pub signatures: usize,
+    /// Where releases are kept, when given.
+    pub releases: Option<&'a str>,
+}
+
+/// Chooses the newest release of `from` that passes for the machine `name` (or for the only
+/// machine releases name), and fetches its configuration to install. The machine starts with it
+/// accepted, so nothing older can follow.
+pub(crate) fn for_install(
+    from: &str,
+    name: Option<&str>,
+    trust: &Trust,
+) -> Result<PathBuf, String> {
+    let mut settings = match trust.keys {
+        Some(file) => Settings {
+            signed_by: read_keys(file)?,
+            signatures: trust.signatures,
+            releases: None,
+            warn_days: 0,
+        },
+        None => crate::switching::running_model()
+            .and_then(|path| crate::read_model(&path).ok())
+            .as_ref()
+            .and_then(Settings::of)
+            .ok_or(
+                "the system this runs lists no `updates.signed_by` to check releases against\n\
+                 help: give the keys with `--signed-by FILE`, or boot an image whose configuration \
+                 lists them",
+            )?,
     };
-    choose(chosen);
-    Ok(Next::Config(config))
+    if let Some(releases) = trust.releases {
+        settings.releases = Some(releases.to_owned());
+    }
+    if settings.signed_by.len() < settings.signatures {
+        return Err(format!(
+            "{} signatures can't come from {} keys",
+            settings.signatures,
+            settings.signed_by.len()
+        ));
+    }
+    let (repository, _) = config_from::split_dir(from);
+    let found = found(&releases_url(repository, settings.releases.as_deref())?)?;
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None => only_machine(&found)?,
+    };
+    let rules = Rules {
+        name: &name,
+        repository,
+        signed_by: &settings.signed_by,
+        signatures: settings.signatures,
+    };
+    let decision = accept::choose(&found, None, &rules, now())?;
+    for (serial, why) in &decision.refused {
+        crate::style::warning(&format!("release {serial} {why}"));
+    }
+    match decision.choice {
+        Choice::Take { release, hash } => take(release, hash, &name, Vec::new(), from),
+        Choice::Wait(why) | Choice::Held(why) => Err(format!("no release to install yet: {why}")),
+        Choice::Nothing => Err(format!("no release of `{repository}` passes for `{name}`")),
+    }
+}
+
+/// The public keys in `file`, one per line, each checked; blank lines and `#` comments left out.
+fn read_keys(file: &Path) -> Result<Vec<String>, String> {
+    let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| match Key::parse(line) {
+            Ok(_) => Ok(line.to_owned()),
+            Err(e) => Err(format!("{}: {e}", file.display())),
+        })
+        .collect()
+}
+
+/// The one machine the releases found pin systems for, when there's only one.
+fn only_machine(found: &[Found]) -> Result<String, String> {
+    let names: std::collections::BTreeSet<String> = found
+        .iter()
+        .filter_map(|f| Release::parse(&String::from_utf8_lossy(&f.record)).ok())
+        .flat_map(|release| release.systems.into_keys())
+        .collect();
+    match names.len() {
+        1 => Ok(names.into_iter().next().unwrap_or_default()),
+        0 => Err("no releases found where they're kept".to_owned()),
+        _ => Err(format!(
+            "releases pin systems for {}; say which this machine is with `--name`",
+            names.into_iter().collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// Whether this command acts on a release it chose.
+pub(crate) fn chosen() -> bool {
+    CHOSEN.get().is_some()
 }
 
 fn choose(chosen: Chosen) {
@@ -224,10 +337,14 @@ pub(crate) fn check_system(system: &Path, model: &Model) -> Result<(), String> {
 /// Keeps the chosen release as accepted, once applying it is done, with the keys it retires:
 /// those the running configuration lists and the release's doesn't.
 pub(crate) fn accepted() -> Result<(), String> {
+    accepted_at(Path::new("/"))
+}
+
+/// Keeps the chosen release as accepted on the machine whose root is `root`.
+pub(crate) fn accepted_at(root: &Path) -> Result<(), String> {
     let (Some(chosen), Some(listed)) = (CHOSEN.get(), LISTED.get()) else {
         return Ok(());
     };
-    let root = Path::new("/");
     let mut retired = read_accepted(root)?.map(|a| a.retired).unwrap_or_default();
     let now_listed: Vec<Key> = listed
         .iter()
@@ -246,6 +363,9 @@ pub(crate) fn accepted() -> Result<(), String> {
         retired,
     };
     let path = root.join(ACCEPTED);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let text = serde_json::to_string_pretty(&accepted).map_err(|e| e.to_string())?;
     whole::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -473,6 +593,22 @@ mod tests {
             .map(|f| (f.serial, f.signatures.as_str()))
             .collect();
         assert_eq!(seen, [(1, "sig"), (2, "")]);
+    }
+
+    #[test]
+    fn install_picks_the_only_machine_releases_name() {
+        use crate::release::record::tests::text;
+        let found = |text: String, serial| Found {
+            serial,
+            record: text.into_bytes(),
+            signatures: String::new(),
+        };
+        let one = text(1, "2026-12-16T10:00:00Z");
+        assert_eq!(only_machine(&[found(one.clone(), 1)]).unwrap(), "cp1");
+        let two = one.replace("[systems.cp1]", "[systems.cp2]");
+        let err = only_machine(&[found(one, 1), found(two, 2)]).unwrap_err();
+        assert!(err.contains("cp1, cp2; say which this machine is with `--name`"));
+        assert!(only_machine(&[]).is_err());
     }
 
     #[test]

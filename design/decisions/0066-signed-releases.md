@@ -254,5 +254,10 @@ grapes: `updates.signed_by`, `updates.signatures`, `updates.releases` and
     saying so at login; `wrath apply` takes the release the machine took last.
   - A record whose `tree` isn't a tree's hash, or whose configuration is outside the
     repository, is refused.
-- Step 5, install from a release, is left. Until then, a machine that starts following releases
-  has no floor before the first release it takes.
+- Step 5: `wrath install --release` takes the newest release that passes, checked against the
+  keys in `--signed-by FILE` or the installer's own `updates.signed_by`, never the
+  repository's, and starts the machine with it in `release.json`. `--releases URL` says where
+  releases are when the installer can't tell. `native-installer-release` checks it, reading
+  `release.json` off the opened disk, since a test generation isn't the system a release pins.
+  A machine that starts following releases through a plain `apply` still has no floor before
+  the first release it takes.
