@@ -694,6 +694,7 @@ fn build_shared(
         fixup::fix_up(
             lab,
             &prepared,
+            seed,
             &mut fixup::Fixups::default(),
             &mut fixup::Leaks::default(),
         )?;

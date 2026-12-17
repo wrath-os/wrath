@@ -83,9 +83,16 @@ fn real_interpreter(
     out_host: &Path,
     out_inside: &str,
     view: &Path,
+    seed: &str,
 ) -> Option<String> {
     let rest = path.strip_prefix(prefix)?.trim_start_matches('/');
-    if let Some(real) = owner_of(view, rest) {
+    // The seed only starts the toolchain: a package that kept a path into it would carry every
+    // prebuilt compiler with it.
+    let in_seed = |real: &String| {
+        real.strip_prefix(seed)
+            .is_some_and(|rest| rest.starts_with('/'))
+    };
+    if let Some(real) = owner_of(view, rest).filter(|real| !in_seed(real)) {
         return Some(real);
     }
     out_host
@@ -100,6 +107,7 @@ pub(crate) fn fix_shebang(
     out_host: &Path,
     out_inside: &str,
     view: &Path,
+    seed: &str,
     leaks: &mut Leaks,
 ) -> Result<bool, String> {
     let bytes = fs::read(file).map_err(with_path(file))?;
@@ -140,7 +148,7 @@ pub(crate) fn fix_shebang(
     } else {
         (first.to_owned(), rest)
     };
-    let line = match real_interpreter(&target, prefix, out_host, out_inside, view) {
+    let line = match real_interpreter(&target, prefix, out_host, out_inside, view, seed) {
         Some(real) => {
             let mut line = format!("#!{real}");
             for word in arguments {
@@ -177,11 +185,13 @@ pub(crate) fn fix_shebang(
 pub(crate) fn fix_up(
     lab: &Lab,
     prepared: &Prepared,
+    seed: &StorePath,
     fixups: &mut Fixups,
     leaks: &mut Leaks,
 ) -> Result<(), String> {
     let out = lab.on_host(&prepared.out);
     let inside = prepared.out.temporary().inside();
+    let seed = seed.inside();
     let view = &prepared.view.dir;
     for file in files_under(&out)? {
         let meta = fs::symlink_metadata(&file).map_err(with_path(&file))?;
@@ -196,7 +206,7 @@ pub(crate) fn fix_up(
             fixups.la_removed += 1;
             continue;
         }
-        if fix_shebang(&file, &out, &inside, view, leaks)? {
+        if fix_shebang(&file, &out, &inside, view, &seed, leaks)? {
             fixups.shebangs += 1;
         }
     }
@@ -266,7 +276,14 @@ pub(crate) fn fix(
 ) -> Result<(), String> {
     crate::settle::settle(lab, package, prepared, built)?;
     if fix_files {
-        fix_up(lab, prepared, &mut Fixups::default(), &mut Leaks::default())?;
+        let seed = built.paths.get("seed").ok_or("nothing built the seed")?;
+        fix_up(
+            lab,
+            prepared,
+            seed,
+            &mut Fixups::default(),
+            &mut Leaks::default(),
+        )?;
     }
     Ok(())
 }
@@ -436,9 +453,43 @@ mod tests {
         ] {
             let file = out.join("script");
             fs::write(&file, before).unwrap();
-            assert!(fix_shebang(&file, &out, "/wrath/store/self", &view, &mut leaks).unwrap());
+            assert!(
+                fix_shebang(
+                    &file,
+                    &out,
+                    "/wrath/store/self",
+                    &view,
+                    "/wrath/store/seed",
+                    &mut leaks
+                )
+                .unwrap()
+            );
             assert_eq!(fs::read_to_string(&file).unwrap(), after);
         }
+    }
+
+    #[test]
+    fn a_shebang_never_points_at_the_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        let view = dir.path().join("view");
+        fs::create_dir_all(view.join("bin")).unwrap();
+        std::os::unix::fs::symlink("/wrath/store/seed/bin/bash", view.join("bin/bash")).unwrap();
+        let file = dir.path().join("script");
+        fs::write(&file, "#!/bin/bash\nx\n").unwrap();
+        let mut leaks = Leaks::default();
+        fix_shebang(
+            &file,
+            dir.path(),
+            "/wrath/store/s",
+            &view,
+            "/wrath/store/seed",
+            &mut leaks,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            "#!/usr/bin/env bash\nx\n"
+        );
     }
 
     #[test]
@@ -457,7 +508,15 @@ mod tests {
         ] {
             let file = dir.path().join("script");
             fs::write(&file, before).unwrap();
-            fix_shebang(&file, dir.path(), "/wrath/store/s", &view, &mut leaks).unwrap();
+            fix_shebang(
+                &file,
+                dir.path(),
+                "/wrath/store/s",
+                &view,
+                "/wrath/store/seed",
+                &mut leaks,
+            )
+            .unwrap();
             assert_eq!(fs::read_to_string(&file).unwrap(), after);
         }
         assert_eq!(
@@ -467,7 +526,17 @@ mod tests {
         // /bin/sh is on every system.
         let file = dir.path().join("script");
         fs::write(&file, "#!/bin/sh\nx\n").unwrap();
-        assert!(!fix_shebang(&file, dir.path(), "/wrath/store/s", &view, &mut leaks).unwrap());
+        assert!(
+            !fix_shebang(
+                &file,
+                dir.path(),
+                "/wrath/store/s",
+                &view,
+                "/wrath/store/seed",
+                &mut leaks
+            )
+            .unwrap()
+        );
     }
 
     #[test]
