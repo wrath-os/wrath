@@ -301,7 +301,7 @@ pub fn check_packages(
 ) -> Result<Vec<Checked>, String> {
     unknown(ids, &crate::graph::recipe_ids(repository)?)?;
     let lab = Lab::new(work);
-    let (mut built, seed, packages) = build_some(&lab, repository, Some(ids))?;
+    let (built, seed, packages) = build_some(&lab, repository, Some(ids))?;
     let mut sources = Sources::load(repository)?;
     let mut checked = Vec::new();
     for id in ids {
@@ -338,7 +338,7 @@ pub fn check_packages(
         }
         if package.check.is_some()
             && let Some(prepared) =
-                chain::rebuild_one(&lab, repository, package, &seed, &mut sources, &mut built)?
+                chain::rebuild_one(&lab, repository, package, &seed, &mut sources, &built)?
         {
             let tested = run_check(&lab, package, &prepared, &built);
             chain::remove(&prepared.build_dir)?;

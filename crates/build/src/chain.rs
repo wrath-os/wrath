@@ -3176,21 +3176,23 @@ pub(crate) fn build_one(
 }
 
 /// Builds `package` again even when it's built, at its temporary path, to run what only its build
-/// tree has, such as its tests. What was built before stays as it was, record and all, so the
-/// caller removes the build when done with it. A package that isn't moved to its content
-/// address is never built again, since its temporary path is where it lives.
+/// tree has, such as its tests. What was built before stays as it was, record and all, and so does
+/// `built`, so what's built after it still gets its outputs. The caller removes the build when
+/// done with it. A package that isn't moved to its content address is never built again, since
+/// its temporary path is where it lives.
 pub(crate) fn rebuild_one(
     lab: &Lab,
     repository: &Path,
     package: &Package,
     seed: &StorePath,
     sources: &mut Sources,
-    built: &mut Built,
+    built: &Built,
 ) -> Result<Option<Prepared>, String> {
     if !content_addressed(package) {
         return Ok(None);
     }
-    build_package(lab, repository, package, seed, sources, built, true)
+    let mut again = built.clone();
+    build_package(lab, repository, package, seed, sources, &mut again, true)
 }
 
 /// What a build of `id` builds with, given the dependencies `deps`: the seed, and each one's
