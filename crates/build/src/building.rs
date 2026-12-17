@@ -316,6 +316,7 @@ pub fn check_packages(
             passed: logs.is_empty(),
             log: logs.join(" "),
         });
+        checked.push(runs_with(&lab, &built, &seed, id)?);
         let mut checks = Vec::new();
         for (index, command) in package.smoke.iter().enumerate() {
             let name = format!("{id}-smoke-{index}");
@@ -352,6 +353,79 @@ pub fn check_packages(
         }));
     }
     Ok(checked)
+}
+
+/// What a machine with `id` downloads: its programs and libraries and everything they refer to,
+/// which mustn't take in the seed. Says how big that is and what's biggest in it, as packagers
+/// keep it lean.
+fn runs_with(lab: &Lab, built: &Built, seed: &StorePath, id: &str) -> Result<Checked, String> {
+    use crate::split::Class;
+    let starts: Vec<&StorePath> = match built.outputs.get(id) {
+        Some(outputs) => [Class::Out, Class::Lib]
+            .iter()
+            .filter_map(|class| outputs.get(class))
+            .collect(),
+        None => built.paths.get(id).into_iter().collect(),
+    };
+    let mut closure = BTreeSet::new();
+    for start in starts {
+        closure.extend(chain::closure_with(lab, start, |_| Ok(()))?);
+    }
+    let sizes = closure
+        .iter()
+        .map(|path| {
+            let name = path.name().unwrap_or(path.hash()).to_owned();
+            Ok((name, bytes_under(&lab.on_host(path))?))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let (passed, what) = closure_report(sizes, closure.contains(seed));
+    Ok(Checked {
+        id: id.to_owned(),
+        what,
+        passed,
+        log: String::new(),
+    })
+}
+
+/// The check's line for a closure of `sizes`, each path's name and bytes, and whether it passed:
+/// it fails when the closure holds the seed.
+fn closure_report(mut sizes: Vec<(String, u64)>, has_seed: bool) -> (bool, String) {
+    const MIB: u64 = 1 << 20;
+    let total: u64 = sizes.iter().map(|(_, bytes)| bytes).sum();
+    sizes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let biggest: Vec<String> = sizes
+        .iter()
+        .take(3)
+        .map(|(name, bytes)| format!("{name} {} MiB", bytes.div_ceil(MIB)))
+        .collect();
+    let mut what = format!(
+        "runs with {} MiB in {} store paths, most in {}",
+        total.div_ceil(MIB),
+        sizes.len(),
+        biggest.join(", ")
+    );
+    if has_seed {
+        what.push_str("; it refers to the seed, which only builds the toolchain");
+    }
+    (!has_seed, what)
+}
+
+/// How many bytes the files under `dir` take, symlinks counted as themselves.
+fn bytes_under(dir: &Path) -> Result<u64, String> {
+    let mut total = 0;
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).map_err(with_path(&dir))? {
+            let entry = entry.map_err(with_path(&dir))?;
+            let meta = entry.metadata().map_err(with_path(&entry.path()))?;
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    Ok(total)
 }
 
 /// Files a build writes about itself that installs sometimes copy along: they name temporary files
@@ -864,6 +938,28 @@ pub(crate) fn build_and_finish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closure_says_how_big_it_is_and_fails_with_the_seed_in_it() {
+        let sizes = vec![
+            ("glibc-2.42".to_owned(), 46 << 20),
+            ("jq-1.8.1".to_owned(), 1 << 20),
+            ("oniguruma-6.9".to_owned(), (1 << 20) + 1),
+            ("zlib-1.3.1".to_owned(), 100),
+        ];
+        assert_eq!(
+            closure_report(sizes.clone(), false),
+            (
+                true,
+                "runs with 49 MiB in 4 store paths, most in glibc-2.42 46 MiB, oniguruma-6.9 2 MiB, \
+                 jq-1.8.1 1 MiB"
+                    .to_owned()
+            )
+        );
+        let (passed, what) = closure_report(sizes, true);
+        assert!(!passed);
+        assert!(what.ends_with("it refers to the seed, which only builds the toolchain"));
+    }
 
     #[test]
     fn how_long_programs_waited_for_memory_is_read_from_what_the_kernel_says() {
