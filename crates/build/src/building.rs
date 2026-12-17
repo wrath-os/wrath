@@ -301,7 +301,21 @@ pub fn check_packages(
 ) -> Result<Vec<Checked>, String> {
     unknown(ids, &crate::graph::recipe_ids(repository)?)?;
     let lab = Lab::new(work);
-    let (built, seed, packages) = build_some(&lab, repository, Some(ids))?;
+    let (built, seed, mut packages) = build_some(&lab, repository, Some(ids))?;
+    // The toolchain is built before the rest and isn't among what that returns.
+    let toolchain: Vec<&str> = ids
+        .iter()
+        .copied()
+        .filter(|id| !packages.iter().any(|package| package.id == *id))
+        .collect();
+    if !toolchain.is_empty() {
+        let files = chain::recipe_files(repository)?;
+        packages.extend(
+            chain::load_reached(&lab, repository, &chain::names_of(&files), &toolchain)?
+                .into_iter()
+                .filter(|package| toolchain.contains(&package.id.as_str())),
+        );
+    }
     let mut sources = Sources::load(repository)?;
     let mut checked = Vec::new();
     for id in ids {
@@ -316,7 +330,7 @@ pub fn check_packages(
             passed: logs.is_empty(),
             log: logs.join(" "),
         });
-        checked.push(runs_with(&lab, &built, &seed, id)?);
+        checked.push(runs_with(&lab, &built, &seed, package)?);
         let mut checks = Vec::new();
         for (index, command) in package.smoke.iter().enumerate() {
             let name = format!("{id}-smoke-{index}");
@@ -355,11 +369,17 @@ pub fn check_packages(
     Ok(checked)
 }
 
-/// What a machine with `id` downloads: its programs and libraries and everything they refer to,
-/// which mustn't take in the seed. Says how big that is and what's biggest in it, as packagers
-/// keep it lean.
-fn runs_with(lab: &Lab, built: &Built, seed: &StorePath, id: &str) -> Result<Checked, String> {
+/// What a machine with `package` downloads: its programs and libraries and everything they refer
+/// to, which mustn't take in the seed unless it's a boot package, built from the seed to build the
+/// toolchain. Says how big that is and what's biggest in it, as packagers keep it lean.
+fn runs_with(
+    lab: &Lab,
+    built: &Built,
+    seed: &StorePath,
+    package: &Package,
+) -> Result<Checked, String> {
     use crate::split::Class;
+    let id = package.id.as_str();
     let starts: Vec<&StorePath> = match built.outputs.get(id) {
         Some(outputs) => [Class::Out, Class::Lib]
             .iter()
@@ -378,7 +398,7 @@ fn runs_with(lab: &Lab, built: &Built, seed: &StorePath, id: &str) -> Result<Che
             Ok((name, bytes_under(&lab.on_host(path))?))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let (passed, what) = closure_report(sizes, closure.contains(seed));
+    let (passed, what) = closure_report(sizes, !package.is_boot() && closure.contains(seed));
     Ok(Checked {
         id: id.to_owned(),
         what,
