@@ -747,7 +747,7 @@ case "$last" in
   *) while read -r line; do
        case "$line" in
          *'"hello"'*) echo '{"data":{"protocol":"wrath/agent/1","verbs":[]}}' ;;
-         *'"facts"'*) echo '{"data":{"machine":"role = \"worker\"\n"}}' ;;
+         *'"facts"'*) printf '%s\n' '{"data":{"machine":"role = \"worker\"\n"}}' ;;
        esac
        echo '{"exit":0}'
      done ;;
