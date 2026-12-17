@@ -1,23 +1,24 @@
-//! `--host NAME`: building a configuration here and switching another machine to it. When the
-//! local starmole reaches `NAME` and it offers the wrath agent, that's the way; otherwise it's
-//! SSH, which needs root through `sudo` when the login isn't root's. Either way the machine
-//! needs nothing to build with: what it lacks of the system is copied into its store first.
+//! `--host NAME`: building a configuration here and switching another machine to it, through the
+//! machine's wrath agent. When the local starmole reaches `NAME` and it offers the agent, the
+//! stream goes through starmole; otherwise `ssh NAME` starts the agent as root, through `sudo`
+//! when the login isn't root's. Either way the machine needs nothing to build with: what it lacks
+//! of the system is copied into its store first.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, IsTerminal, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use wrath_build::process;
-use wrath_build::store::{Lab, STORE_DIR, StorePath, is_entry};
+use wrath_build::store::{Lab, StorePath};
 use wrath_model::Model;
 
-use crate::activate::{UNFINISHED, Unfinished};
+use crate::activate::Unfinished;
 use crate::agent::{Client, Ended, Said};
 use crate::generations::{self, Switch};
 
@@ -30,30 +31,52 @@ const REACHED_AGAIN: Duration = Duration::from_secs(120);
 /// Where a system keeps its model, on the machine it runs on.
 const RUNNING_MODEL: &str = "/run/system/etc/wrath/model.json";
 
-/// A machine reached with `ssh NAME`, so `~/.ssh/config` and the agent apply. `WRATH_SSH`
-/// replaces `ssh`, with options, such as `ssh -p 2222`. The connections share one, so a password
-/// or a new host key is asked for once.
+/// The running system's wrath, which serves the agent over SSH.
+const RUNNING_WRATH: &str = "/run/system/bin/wrath";
+
+/// A machine, reached through its wrath agent the first time something asks it.
 pub struct Remote {
     name: String,
-    ssh: Vec<String>,
-    shared: tempfile::TempDir,
+    way: Way,
     /// Leaves out what copying and switching say as they go, as watching does, which says one
     /// line of its own.
     quiet: bool,
-    /// A root shell on the machine that root commands go through, once [`Remote::hold_root`]
-    /// opened it.
-    held: RefCell<Option<RootShell>>,
-    /// The machine's wrath agent, when starmole reaches it; then SSH isn't used at all.
-    agent: Option<RefCell<Reached>>,
-    /// The starmole command that reached the agent, to reach it again after a switch restarted
-    /// it.
-    starmole: Option<Vec<String>>,
+    /// The stream to the machine's agent, once it's open.
+    agent: RefCell<Option<Reached>>,
+}
+
+/// How the machine's agent is reached.
+enum Way {
+    /// Through the local starmole, run as this command.
+    Starmole(Vec<String>),
+    Ssh(Ssh),
+}
+
+/// A machine reached with `ssh NAME`, so `~/.ssh/config` and the agent apply. `WRATH_SSH`
+/// replaces `ssh`, with options, such as `ssh -p 2222`. The connections share one, so a password
+/// or a new host key is asked for once.
+struct Ssh {
+    command: Vec<String>,
+    shared: tempfile::TempDir,
+    /// How root's agent starts, once found out.
+    sudo: RefCell<Option<Sudo>>,
+}
+
+/// How the agent gets to run as root over SSH.
+#[derive(Clone)]
+enum Sudo {
+    /// The login is root's.
+    Root,
+    /// sudo needs no password.
+    NoPassword,
+    /// sudo takes this password, asked for once.
+    Password(String),
 }
 
 /// A stream to the machine's wrath agent.
 struct Reached {
     client: Client<Box<dyn BufRead>, Box<dyn Write>>,
-    /// What opened the stream, `starmole open --stdio`, which ends when the stream does.
+    /// What opened the stream, `ssh` or `starmole open --stdio`, which ends when the stream does.
     opened: Option<Child>,
     /// Whether the agent runs switches as operations, which say they're alive while they run.
     operations: bool,
@@ -84,6 +107,15 @@ impl Reached {
     }
 }
 
+impl Drop for Reached {
+    fn drop(&mut self) {
+        if let Some(opened) = &mut self.opened {
+            let _ = opened.kill();
+            let _ = opened.wait();
+        }
+    }
+}
+
 /// A watch on a stream, which ends when dropped.
 struct Watch(Arc<AtomicBool>);
 
@@ -95,27 +127,30 @@ impl Drop for Watch {
 
 impl Remote {
     pub fn new(name: &str) -> Result<Self, String> {
-        let ssh = command_from("WRATH_SSH", "ssh");
-        let mut remote = Self {
-            name: name.to_owned(),
-            ssh,
-            shared: tempfile::tempdir().map_err(|e| format!("cannot make a directory: {e}"))?,
-            quiet: false,
-            held: RefCell::new(None),
-            agent: None,
-            starmole: None,
-        };
         let starmole = command_from("WRATH_STARMOLE", "starmole");
-        match offers_agent(&starmole, name) {
+        let way = match offers_agent(&starmole, name) {
             Ok(()) => {
                 say_how(&format!("reaching {name} through starmole"));
-                remote.agent = Some(RefCell::new(open_agent(&starmole, name)?));
-                remote.starmole = Some(starmole);
+                Way::Starmole(starmole)
             }
-            Err(Some(why)) => say_how(&format!("reaching {name} over SSH: {why}")),
-            Err(None) => {}
-        }
-        Ok(remote)
+            Err(why) => {
+                if let Some(why) = why {
+                    say_how(&format!("reaching {name} over SSH: {why}"));
+                }
+                Way::Ssh(Ssh {
+                    command: command_from("WRATH_SSH", "ssh"),
+                    shared: tempfile::tempdir()
+                        .map_err(|e| format!("cannot make a directory: {e}"))?,
+                    sudo: RefCell::new(None),
+                })
+            }
+        };
+        Ok(Self {
+            name: name.to_owned(),
+            way,
+            quiet: false,
+            agent: RefCell::new(None),
+        })
     }
 
     /// Whether starmole reaches the agent on `name`, for asking machines nobody named.
@@ -123,11 +158,55 @@ impl Remote {
         offers_agent(&command_from("WRATH_STARMOLE", "starmole"), name).is_ok()
     }
 
+    /// Opens the stream to the machine's agent now, if it isn't open, so sudo asks for its
+    /// password while someone's there to answer.
+    pub fn reach(&self) -> Result<(), String> {
+        self.agent().map(drop)
+    }
+
+    /// The stream to the machine's agent, opened when it isn't yet.
+    fn agent(&self) -> Result<RefMut<'_, Reached>, String> {
+        if self.agent.borrow().is_none() {
+            let reached = self.open()?;
+            *self.agent.borrow_mut() = Some(reached);
+        }
+        Ok(RefMut::map(self.agent.borrow_mut(), |agent| {
+            agent.as_mut().expect("opened above")
+        }))
+    }
+
+    /// A new stream to the machine's agent, as the machine is reached.
+    fn open(&self) -> Result<Reached, String> {
+        match &self.way {
+            Way::Starmole(starmole) => {
+                let mut command = Command::new(&starmole[0]);
+                command.args(&starmole[1..]).args([
+                    "open",
+                    "--stdio",
+                    &format!("{}/wrath", self.name),
+                ]);
+                open_agent(command, &self.name, None)
+            }
+            Way::Ssh(ssh) => {
+                let sudo = ssh.sudo(&self.name)?;
+                let (start, password) = match &sudo {
+                    Sudo::Root => ("", None),
+                    Sudo::NoPassword => ("sudo -n ", None),
+                    // Asked every time, so the password is never left for the agent to read.
+                    Sudo::Password(password) => ("sudo -k -S -p '' ", Some(password.as_str())),
+                };
+                let mut command = ssh.command(&self.name);
+                command.arg(format!("{start}{RUNNING_WRATH} agent --front root"));
+                open_agent(command, &self.name, password)
+            }
+        }
+    }
+
     /// Sends `request` to the machine's agent, printing what it says unless quiet, and returns
     /// the data it sent back.
-    fn call(&self, agent: &RefCell<Reached>, request: &Value) -> Result<Vec<Value>, String> {
+    fn call(&self, request: &Value) -> Result<Vec<Value>, String> {
         let mut data = Vec::new();
-        let ended = agent.borrow_mut().client.call(request, |said| match said {
+        let ended = self.agent()?.client.call(request, |said| match said {
             Said::Out(line) if !self.quiet => println!("{line}"),
             Said::Err(line) if !self.quiet => eprintln!("{line}"),
             Said::Out(_) | Said::Err(_) => {}
@@ -140,16 +219,13 @@ impl Remote {
     /// Runs `request`, a switch, as an operation on the machine and follows it to its end. When
     /// the stream to the agent breaks, as it does when the switch restarts starmole or the agent,
     /// it reaches the agent again and follows the operation on from what it already printed.
-    fn operate(
-        &self,
-        agent: &RefCell<Reached>,
-        mut request: Value,
-        out: &mut dyn FnMut(&str),
-    ) -> Result<(), String> {
+    fn operate(&self, mut request: Value, out: &mut dyn FnMut(&str)) -> Result<(), String> {
+        // Not reaching it at all is no lost stream to wait for.
+        self.reach()?;
         let verb = request["verb"].as_str().unwrap_or_default().to_owned();
         let id = crate::agent::operation::new_id();
         request["id"] = json!(id);
-        let seen = std::cell::Cell::new(0);
+        let seen = Cell::new(0);
         let mut print = |said: Said| match said {
             Said::Out(line) => {
                 seen.set(seen.get() + 1);
@@ -159,15 +235,13 @@ impl Remote {
             Said::Err(_) | Said::Data(_) => {}
         };
         let mut call = |request: &Value| {
-            let _watch = agent.borrow().watch();
-            agent.borrow_mut().client.call(request, &mut print)
+            let mut agent = self.agent()?;
+            let _watch = agent.watch();
+            agent.client.call(request, &mut print)
         };
         let mut lost = match call(&request) {
             Ok(ended) => return self.ended(&verb, ended),
             Err(lost) => lost,
-        };
-        let Some(starmole) = &self.starmole else {
-            return Err(lost);
         };
         let doing = if verb == "command" { "ran" } else { "switched" };
         eprintln!(
@@ -177,10 +251,10 @@ impl Remote {
         let deadline = Instant::now() + REACHED_AGAIN;
         while Instant::now() < deadline {
             std::thread::sleep(Duration::from_secs(2));
-            let Ok(reached) = open_agent(starmole, &self.name) else {
+            let Ok(reached) = self.open() else {
                 continue;
             };
-            *agent.borrow_mut() = reached;
+            *self.agent.borrow_mut() = Some(reached);
             let follow = json!({ "verb": "operation", "id": id, "skip": seen.get() });
             match call(&follow) {
                 // Only those that take a while are operations, which can be followed again.
@@ -211,8 +285,8 @@ impl Remote {
     }
 
     /// What the machine's agent says the caller plans against.
-    fn facts(&self, agent: &RefCell<Reached>) -> Result<Value, String> {
-        let data = self.call(agent, &json!({ "verb": "facts" }))?;
+    fn facts(&self) -> Result<Value, String> {
+        let data = self.call(&json!({ "verb": "facts" }))?;
         let facts = data
             .into_iter()
             .next()
@@ -222,8 +296,8 @@ impl Remote {
     }
 
     /// A fact the agent sent as text, when there is one.
-    fn fact(&self, agent: &RefCell<Reached>, key: &str) -> Result<Option<String>, String> {
-        Ok(self.facts(agent)?[key].as_str().map(str::to_owned))
+    fn fact(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.facts()?[key].as_str().map(str::to_owned))
     }
 
     /// This machine, said less about: see [`Remote::quiet`].
@@ -232,39 +306,10 @@ impl Remote {
         self
     }
 
-    fn ssh(&self) -> Command {
-        self.ssh_with(&[])
-    }
-
-    /// `ssh` with `options` before the machine's name.
-    fn ssh_with(&self, options: &[&str]) -> Command {
-        let mut command = Command::new(&self.ssh[0]);
-        command
-            .args(&self.ssh[1..])
-            .args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
-            .arg(format!("ControlPath={}/%C", self.shared.path().display()))
-            .args(options)
-            .arg("--")
-            .arg(&self.name);
-        command
-    }
-
-    /// What `script` prints on the machine, run by its login shell.
-    fn output(&self, script: &str) -> Result<String, String> {
-        let printed = process::output(
-            self.ssh().arg(script).stdin(Stdio::null()),
-            &format!("{}: `{script}` failed", self.name),
-        )?;
-        Ok(String::from_utf8_lossy(&printed).into_owned())
-    }
-
     /// What the machine recorded about itself when it was installed, such as its role.
     pub fn given(&self) -> Result<crate::machine::Given, String> {
         let file = crate::machine::MACHINE_FILE;
-        let text = match &self.agent {
-            Some(agent) => self.fact(agent, "machine")?.unwrap_or_default(),
-            None => self.output(&format!("cat {file} 2>/dev/null || true"))?,
-        };
+        let text = self.fact("machine")?.unwrap_or_default();
         crate::machine::Given::parse(&text, &format!("{}:{file}", self.name))
     }
 
@@ -282,10 +327,7 @@ impl Remote {
 
     /// The model the machine runs, or `None` when wrath didn't build what it runs.
     pub fn running_model(&self) -> Result<Option<Model>, String> {
-        let text = match &self.agent {
-            Some(agent) => self.fact(agent, "model")?.unwrap_or_default(),
-            None => self.output(&format!("cat {RUNNING_MODEL} 2>/dev/null || true"))?,
-        };
+        let text = self.fact("model")?.unwrap_or_default();
         if text.trim().is_empty() {
             return Ok(None);
         }
@@ -297,102 +339,32 @@ impl Remote {
     /// The switch to what the machine runs that failed partway, with the model it started from,
     /// when there is one.
     fn unfinished(&self) -> Result<Option<(Unfinished, Option<Model>)>, String> {
-        if let Some(agent) = &self.agent {
-            let facts = self.facts(agent)?;
-            let unfinished = &facts["unfinished"];
-            let Some(error) = unfinished["error"].as_str() else {
-                return Ok(None);
-            };
-            let from = unfinished["from_model"]
-                .as_str()
-                .and_then(|text| Model::from_json(text).ok());
-            let unfinished = Unfinished {
-                from: None,
-                error: error.to_owned(),
-            };
-            return Ok(Some((unfinished, from)));
-        }
-        let text = self.output(&format!("cat /{UNFINISHED} 2>/dev/null || true"))?;
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
-        let running = self.output("readlink -f /run/system")?;
-        let Some(unfinished) = Unfinished::parse(&text, Path::new(running.trim())) else {
+        let facts = self.facts()?;
+        let unfinished = &facts["unfinished"];
+        let Some(error) = unfinished["error"].as_str() else {
             return Ok(None);
         };
-        // Only a store path goes into the command.
-        let entry = unfinished
-            .from
-            .as_deref()
-            .and_then(|from| from.strip_prefix(STORE_DIR).ok());
-        let from = match entry.and_then(Path::to_str).filter(|name| is_entry(name)) {
-            Some(from) => {
-                let path = format!("{STORE_DIR}/{from}/etc/wrath/model.json");
-                let text = self.output(&format!("cat {path} 2>/dev/null || true"))?;
-                Model::from_json(&text).ok()
-            }
-            None => None,
+        let from = unfinished["from_model"]
+            .as_str()
+            .and_then(|text| Model::from_json(text).ok());
+        let unfinished = Unfinished {
+            from: None,
+            error: error.to_owned(),
         };
         Ok(Some((unfinished, from)))
     }
 
     /// What the system the machine runs says it was built from, when it says.
     pub fn running_built_from(&self) -> Result<Option<String>, String> {
-        if let Some(agent) = &self.agent {
-            return self.fact(agent, "built_from");
-        }
-        let keys = wrath_build::graph::PACKAGE_KEYS;
-        let text = self.output(&format!("cat /run/system/{keys} 2>/dev/null || true"))?;
-        Ok((!text.trim().is_empty()).then_some(text))
+        self.fact("built_from")
     }
 
-    /// Copies what the machine lacks of `system`, built in `lab`, into a new directory on it,
-    /// and returns that directory, or `None` when it has everything already.
-    fn send(&self, lab: &Lab, system: &StorePath) -> Result<Option<String>, String> {
-        if let Some(agent) = &self.agent {
-            self.send_to_agent(agent, lab, system)?;
-            return Ok(None);
-        }
-        let have = self.output("ls /wrath/store 2>/dev/null || true")?;
-        let closure = wrath_build::chain::runtime_closure(lab, system)?;
-        let missing = missing(&have, closure.iter().map(StorePath::hash));
-        if missing.is_empty() {
-            return Ok(None);
-        }
-        if !self.quiet {
-            eprintln!("copying {} store paths to {}", missing.len(), self.name);
-        }
-        let mut tar = pack(lab, system, &closure, &missing)?;
-        let stream = tar.stdout.take().expect("piped");
-        // A directory only this user can write to, so nobody else on the machine can swap the
-        // archive before root unpacks it.
-        let sent = self
-            .ssh()
-            .arg(
-                "sh -c 'dir=$(mktemp -d /var/tmp/wrath.XXXXXX) && \
-                 cat > $dir/system.tar && echo $dir'",
-            )
-            .stdin(stream)
-            .stderr(Stdio::inherit())
-            .output()
-            .map_err(|e| format!("cannot run ssh: {e}"))?;
-        let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
-        if !packed.success() || !sent.status.success() {
-            return Err(format!("copying the system to {} failed", self.name));
-        }
-        sent_dir(&String::from_utf8_lossy(&sent.stdout)).map(Some)
-    }
-
-    /// Sends what the machine lacks of `system` to its agent, which puts it in the store.
-    fn send_to_agent(
-        &self,
-        agent: &RefCell<Reached>,
-        lab: &Lab,
-        system: &StorePath,
-    ) -> Result<(), String> {
+    /// Sends what the machine lacks of `system`, built in `lab`, to its agent, which puts it in
+    /// the store.
+    fn send(&self, lab: &Lab, system: &StorePath) -> Result<(), String> {
         let closure = wrath_build::chain::runtime_closure(lab, system)?;
         let names: Vec<&str> = closure.iter().map(StorePath::hash).collect();
-        let data = self.call(agent, &json!({ "verb": "have", "paths": names }))?;
+        let data = self.call(&json!({ "verb": "have", "paths": names }))?;
         let missing: Vec<String> = data
             .first()
             .and_then(|data| data["missing"].as_array())
@@ -408,7 +380,7 @@ impl Remote {
         }
         let mut tar = pack(lab, system, &closure, &missing)?;
         let mut stream = tar.stdout.take().expect("piped");
-        let sent = agent.borrow_mut().client.send(&mut stream);
+        let sent = self.agent()?.client.send(&mut stream);
         let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
         let sent = sent?;
         if !packed.success() {
@@ -417,22 +389,8 @@ impl Remote {
         self.ended("send", sent)
     }
 
-    /// Puts what was sent into the machine's store and switches it to `system` as `how` says,
-    /// with the system's own wrath. Asks for a password when sudo wants one.
-    fn switch(&self, sent: Option<&str>, system: &StorePath, how: Switch) -> Result<(), String> {
-        if let Some(agent) = &self.agent {
-            return self.operate(agent, apply_request(system, how), &mut |line| {
-                self.say(line)
-            });
-        }
-        if self.run_as_root(&switch_steps(sent, system, how))? {
-            Ok(())
-        } else {
-            Err(format!("switching {} failed", self.name))
-        }
-    }
-
-    /// Copies `built`, a system built here, to the machine and switches it as `how` says.
+    /// Copies `built`, a system built here, to the machine and switches it as `how` says, with
+    /// the new system's own wrath.
     pub fn switch_built(&self, built: &Path, how: Switch) -> Result<(), String> {
         let name = built
             .file_name()
@@ -441,71 +399,38 @@ impl Remote {
             .into_owned();
         let system = StorePath::from_hash(&name);
         let lab = Lab::new(crate::places::work());
-        let sent = self.send(&lab, &system)?;
-        self.switch(sent.as_deref(), &system, how)
+        self.send(&lab, &system)?;
+        self.operate(apply_request(&system, how), &mut |line| self.say(line))
     }
 
     /// Runs the running system's `wrath` with `args` on the machine as root, as `keep` and
     /// `rollback`.
     pub fn wrath_as_root(&self, args: &str) -> Result<(), String> {
-        if let Some(agent) = &self.agent {
-            let request = json!({ "verb": args });
-            return if matches!(args, "keep" | "rollback") {
-                self.operate(agent, request, &mut |line| self.say(line))
-            } else {
-                self.call(agent, &request).map(drop)
-            };
-        }
-        self.wrath_over_ssh(args)
-    }
-
-    /// Runs the running system's `wrath` with `args`, quoted for a shell, as root over SSH.
-    fn wrath_over_ssh(&self, args: &str) -> Result<(), String> {
-        if self.run_as_root(&format!("/run/system/bin/wrath {args}"))? {
-            Ok(())
+        let request = json!({ "verb": args });
+        if matches!(args, "keep" | "rollback") {
+            self.operate(request, &mut |line| self.say(line))
         } else {
-            Err(format!("`wrath {args}` on {} failed", self.name))
+            self.call(&request).map(drop)
         }
     }
 
     /// Runs a command a module adds on the machine: `words` are its name and then its arguments,
     /// which the machine, who knows its commands, tells apart.
     pub fn command(&self, words: &[String]) -> Result<(), String> {
-        if let Some(agent) = &self.agent {
-            let request = json!({ "verb": "command", "words": words });
-            return self.operate(agent, request, &mut |line| self.say(line));
-        }
-        // What it prints may be going to a file, where a terminal's password prompt doesn't belong.
-        if !std::io::stdout().is_terminal() {
-            self.hold_root()?;
-        }
-        self.wrath_over_ssh(&shell_words(words))
+        let request = json!({ "verb": "command", "words": words });
+        self.operate(request, &mut |line| self.say(line))
     }
 
     /// Runs a module's command on the machine, as [`Remote::command`] does, and returns what it
     /// prints. What it says of errors goes to the terminal.
     pub fn ask(&self, words: &[String]) -> Result<String, String> {
         let mut said = String::new();
-        let mut keep = |line: &str| {
+        let request = json!({ "verb": "command", "words": words });
+        self.operate(request, &mut |line| {
             said.push_str(line);
             said.push('\n');
-        };
-        if let Some(agent) = &self.agent {
-            let request = json!({ "verb": "command", "words": words });
-            self.operate(agent, request, &mut keep)?;
-            return Ok(said);
-        }
-        if self.held.borrow().is_none() {
-            self.hold_root()?;
-        }
-        let mut held = self.held.borrow_mut();
-        let shell = held.as_mut().expect("hold_root opened it");
-        let args = shell_words(words);
-        if shell.run(&format!("/run/system/bin/wrath {args}"), &mut keep)? {
-            Ok(said)
-        } else {
-            Err(format!("`wrath {}` on {} failed", short(words), self.name))
-        }
+        })?;
+        Ok(said)
     }
 
     /// Prints a line the machine said, unless quiet.
@@ -514,41 +439,59 @@ impl Remote {
             println!("{line}");
         }
     }
+}
 
-    /// Keeps a root shell open on the machine for what's run as root from now on, so sudo asks
-    /// for a password once, here, rather than for each command.
-    pub fn hold_root(&self) -> Result<(), String> {
-        if self.agent.is_some() {
-            return Ok(());
+impl Ssh {
+    /// `ssh` to `name`, over the shared connection and saying only errors of its own.
+    fn command(&self, name: &str) -> Command {
+        let mut command = Command::new(&self.command[0]);
+        command
+            .args(&self.command[1..])
+            .args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
+            .arg(format!("ControlPath={}/%C", self.shared.path().display()))
+            .args(["-o", "LogLevel=ERROR"])
+            .arg("--")
+            .arg(name);
+        command
+    }
+
+    /// How root's agent starts on `name`, found out the first time: as the login when it's
+    /// root's, else through sudo, asking for its password when sudo wants one.
+    fn sudo(&self, name: &str) -> Result<Sudo, String> {
+        if let Some(sudo) = self.sudo.borrow().clone() {
+            return Ok(sudo);
         }
-        let (shell, password) = if self.output("id -u")?.trim() == "0" {
-            ("sh", None)
-        } else if self
-            .ssh()
-            .arg("sudo -n true")
+        let quietly = |script: &str| {
+            let mut command = self.command(name);
+            command.arg(script).stdin(Stdio::null());
+            command
+        };
+        let id = process::output(&mut quietly("id -u"), &format!("{name}: `id -u` failed"))?;
+        let sudo = if String::from_utf8_lossy(&id).trim() == "0" {
+            Sudo::Root
+        } else if quietly("sudo -n true")
             .output()
             .is_ok_and(|o| o.status.success())
         {
-            ("sudo -n sh", None)
+            Sudo::NoPassword
         } else {
-            let password = read_password(&format!("sudo password on {}: ", self.host_name()))?;
-            // Checked first: a wrong password given to the shell's sudo would have it read the
-            // commands that follow as more tries.
-            if !self.sudo_accepts(&password)? {
-                return Err(format!("sudo on {} didn't take the password", self.name));
+            let host = name.rsplit('@').next().unwrap_or(name);
+            let password = read_password(&format!("sudo password on {host}: "))?;
+            // Checked first: a wrong password given to the agent's sudo would have it read the
+            // requests that follow as more tries.
+            if !self.sudo_accepts(name, &password)? {
+                return Err(format!("sudo on {name} didn't take the password"));
             }
-            ("sudo -S -p '' sh", Some(password))
+            Sudo::Password(password)
         };
-        let ssh = self.ssh_with(&["-o", "LogLevel=ERROR"]);
-        let shell = RootShell::open(ssh, shell, password.as_deref())?;
-        *self.held.borrow_mut() = Some(shell);
-        Ok(())
+        *self.sudo.borrow_mut() = Some(sudo.clone());
+        Ok(sudo)
     }
 
-    /// Whether sudo on the machine takes `password`.
-    fn sudo_accepts(&self, password: &str) -> Result<bool, String> {
+    /// Whether sudo on `name` takes `password`.
+    fn sudo_accepts(&self, name: &str, password: &str) -> Result<bool, String> {
         let mut child = self
-            .ssh_with(&["-o", "LogLevel=ERROR"])
+            .command(name)
             .arg("sudo -S -p '' -k true")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -560,92 +503,6 @@ impl Remote {
         drop(stdin);
         let status = child.wait().map_err(|e| format!("ssh: {e}"))?;
         Ok(status.success())
-    }
-
-    /// Runs `steps` as root on the machine: in the held root shell, or else over SSH with a
-    /// terminal, when there is one, so sudo can ask for a password. Whether they succeeded.
-    fn run_as_root(&self, steps: &str) -> Result<bool, String> {
-        if let Some(shell) = self.held.borrow_mut().as_mut() {
-            return shell.run(steps, &mut |line| self.say(line));
-        }
-        let root = self.output("id -u")?.trim() == "0";
-        // Only errors from ssh itself, not that the shared connection closed.
-        let options: &[&str] = if std::io::stdin().is_terminal() {
-            &["-t", "-o", "LogLevel=ERROR"]
-        } else {
-            &["-o", "LogLevel=ERROR"]
-        };
-        let mut command = self.ssh_with(options);
-        if self.quiet {
-            command.stdout(Stdio::null());
-        }
-        let status = command
-            .arg(as_root(steps, root))
-            .status()
-            .map_err(|e| format!("cannot run ssh: {e}"))?;
-        Ok(status.success())
-    }
-}
-
-/// A root shell on the machine, held open over SSH. Each command it runs ends with a line of
-/// its own that says how it went, which is how its end is told from what it prints.
-struct RootShell {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-/// What the shell prints after each command, before its exit status.
-const DONE: &str = "\u{1e}wrath-done ";
-
-impl RootShell {
-    /// Starts `shell` over `ssh`, giving `password` to sudo first when there is one.
-    fn open(mut ssh: Command, shell: &str, password: Option<&str>) -> Result<Self, String> {
-        let mut child = ssh
-            .arg(shell)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run ssh: {e}"))?;
-        let mut stdin = child.stdin.take().expect("piped");
-        let stdout = BufReader::new(child.stdout.take().expect("piped"));
-        if let Some(password) = password {
-            writeln!(stdin, "{password}").map_err(|e| format!("ssh: {e}"))?;
-        }
-        let mut shell = Self {
-            child,
-            stdin,
-            stdout,
-        };
-        if !shell.run("true", &mut |_| ())? {
-            return Err("the root shell on the machine didn't start".into());
-        }
-        Ok(shell)
-    }
-
-    /// Runs `steps`, handing `out` each line they print. Whether they succeeded.
-    fn run(&mut self, steps: &str, out: &mut dyn FnMut(&str)) -> Result<bool, String> {
-        let closed = || "the root shell on the machine closed".to_owned();
-        writeln!(self.stdin, "( {steps} ); printf '{DONE}%s\\n' $?").map_err(|_| closed())?;
-        self.stdin.flush().map_err(|_| closed())?;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if self.stdout.read_line(&mut line).map_err(|_| closed())? == 0 {
-                return Err(closed());
-            }
-            if let Some(status) = line.trim_end().strip_prefix(DONE) {
-                return Ok(status == "0");
-            }
-            out(line.trim_end_matches('\n'));
-        }
-    }
-}
-
-impl Drop for RootShell {
-    fn drop(&mut self) {
-        let _ = writeln!(self.stdin, "exit");
-        let _ = self.child.wait();
     }
 }
 
@@ -735,18 +592,20 @@ fn offers_wrath(printed: &str) -> Result<(), String> {
     }
 }
 
-/// Opens a stream to the wrath agent on `name` through starmole, and checks it speaks the
-/// protocol this wrath does.
-fn open_agent(starmole: &[String], name: &str) -> Result<Reached, String> {
-    let mut opened = Command::new(&starmole[0])
-        .args(&starmole[1..])
-        .args(["open", "--stdio", &format!("{name}/wrath")])
+/// Opens a stream to the wrath agent on `name` with `command`, giving it `password` first when
+/// sudo on the way wants one, and checks the agent speaks the protocol this wrath does.
+fn open_agent(mut command: Command, name: &str, password: Option<&str>) -> Result<Reached, String> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let mut opened = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run starmole: {e}"))?;
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
     let input = BufReader::new(opened.stdout.take().expect("piped"));
-    let output = opened.stdin.take().expect("piped");
+    let mut output = opened.stdin.take().expect("piped");
+    if let Some(password) = password {
+        writeln!(output, "{password}").map_err(|e| format!("{program}: {e}"))?;
+    }
     let mut reached = Reached {
         client: Client::new(Box::new(input), Box::new(output)),
         opened: Some(opened),
@@ -839,88 +698,6 @@ fn apply_request(system: &StorePath, how: Switch) -> Value {
     request
 }
 
-/// The store paths of `closure` that aren't in `have`, as `ls /wrath/store` lists it.
-fn missing<'a>(have: &str, closure: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let have: BTreeSet<&str> = have.lines().collect();
-    closure
-        .filter(|hash| !have.contains(hash))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// The steps, run as root, that unpack `sent` into the store and switch to `system`.
-fn switch_steps(sent: Option<&str>, system: &StorePath, how: Switch) -> String {
-    let path = system.inside();
-    let switch = match how {
-        // `--automatic` runs on the machine itself, never through `--host`.
-        Switch::Apply | Switch::Automatic => format!("{path}/bin/wrath apply --yes {path}"),
-        Switch::Boot => format!("{path}/bin/wrath apply --boot --yes {path}"),
-        Switch::Try(seconds) => format!("{path}/bin/wrath try --yes --for {seconds}s {path}"),
-        Switch::TryBoot => format!("{path}/bin/wrath try --boot --yes {path}"),
-    };
-    let switch = if crate::guard::skipped() {
-        format!("{switch} --no-guards")
-    } else {
-        switch
-    };
-    let switch = match crate::config_from::get() {
-        Some(from) => format!("{switch} --config-from {}", from.to_arg()),
-        None => switch,
-    };
-    // Unpacked beside the store, on its filesystem, and renamed in one path at a time, so an
-    // interrupted copy never leaves a partial path under a name `send` would take as complete,
-    // and the store holds nothing else. The records of the builds come after every path is in.
-    match sent {
-        Some(dir) => format!(
-            "staged=$(mktemp -d /wrath/incoming.XXXXXX) && tar -C $staged -xf {dir}/system.tar && \
-             for path in $staged/store/*; do \
-             test -e /wrath/store/${{path##*/}} || mv $path /wrath/store/ || exit; \
-             done && for kind in fixed refs listings described actions e2e/objects builds; do \
-             test -d $staged/$kind || continue; mkdir -p /wrath/work/$kind || exit; \
-             for record in $staged/$kind/*; do \
-             test -e /wrath/work/$kind/${{record##*/}} || mv $record /wrath/work/$kind/ || exit; \
-             done; done && rm -rf $staged {dir} && {switch}"
-        ),
-        None => switch,
-    }
-}
-
-/// `steps` as one command that runs them as root, through sudo unless `root` already.
-fn as_root(steps: &str, root: bool) -> String {
-    let sudo = if root { "" } else { "sudo " };
-    format!("{sudo}sh -c {}", in_quotes(steps))
-}
-
-/// `words` as a shell reads each back as it is.
-fn shell_words(words: &[String]) -> String {
-    let words: Vec<String> = words.iter().map(|word| in_quotes(word)).collect();
-    words.join(" ")
-}
-
-/// A command's name and arguments for a message, without the long ones, such as a request.
-fn short(words: &[String]) -> String {
-    let shown = words
-        .iter()
-        .map(|word| if word.len() > 60 { "…" } else { word });
-    shown.collect::<Vec<_>>().join(" ")
-}
-
-fn in_quotes(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
-}
-
-/// The directory `send` made on the machine, from what it printed.
-fn sent_dir(printed: &str) -> Result<String, String> {
-    let dir = printed.trim_end();
-    let suffix = dir.strip_prefix("/var/tmp/wrath.").unwrap_or_default();
-    if suffix.is_empty() || !suffix.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!(
-            "the machine made an unexpected directory for the copy: {dir:?}"
-        ));
-    }
-    Ok(dir.to_owned())
-}
-
 /// Builds `model` here and switches the machine to it, showing the plan against what the
 /// machine runs and asking first. The machine's requirements and its own values are checked
 /// and filled in on it, by the system's own wrath.
@@ -962,8 +739,6 @@ pub fn apply(
         println!("nothing changed");
         return Ok(ExitCode::SUCCESS);
     }
-    // sudo asks now, while someone's there to answer, rather than after the build and the copy.
-    remote.hold_root()?;
     let built = generations::build_generation(&model, false)?;
     remote.switch_built(&built, how)?;
     if let Some(note) = running.and(plan.tier()).and_then(generations::full_effect) {
@@ -1014,16 +789,16 @@ mod tests {
                 output,
             )
         });
-        let mut remote = Remote::new("w-01@here").unwrap().quietly();
+        let remote = Remote::new("w-01@here").unwrap().quietly();
         let client = Client::new(
             Box::new(BufReader::new(ours.try_clone().unwrap())) as Box<dyn BufRead>,
             Box::new(ours) as Box<dyn Write>,
         );
-        remote.agent = Some(RefCell::new(Reached {
+        *remote.agent.borrow_mut() = Some(Reached {
             client,
             opened: None,
             operations: true,
-        }));
+        });
         (root, remote)
     }
 
@@ -1034,7 +809,7 @@ mod tests {
         assert_eq!(remote.given().unwrap().role.as_deref(), Some("server"));
         assert_eq!(remote.running_built_from().unwrap(), None);
         assert!(remote.unfinished().unwrap().is_none());
-        remote.hold_root().unwrap();
+        remote.reach().unwrap();
         assert_eq!(remote.wrath_as_root("keep"), Ok(()));
     }
 
@@ -1125,41 +900,6 @@ mod tests {
     }
 
     #[test]
-    fn only_what_the_machine_lacks_is_sent() {
-        let have = "aaa\nccc\n.system\n";
-        assert_eq!(
-            missing(have, ["aaa", "bbb", "ccc", "ddd"].into_iter()),
-            ["bbb", "ddd"]
-        );
-        assert!(missing(have, ["aaa"].into_iter()).is_empty());
-    }
-
-    #[test]
-    fn the_machine_switches_with_the_new_systems_wrath() {
-        let system = StorePath::from_hash("abc");
-        assert_eq!(
-            as_root(
-                &switch_steps(Some("/var/tmp/wrath.Ab12"), &system, Switch::Apply),
-                true
-            ),
-            "sh -c 'staged=$(mktemp -d /wrath/incoming.XXXXXX) && \
-             tar -C $staged -xf /var/tmp/wrath.Ab12/system.tar && \
-             for path in $staged/store/*; do \
-             test -e /wrath/store/${path##*/} || mv $path /wrath/store/ || exit; \
-             done && for kind in fixed refs listings described actions e2e/objects builds; do \
-             test -d $staged/$kind || continue; mkdir -p /wrath/work/$kind || exit; \
-             for record in $staged/$kind/*; do \
-             test -e /wrath/work/$kind/${record##*/} || mv $record /wrath/work/$kind/ || exit; \
-             done; done && rm -rf $staged /var/tmp/wrath.Ab12 && \
-             /wrath/store/abc/bin/wrath apply --yes /wrath/store/abc'"
-        );
-        assert_eq!(
-            as_root(&switch_steps(None, &system, Switch::Try(60)), false),
-            "sudo sh -c '/wrath/store/abc/bin/wrath try --yes --for 60s /wrath/store/abc'"
-        );
-    }
-
-    #[test]
     fn a_modules_command_reaches_the_machine_word_for_word() {
         let (_root, remote) = reached(0);
         let refused = remote.command(&["kube".into(), "status".into()]);
@@ -1167,49 +907,43 @@ mod tests {
             refused,
             Err("w-01@here: there's no command `kube status` here".into())
         );
+    }
 
-        // Over SSH, where two shells read it on the way: the one ssh starts, and root's.
+    #[test]
+    fn over_ssh_the_running_systems_agent_starts_as_root() {
         let dir = tempfile::tempdir().unwrap();
-        let steps = format!(
-            "printf '%s,' {} > {}/said",
-            shell_words(&["a b".into(), "it's; $HOME".into()]),
-            dir.path().display()
+        let said = dir.path().join("said");
+        // An ssh that logs in as root, whose agent keeps what it was started as and first read.
+        let fake = dir.path().join("ssh");
+        crate::fake_program(
+            &fake,
+            &format!(
+                "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n\
+                 'id -u') echo 0 ;;\n\
+                 *) echo \"$last\" > {said}; read -r line; echo \"$line\" >> {said}\n\
+                 echo '{{\"data\":{{\"protocol\":\"{protocol}\",\"verbs\":[]}}}}'\n\
+                 echo '{{\"exit\":0}}' ;;\nesac\n",
+                said = said.display(),
+                protocol = crate::agent::PROTOCOL,
+            ),
         );
-        let root_shell = as_root(&steps, true);
-        let ran = Command::new("sh").arg("-c").arg(root_shell).status();
-        assert!(ran.unwrap().success());
-        let said = fs::read_to_string(dir.path().join("said")).unwrap();
-        assert_eq!(said, "a b,it's; $HOME,");
-    }
-
-    #[test]
-    fn a_held_shell_runs_one_command_after_another_and_says_how_each_went() {
-        let mut sh = Command::new("sh");
-        sh.arg("-c");
-        let mut shell = RootShell::open(sh, "sh", None).unwrap();
-        assert_eq!(shell.run("echo noise; true", &mut |_| ()), Ok(true));
-        assert_eq!(shell.run("false", &mut |_| ()), Ok(false));
-        assert_eq!(shell.run("exit 3", &mut |_| ()), Ok(false));
+        let remote = Remote {
+            name: "root@w-01".into(),
+            way: Way::Ssh(Ssh {
+                command: vec![fake.to_string_lossy().into_owned()],
+                shared: tempfile::tempdir().unwrap(),
+                sudo: RefCell::new(None),
+            }),
+            quiet: true,
+            agent: RefCell::new(None),
+        };
+        remote.reach().unwrap();
+        let said = fs::read_to_string(&said).unwrap();
+        let mut lines = said.lines();
         assert_eq!(
-            shell.run("printf '%s\\n' still here", &mut |_| ()),
-            Ok(true)
+            lines.next(),
+            Some("/run/system/bin/wrath agent --front root")
         );
-    }
-
-    #[test]
-    fn only_a_fresh_directory_from_mktemp_is_taken_as_what_was_sent() {
-        assert_eq!(
-            sent_dir("/var/tmp/wrath.Ab12\n"),
-            Ok("/var/tmp/wrath.Ab12".to_owned())
-        );
-        for printed in [
-            "",
-            "/var/tmp/wrath.",
-            "/var/tmp/wrath.a b",
-            "/tmp/x",
-            "/var/tmp/wrath.a;rm",
-        ] {
-            assert!(sent_dir(printed).is_err(), "{printed:?}");
-        }
+        assert!(lines.next().unwrap().contains("\"hello\""), "{said}");
     }
 }

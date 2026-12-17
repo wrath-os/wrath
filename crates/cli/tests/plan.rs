@@ -737,11 +737,22 @@ fn adding_a_misspelled_package_leaves_the_configuration_alone() {
 fn another_machine_is_planned_for_as_the_role_it_recorded() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
-    // Stands in for `ssh HOST SCRIPT`: the machine recorded that it's a worker, and runs nothing
-    // wrath built.
+    // Stands in for `ssh HOST COMMAND`, logged in as root, with the machine's agent answering:
+    // the machine recorded that it's a worker, and runs nothing wrath built.
     let ssh = dir.path().join("ssh");
-    let script = "#!/bin/sh\ncase \"$*\" in\n  \
-                  *machine.toml*) printf 'role = \"worker\"\\n' ;;\nesac\n";
+    let script = r#"#!/bin/sh
+for last; do :; done
+case "$last" in
+  'id -u') echo 0 ;;
+  *) while read -r line; do
+       case "$line" in
+         *'"hello"'*) echo '{"data":{"protocol":"wrath/agent/1","verbs":[]}}' ;;
+         *'"facts"'*) echo '{"data":{"machine":"role = \"worker\"\n"}}' ;;
+       esac
+       echo '{"exit":0}'
+     done ;;
+esac
+"#;
     std::fs::write(&ssh, script).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
     let roles = copied("roles");

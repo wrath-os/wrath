@@ -2790,7 +2790,7 @@ fn watching(
         Some(host) => {
             let remote = host::Remote::new(host)?.quietly();
             // sudo on the machine asks once for the whole watch.
-            remote.hold_root()?;
+            remote.reach()?;
             let role = remote_role(&config, &remote)?;
             let evaluate = || model_as(&config, modules, role.as_deref());
             watch::watch(&config, &watched, watch::Machine::Remote(&remote), evaluate)
