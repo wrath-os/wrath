@@ -4106,19 +4106,38 @@ fn others<'a>(lab: &Lab, path: &StorePath, found: impl Iterator<Item = &'a str>)
 
 /// The store entry `entry` names. Where a name ends is a guess in a binary: a compiler may copy a
 /// path with overlapping stores, so the bytes read on past its end, as `…-glibc-2.422.42/lib`
-/// does. The hash is certain, so a name nothing has becomes the longest shorter one with the
-/// same hash that the store or a cache has.
+/// does, or the overlap is read twice inside it, as `…-gstreamer-amer-1.28.9/lib`. The hash is
+/// certain, so a name nothing has becomes the longest shorter one with the same hash that the
+/// store or a cache has, with one repeat taken out if it takes that.
 fn resolved(lab: &Lab, entry: &str) -> String {
     let there = |name: &str| {
         let path = StorePath::from_hash(name);
         lab.on_host(&path).exists() || crate::cache::traced(lab, &path).is_some()
     };
-    (store::HASH_LENGTH + 2..=entry.len())
-        .rev()
-        .map(|end| &entry[..end])
-        .find(|name| there(name))
-        .unwrap_or(entry)
-        .to_owned()
+    let shortened = |name: &str| {
+        (store::HASH_LENGTH + 2..=name.len())
+            .rev()
+            .filter(|end| name.is_char_boundary(*end))
+            .map(|end| &name[..end])
+            .find(|name| there(name))
+            .map(str::to_owned)
+    };
+    if let Some(name) = shortened(entry) {
+        return name;
+    }
+    let bytes = entry.as_bytes();
+    for start in store::HASH_LENGTH..bytes.len() {
+        for length in 1..=(bytes.len() - start) / 2 {
+            if bytes[start..start + length] != bytes[start + length..start + 2 * length] {
+                continue;
+            }
+            let once = [&bytes[..start], &bytes[start + length..]].concat();
+            if let Some(name) = shortened(&String::from_utf8_lossy(&once)) {
+                return name;
+            }
+        }
+    }
+    entry.to_owned()
 }
 
 /// The store paths `dir` refers to, with one file referring to each.
@@ -4477,8 +4496,8 @@ mod requirement_tests {
         let out = StorePath::derive("key", &[b"cut"]).named("app");
         let seen = out.temporary();
         let path = format!("{}/lib", seen.inside());
-        let (head, tail) = path.split_at(path.len() - 8);
-        let cut = format!("{head}{}{tail}", &head[head.len() - 1..]);
+        // The copy's last piece written elsewhere, so what it names can't be read back.
+        let cut = format!("{}\0", &path[..path.len() - 6]);
         let root = lab.on_host(&out);
         fs::create_dir_all(root.join("lib")).unwrap();
         fs::create_dir_all(root.join("include")).unwrap();
@@ -5602,6 +5621,22 @@ mod reference_tests {
         let gone = StorePath::derive("test", &[b"c"]).named("gone");
         fs::write(&record, format!("{}.1\n{}\n", path.hash(), gone.hash())).unwrap();
         assert_eq!(references_of(&lab, &path).unwrap(), [gone]);
+    }
+
+    #[test]
+    fn a_name_with_its_overlap_read_twice_is_the_path_with_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path());
+        let (path, gst) = (
+            StorePath::derive("test", &[b"a"]).named("player"),
+            StorePath::derive("test", &[b"b"]).named("gstreamer-1.28.9"),
+        );
+        fs::create_dir_all(lab.on_host(&gst)).unwrap();
+        let root = lab.on_host(&path);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let cut = gst.inside().replace("-gstreamer-", "-gstreamer-amer-");
+        fs::write(root.join("bin/player"), format!("{cut}/lib\0")).unwrap();
+        assert_eq!(references_of(&lab, &path).unwrap(), [gst]);
     }
 }
 

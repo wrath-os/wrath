@@ -197,6 +197,15 @@ fn rewrite_with(bytes: &mut [u8], plan: &Plan, wanted: impl Fn(&str) -> Class) {
             && output.hash().len() == length
         {
             bytes[start..start + length].copy_from_slice(output.hash().as_bytes());
+            continue;
+        }
+        // A package's own path cut apart, whose hash alone points it at an output.
+        for package in plan.outputs.keys() {
+            if let Some((_, rest)) = crate::content::uncut(&bytes[start..], package)
+                && let Some(output) = plan.output(package, wanted(&rest))
+            {
+                bytes[start..start + HASH_LENGTH].copy_from_slice(output.digest().as_bytes());
+            }
         }
     }
 }
@@ -283,6 +292,7 @@ fn own_references(bytes: &[u8], own: &str, names: &mut BTreeSet<String>) {
             .unwrap_or(bytes.len() - rest_at);
         names.insert(String::from_utf8_lossy(&bytes[rest_at..rest_at + length]).into_owned());
     }
+    names.extend(crate::content::cut_paths(bytes, own));
 }
 
 /// Which output each of a package's files goes to.
@@ -770,6 +780,32 @@ mod in_place {
             "{program}"
         );
         assert!(!program.contains(&own), "{program}");
+    }
+
+    #[test]
+    fn a_library_keeps_the_data_it_names_in_overlapping_pieces() {
+        let (_dir, lab) = lab();
+        let package = StorePath::derive("seed", &[b"pieces"]).named("demo-1.0");
+        let path = format!("{}/share/x", package.inside());
+        let (head, tail) = path.split_at(path.len() - 16);
+        let pieces = format!("{head}{}{tail}\n", &head[head.len() - 3..]);
+        for (name, text) in [
+            ("lib/libz.so.1", pieces.as_str()),
+            ("share/x", "data\n"),
+            ("bin/z", "program\n"),
+        ] {
+            let file = lab.on_host(&package).join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        let (outputs, whole) = split_package(&lab, &package, &package).unwrap();
+        assert_eq!(whole, None);
+        let lib = lab.on_host(&outputs[&Class::Lib]);
+        assert!(lib.join("share/x").exists());
+        let library = fs::read_to_string(lib.join("lib/libz.so.1")).unwrap();
+        let hash = |path: &StorePath| path.hash()[..HASH_LENGTH].to_owned();
+        assert!(library.contains(&hash(&outputs[&Class::Lib])), "{library}");
+        assert!(!library.contains(&hash(&package)), "{library}");
     }
 
     #[test]

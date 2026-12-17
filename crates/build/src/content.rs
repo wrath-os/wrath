@@ -16,7 +16,7 @@ use memchr::memmem;
 use sha2::{Digest, Sha256};
 
 use crate::chain;
-use crate::fixup::{files_under, replace_contents};
+use crate::fixup::{files_under, path_byte, replace_contents};
 use crate::store::{HASH_LENGTH, Lab, StorePath, hex, with_path};
 
 /// Replaces every `from` with `to`, and returns where they were.
@@ -134,14 +134,56 @@ fn occurrences(bytes: &[u8], own: &str) -> (Vec<usize>, Vec<usize>) {
     (whole, cut)
 }
 
-/// The files under `root` holding `own`'s hash with the name after it cut apart. Rewriting the
-/// hash alone gives them the final path, but which part of a split package they name can't be
-/// told, so the package stays whole.
+/// The path `cut`, which starts with `own`'s hash, was copied from in pieces whose last one
+/// overlaps the one before, such as `…-gtk3-3.24.3-3.24.52/share` for `…-gtk3-3.24.52/share`:
+/// how long the cut-apart `own` is there, and what follows it. Only when one overlap explains it,
+/// and what follows is a path inside the package.
+pub(crate) fn uncut(cut: &[u8], own: &str) -> Option<(usize, String)> {
+    let full = own.as_bytes();
+    let common = cut.iter().zip(full).take_while(|(a, b)| a == b).count();
+    if common < HASH_LENGTH || common >= full.len() {
+        return None;
+    }
+    let mut found = None;
+    for overlap in 1..common {
+        if !cut[common..].starts_with(&full[overlap..]) {
+            continue;
+        }
+        let length = common + full.len() - overlap;
+        let rest = &cut[length..];
+        let rest = &rest[..rest
+            .iter()
+            .position(|b| !path_byte(*b))
+            .unwrap_or(rest.len())];
+        if !rest.is_empty() && rest[0] != b'/' {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some((length, String::from_utf8_lossy(rest).into_owned()));
+    }
+    found
+}
+
+/// What each place in `bytes` where `own` is cut apart in a way [`uncut`] reads back names.
+pub(crate) fn cut_paths(bytes: &[u8], own: &str) -> Vec<String> {
+    occurrences(bytes, own)
+        .1
+        .into_iter()
+        .filter_map(|at| uncut(&bytes[at..], own).map(|(_, rest)| rest))
+        .collect()
+}
+
+/// The files under `root` holding `own`'s hash with the name after it cut apart in a way
+/// [`uncut`] can't read back. Rewriting the hash alone gives them the final path, but which part
+/// of a split package they name can't be told, so the package stays whole.
 pub fn cut_names(root: &Path, own: &str) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     for file in regular_files(root)? {
         let bytes = fs::read(&file).map_err(with_path(&file))?;
-        if !occurrences(&bytes, own).1.is_empty() {
+        let (_, cut) = occurrences(&bytes, own);
+        if cut.iter().any(|&at| uncut(&bytes[at..], own).is_none()) {
             found.push(file);
         }
     }
@@ -389,22 +431,57 @@ mod tests {
         assert_eq!(found, names.map(|name| dir.path().join(name)));
     }
 
-    /// A file naming `out` as glib's charset path did: copied in 16-byte pieces whose last one
-    /// overlaps the one before, so the hash is whole but the name after it is cut apart.
+    /// A file naming `out` as glib's charset path did: the first pieces of a copy whose last one
+    /// was written elsewhere, so the hash is whole but the name after it is cut short.
     fn cut_apart(out: &StorePath) -> Vec<u8> {
-        let path = format!("{}/lib", out.inside());
+        let path = format!("{}/lib/charset.alias", out.inside());
+        let head = &path[..path.find("2.84.").unwrap() + "2.84.".len()];
+        format!("{head}g_base64_decode\0").into_bytes()
+    }
+
+    /// `path` copied in 16-byte pieces whose last one overlaps the one before.
+    fn overlapped(path: &str) -> Vec<u8> {
         let (head, tail) = path.split_at(path.len() - 16);
-        format!("{head}{}{tail}", &head[head.len() - 1..]).into_bytes()
+        format!("{head}{}{tail}", &head[head.len() - 3..]).into_bytes()
     }
 
     #[test]
-    fn a_path_whose_name_was_cut_apart_is_found_and_its_hash_rewritten() {
+    fn a_path_copied_in_overlapping_pieces_is_read_back() {
+        let own = format!("{}-gtk3-3.24.52", "4".repeat(HASH_LENGTH));
+        let cut = format!("{}-gtk3-3.24.3-3.24.52/share\0", "4".repeat(HASH_LENGTH));
+        assert_eq!(
+            uncut(cut.as_bytes(), &own),
+            Some((own.len() + 7, "/share".to_owned()))
+        );
+        let own = format!("{}-gstreamer-1.28.9", "9".repeat(HASH_LENGTH));
+        let cut = format!("{}-gstreamer-amer-1.28.9/lib\0", "9".repeat(HASH_LENGTH));
+        assert_eq!(
+            uncut(cut.as_bytes(), &own),
+            Some((own.len() + 5, "/lib".to_owned()))
+        );
+        let own = format!("{}-glib-2.84.4", "1".repeat(HASH_LENGTH));
+        let path = format!("/wrath/store/{own}/share/locale");
+        let cut = overlapped(&path);
+        assert_eq!(
+            uncut(&cut["/wrath/store/".len()..], &own),
+            Some((own.len() + 3, "/share/locale".to_owned()))
+        );
+        let short = format!("{}-glib-2.84.g_base64", "1".repeat(HASH_LENGTH));
+        assert_eq!(uncut(short.as_bytes(), &own), None);
+        let whole = format!("{own}/lib");
+        assert_eq!(uncut(whole.as_bytes(), &own), None);
+    }
+
+    #[test]
+    fn a_path_cut_apart_past_reading_back_is_found_and_its_hash_rewritten() {
         let (_dir, lab) = lab();
         let out = StorePath::derive("test", &[b"cut"]).named("glib-2.84.4");
         let root = lab.on_host(&out);
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("libglib.so"), cut_apart(&out)).unwrap();
         fs::write(root.join("whole"), out.inside()).unwrap();
+        let readable = overlapped(&format!("{}/share/locale", out.inside()));
+        fs::write(root.join("libreadable.so"), readable).unwrap();
         assert_eq!(
             cut_names(&root, out.hash()).unwrap(),
             [root.join("libglib.so")]
