@@ -126,6 +126,22 @@ pub(crate) fn fix_shebang(
         return Ok(false);
     };
     let rest: Vec<&str> = words.collect();
+    let rewrite = |line: String| -> Result<bool, String> {
+        let mut new = line.into_bytes();
+        new.extend_from_slice(&bytes[end..]);
+        replace_contents(file, &new)?;
+        Ok(true)
+    };
+    // A build that looked its interpreter up wrote the seed's path when the seed had it, as the
+    // seed's programs are on its path: it's the program of that name, as for /bin.
+    let unseeded = first
+        .strip_prefix(seed)
+        .filter(|path| path.starts_with('/'))
+        .map(|path| path.strip_prefix("/usr").unwrap_or(path));
+    let first = unseeded.unwrap_or(first);
+    if unseeded == Some("/bin/sh") {
+        return rewrite([&["#!/bin/sh"], &rest[..]].concat().join(" "));
+    }
     // /bin/sh is provided everywhere. Anything else in /bin is really a program of the view's.
     let moved = format!("/usr{first}");
     let first = if first.starts_with("/bin/") && first != "/bin/sh" {
@@ -175,10 +191,7 @@ pub(crate) fn fix_shebang(
             }
         }
     };
-    let mut new = line.into_bytes();
-    new.extend_from_slice(&bytes[end..]);
-    replace_contents(file, &new)?;
-    Ok(true)
+    rewrite(line)
 }
 
 /// What's done to a package once it's installed, on the host.
@@ -490,6 +503,54 @@ mod tests {
             fs::read_to_string(&file).unwrap(),
             "#!/usr/bin/env bash\nx\n"
         );
+    }
+
+    #[test]
+    fn a_shebang_the_build_wrote_the_seeds_path_into_is_one_into_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let view = dir.path().join("view");
+        fs::create_dir_all(view.join("bin")).unwrap();
+        std::os::unix::fs::symlink("/wrath/store/bash/bin/bash", view.join("bin/bash")).unwrap();
+        std::os::unix::fs::symlink("/wrath/store/seed/bin/sh", view.join("bin/sh")).unwrap();
+        let mut leaks = Leaks::default();
+        for (before, after) in [
+            (
+                "#!/wrath/store/seed/bin/bash -e\nx\n",
+                "#!/wrath/store/bash/bin/bash -e\nx\n",
+            ),
+            (
+                "#!/wrath/store/seed/bin/perl\nx\n",
+                "#!/usr/bin/env perl\nx\n",
+            ),
+            ("#!/wrath/store/seed/bin/sh\nx\n", "#!/bin/sh\nx\n"),
+        ] {
+            let file = dir.path().join("script");
+            fs::write(&file, before).unwrap();
+            assert!(
+                fix_shebang(
+                    &file,
+                    dir.path(),
+                    "/wrath/store/s",
+                    &view,
+                    "/wrath/store/seed",
+                    &mut leaks
+                )
+                .unwrap()
+            );
+            assert_eq!(fs::read_to_string(&file).unwrap(), after);
+        }
+        // A store path that only starts like the seed's is another package's.
+        let file = dir.path().join("script");
+        fs::write(&file, "#!/wrath/store/seeded/bin/bash\nx\n").unwrap();
+        let fixed = fix_shebang(
+            &file,
+            dir.path(),
+            "/wrath/store/s",
+            &view,
+            "/wrath/store/seed",
+            &mut leaks,
+        );
+        assert!(!fixed.unwrap());
     }
 
     #[test]
