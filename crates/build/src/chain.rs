@@ -4037,12 +4037,14 @@ fn compile_flags(gcc: &StorePath) -> String {
 
 /// What the compiler wrapper adds when it links: the interpreter and run paths a program needs to
 /// run from the store, and relocations made read-only once they're resolved at start (`relro`,
-/// `now`), so they can't be overwritten later.
+/// `now`), so they can't be overwritten later. The run path is the new kind, which the libraries a
+/// program loads don't inherit, so fixup can cut each file's down to what it loads itself.
 fn link_flags(interpreter: &str, rpath_dirs: &[String]) -> String {
     let mut flags = vec![
         format!("-Wl,--dynamic-linker={interpreter}"),
         "-Wl,-z,relro".to_owned(),
         "-Wl,-z,now".to_owned(),
+        "-Wl,--enable-new-dtags".to_owned(),
     ];
     flags.extend(rpath_dirs.iter().map(|dir| format!("-Wl,-rpath,{dir}")));
     flags.join(" ")
@@ -4453,7 +4455,8 @@ mod requirement_tests {
         let flags = link_flags("/wrath/store/s/ld.so", &["/wrath/store/a/lib".to_owned()]);
         assert_eq!(
             flags,
-            "-Wl,--dynamic-linker=/wrath/store/s/ld.so -Wl,-z,relro -Wl,-z,now -Wl,-rpath,/wrath/store/a/lib"
+            "-Wl,--dynamic-linker=/wrath/store/s/ld.so -Wl,-z,relro -Wl,-z,now \
+             -Wl,--enable-new-dtags -Wl,-rpath,/wrath/store/a/lib"
         );
     }
 
