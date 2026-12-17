@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+use wrath_build::process;
 use wrath_build::whole::draft;
 
 use crate::activate::replace_link;
@@ -83,18 +84,11 @@ pub fn homes(system: &Path) -> Result<(), String> {
 
 /// Runs `command`, saying so when it fails, since one failure doesn't stop the others.
 fn run(command: &mut Command, what: &str) -> bool {
-    match command.stdin(Stdio::null()).output() {
-        Ok(output) if output.status.success() => true,
-        Ok(output) => {
-            let errors = String::from_utf8_lossy(&output.stderr);
-            eprintln!("wrath: {what} failed: {}", errors.trim());
-            false
-        }
-        Err(e) => {
-            eprintln!("wrath: {what} failed: {e}");
-            false
-        }
+    let ran = process::run(command.stdin(Stdio::null()), &format!("{what} failed"));
+    if let Err(e) = &ran {
+        eprintln!("wrath: {e}");
     }
+    ran.is_ok()
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {

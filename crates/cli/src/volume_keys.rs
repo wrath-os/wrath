@@ -10,6 +10,7 @@ use std::process::Command;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use wrath_build::process;
 use wrath_build::whole;
 
 /// Each volume's name and id, one per line, under the root. Kept with an erased root.
@@ -38,16 +39,8 @@ fn key_id(volume_key: &[u8], name: &str, uuid: &str) -> String {
 /// goes through a file only root reads under `work`, removed at once.
 pub fn id_of(device: &str, name: &str, key_file: &Path, work: &Path) -> Result<String, String> {
     let output = |command: &mut Command| {
-        let out = command
-            .output()
-            .map_err(|e| format!("cannot run cryptsetup: {e}"))?;
-        if !out.status.success() {
-            return Err(format!(
-                "cryptsetup could not read {device}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        let out = process::output(command, &format!("cryptsetup could not read {device}"))?;
+        Ok::<_, String>(String::from_utf8_lossy(&out).trim().to_owned())
     };
     let uuid = output(Command::new("cryptsetup").arg("luksUUID").arg(device))?;
     let dir = tempfile::Builder::new()

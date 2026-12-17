@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use wrath_build::process;
 use wrath_build::store::{Lab, STORE_DIR, StorePath, is_entry};
 use wrath_model::Model;
 
@@ -250,20 +251,11 @@ impl Remote {
 
     /// What `script` prints on the machine, run by its login shell.
     fn output(&self, script: &str) -> Result<String, String> {
-        let output = self
-            .ssh()
-            .arg(script)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run ssh: {e}"))?;
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-        }
-        Err(format!(
-            "{}: `{script}` failed: {}",
-            self.name,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+        let printed = process::output(
+            self.ssh().arg(script).stdin(Stdio::null()),
+            &format!("{}: `{script}` failed", self.name),
+        )?;
+        Ok(String::from_utf8_lossy(&printed).into_owned())
     }
 
     /// What the machine recorded about itself when it was installed, such as its role.

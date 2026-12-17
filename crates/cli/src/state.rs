@@ -9,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wrath_build::process;
 use wrath_build::whole;
 use wrath_eval::Value;
 use wrath_model::Model;
@@ -118,17 +119,6 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
     whole::copy(from, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
-fn ok(command: &mut Command, what: &str) -> Result<(), String> {
-    match command.output() {
-        Ok(output) if output.status.success() => Ok(()),
-        Ok(output) => Err(format!(
-            "{what}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-        Err(e) => Err(format!("{what}: {e}")),
-    }
-}
-
 /// Where kept things are mounted from and to, on one machine's root.
 struct Places<'a> {
     /// The root being set up, which is `/` except in tests.
@@ -148,7 +138,7 @@ impl Places<'_> {
         if self.mounted.contains(target) {
             return Ok(());
         }
-        ok(
+        process::run(
             Command::new(&self.mount)
                 .arg("--bind")
                 .arg(source)
@@ -166,7 +156,7 @@ impl Places<'_> {
         make_dirs(self.root, &target, owner)?;
         if new {
             // Whatever the directory already holds, when it's only now being kept.
-            ok(
+            process::run(
                 Command::new(&self.cp)
                     .arg("-a")
                     .arg(target.join("."))
@@ -318,7 +308,7 @@ impl State {
             let target = root.join(under(path));
             let dropped = !self.directories.contains(path) && !self.files.contains(path);
             if dropped && places.mounted.contains(&target) {
-                say(ok(
+                say(process::run(
                     Command::new(&umount).arg("--lazy").arg(&target),
                     &format!("unmounting {}", target.display()),
                 ));
@@ -365,7 +355,7 @@ impl State {
             let to = keep.join(under(path));
             let parent = to.parent().expect("a kept path is below the state path");
             make_dirs(&keep, parent, None)?;
-            ok(
+            process::run(
                 Command::new("cp").arg("-aT").arg(&from).arg(&to),
                 &format!("keeping {}", from.display()),
             )?;

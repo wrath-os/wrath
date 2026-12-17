@@ -21,10 +21,9 @@ use std::sync::{Mutex, OnceLock};
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::http::Object;
-use crate::store::{Lab, StorePath, hex, with_path};
+use crate::store::{Lab, StorePath, hex, sha256_of, with_path};
 use crate::whole;
 
 /// One build: the fix-up record its key and rules led to, and the paths it made.
@@ -361,13 +360,6 @@ fn write_whole(file: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = file.parent().expect("a cache file is in a directory");
     fs::create_dir_all(dir).map_err(with_path(dir))?;
     whole::write(file, bytes).map_err(with_path(file))
-}
-
-fn sha256_of(file: &Path) -> Result<String, String> {
-    let mut reader = fs::File::open(file).map_err(with_path(file))?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut reader, &mut hasher).map_err(with_path(file))?;
-    Ok(hex(&hasher.finalize()))
 }
 
 fn trace_name(key: &str, rules: &str, signer: &str) -> String {
@@ -1889,24 +1881,19 @@ fn pack(lab: &Lab, path: &str, archive: &Path) -> Result<(), String> {
     let dir = archive.parent().expect("an archive is in a directory");
     fs::create_dir_all(dir).map_err(with_path(dir))?;
     let partial = archive.with_extension(format!("partial{}", std::process::id()));
-    let output = Command::new("tar")
-        .args(["--zstd", "--create", "--sort=name", "--numeric-owner"])
-        // Whoever built it and whenever, it archives the same.
-        .args(["--owner=0", "--group=0"])
-        .arg(format!("--mtime=@{}", crate::store::STORE_TIME))
-        .arg("--file")
-        .arg(&partial)
-        .arg("--directory")
-        .arg(lab.on_host(&StorePath::from_hash(path)))
-        .arg(".")
-        .output()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "archiving {path}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
+    crate::process::run(
+        Command::new("tar")
+            .args(["--zstd", "--create", "--sort=name", "--numeric-owner"])
+            // Whoever built it and whenever, it archives the same.
+            .args(["--owner=0", "--group=0"])
+            .arg(format!("--mtime=@{}", crate::store::STORE_TIME))
+            .arg("--file")
+            .arg(&partial)
+            .arg("--directory")
+            .arg(lab.on_host(&StorePath::from_hash(path)))
+            .arg("."),
+        &format!("archiving {path}"),
+    )?;
     whole::file(&partial, archive).map_err(with_path(archive))
 }
 

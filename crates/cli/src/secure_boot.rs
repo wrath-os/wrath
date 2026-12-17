@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use wrath_build::process;
 use wrath_build::whole;
 
 use serde_json::Value;
@@ -230,16 +231,10 @@ impl Signer {
                 age.arg("--identity").arg(identity);
             }
         }
-        let output = age
-            .arg(system.join(keys["source"].as_str().unwrap_or_default()))
-            .output()
-            .map_err(|e| format!("cannot run age: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "cannot decrypt {machine}'s Secure Boot keys: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
+        let decrypted = process::output(
+            age.arg(system.join(keys["source"].as_str().unwrap_or_default())),
+            &format!("cannot decrypt {machine}'s Secure Boot keys"),
+        )?;
         let runtime = Path::new("/run");
         let dir = tempfile::Builder::new()
             .prefix("wrath-secure-boot")
@@ -251,7 +246,7 @@ impl Signer {
             .map_err(|e| format!("cannot make a private directory: {e}"))?;
         let mut enrollment = Vec::new();
         let mut fingerprint = String::new();
-        for (name, bytes) in unpack(&output.stdout)? {
+        for (name, bytes) in unpack(&decrypted)? {
             match name.as_str() {
                 "db.key" | "db.crt" | "pcr.key" | "pcr.pem" => {
                     let path = dir.path().join(&name);
@@ -304,22 +299,17 @@ impl Signer {
             whole::draft::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
             command.arg(format!("--{section}={}", path.display()));
         }
-        let output = command
-            .arg(format!("--private-key={}", dir.join("pcr.key").display()))
-            .arg(format!("--public-key={}", dir.join("pcr.pem").display()))
-            .args(["--phase=enter-initrd", "--bank=sha256", "--json=short"])
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", self.measure.display()))?;
+        let signed = process::output(
+            command
+                .arg(format!("--private-key={}", dir.join("pcr.key").display()))
+                .arg(format!("--public-key={}", dir.join("pcr.pem").display()))
+                .args(["--phase=enter-initrd", "--bank=sha256", "--json=short"]),
+            "cannot sign the TPM policy",
+        );
         for (section, _) in measured {
             let _ = fs::remove_file(dir.join(format!("section.{section}")));
         }
-        if !output.status.success() {
-            return Err(format!(
-                "cannot sign the TPM policy: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok((public, output.stdout))
+        Ok((public, signed?))
     }
 
     /// A path in the signer's private directory, off the ESP, for an image while it's signed.
@@ -331,22 +321,15 @@ impl Signer {
     pub fn sign(&self, from: &Path, to: &Path) -> Result<(), String> {
         let key = self.dir.path().join("db.key");
         let certificate = self.dir.path().join("db.crt");
-        let output = Command::new(&self.sbsign)
-            .arg("sign")
-            .arg(format!("--private-key={}", key.display()))
-            .arg(format!("--certificate={}", certificate.display()))
-            .arg(format!("--output={}", to.display()))
-            .arg(from)
-            .output()
-            .map_err(|e| format!("cannot run {}: {e}", self.sbsign.display()))?;
-        if !output.status.success() {
-            return Err(format!(
-                "cannot sign {}: {}",
-                from.display(),
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
-        }
-        Ok(())
+        process::run(
+            Command::new(&self.sbsign)
+                .arg("sign")
+                .arg(format!("--private-key={}", key.display()))
+                .arg(format!("--certificate={}", certificate.display()))
+                .arg(format!("--output={}", to.display()))
+                .arg(from),
+            &format!("cannot sign {}", from.display()),
+        )
     }
 }
 
@@ -438,20 +421,13 @@ fn read(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
 }
 
 fn openssl(dir: &Path, args: &[&str], more: &[&str]) -> Result<(), String> {
-    let output = Command::new("openssl")
-        .current_dir(dir)
-        .args(args)
-        .args(more)
-        .output()
-        .map_err(|e| format!("cannot run openssl: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "openssl {}: {}",
-            args[0],
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(())
+    process::run(
+        Command::new("openssl")
+            .current_dir(dir)
+            .args(args)
+            .args(more),
+        &format!("openssl {}", args[0]),
+    )
 }
 
 /// Who the certificates are listed as belonging to, which the firmware only keeps.

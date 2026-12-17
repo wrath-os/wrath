@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
+use wrath_build::process;
 use wrath_build::whole;
 use wrath_eval::{ConfigFs, DirFs, Generator, Value};
 use wrath_model::Model;
@@ -359,17 +360,12 @@ impl Secrets {
             } else {
                 format!("initrd@{name}")
             };
-            let generated = Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", "", "-C", &comment, "-f"])
-                .arg(&private)
-                .output()
-                .map_err(|e| format!("cannot run ssh-keygen: {e}"))?;
-            if !generated.status.success() {
-                return Err(format!(
-                    "ssh-keygen: {}",
-                    String::from_utf8_lossy(&generated.stderr).trim()
-                ));
-            }
+            process::run(
+                Command::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-C", &comment, "-f"])
+                    .arg(&private),
+                "ssh-keygen",
+            )?;
             let secret =
                 std::fs::read(&private).map_err(|e| format!("{}: {e}", private.display()))?;
             let public = std::fs::read_to_string(private.with_extension("pub"))

@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use crate::chain::{fresh, runtime_closure};
 use crate::graph::ROOT_LABEL;
-use crate::seed::run;
+use crate::process::run;
 use crate::store::{Lab, STORE_DIR, StorePath, with_path};
 use crate::whole;
 

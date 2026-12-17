@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+use wrath_build::process;
 use wrath_build::whole;
 use wrath_eval::Value;
 use wrath_model::Model;
@@ -625,20 +626,13 @@ fn machine_keys(how: &Install, name: Option<&str>) -> Result<Vec<(&'static str, 
 
 /// `file` decrypted with the age identity at `identity`.
 fn decrypt(file: &Path, identity: &Path) -> Result<Vec<u8>, String> {
-    let output = Command::new("age")
-        .args(["--decrypt", "--identity"])
-        .arg(identity)
-        .arg(file)
-        .output()
-        .map_err(|e| format!("cannot run age: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "cannot decrypt {}: {}",
-            file.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(output.stdout)
+    process::output(
+        Command::new("age")
+            .args(["--decrypt", "--identity"])
+            .arg(identity)
+            .arg(file),
+        &format!("cannot decrypt {}", file.display()),
+    )
 }
 
 /// `file` decrypted with `passphrase`, asking for it on the terminal, three times at most, when

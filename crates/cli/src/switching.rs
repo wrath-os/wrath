@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use wrath_build::store::{Lab, STORE_DIR, StorePath, is_entry};
 use wrath_build::whole;
 
-use crate::activate::{BOOTED, CURRENT, GENERATIONS, RUNNING, Unfinished, generations};
+use crate::activate::{BOOTED, CURRENT, GENERATIONS, RUNNING, Unfinished, generations, run};
 
 /// The root of the machine wrath runs on.
 const ROOT: &str = "/";
@@ -665,21 +665,6 @@ fn switch(system: &Path, mode: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("switching failed ({status})"))
-}
-
-fn run(command: &mut Command) -> Result<(), String> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let output = command
-        .output()
-        .map_err(|e| format!("could not run {program}: {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "{program} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
 }
 
 /// Now, as `2026-11-10 14:03:22` in UTC.

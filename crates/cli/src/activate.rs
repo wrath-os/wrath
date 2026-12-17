@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use wrath_build::process;
 use wrath_build::store::STORE_DIR;
 use wrath_build::whole;
 use wrath_eval::Unit;
@@ -386,17 +387,14 @@ fn update_loader(esp: &Path, system: &Path) {
     if !bootctl.is_file() || !esp.join(LOADER).is_file() {
         return;
     }
-    let updated = Command::new(&bootctl)
-        .arg(format!("--esp-path={}", esp.display()))
-        .args(["--no-variables", "--graceful", "update"])
-        .output();
-    match updated {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => eprintln!(
-            "wrath: could not update the boot loader: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(e) => eprintln!("wrath: could not run {}: {e}", bootctl.display()),
+    let updated = process::run(
+        Command::new(&bootctl)
+            .arg(format!("--esp-path={}", esp.display()))
+            .args(["--no-variables", "--graceful", "update"]),
+        "could not update the boot loader",
+    );
+    if let Err(e) = updated {
+        eprintln!("wrath: {e}");
     }
 }
 
@@ -1743,19 +1741,10 @@ fn systemctl(verb: &str, units: &BTreeSet<String>) -> Result<(), String> {
     run(Command::new("systemctl").arg(verb).args(units))
 }
 
-fn run(command: &mut Command) -> Result<(), String> {
+/// Runs `command`, or says why it failed.
+pub(crate) fn run(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot run {program}: {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(format!(
-        "{program} failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
+    process::run(command, &format!("{program} failed"))
 }
 
 #[cfg(test)]

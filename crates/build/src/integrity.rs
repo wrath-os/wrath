@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::Path;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
 use crate::store::with_path;
@@ -40,7 +42,7 @@ pub(crate) fn check(path: &Path, url: &str, sri: &str) -> Result<(), String> {
         "sha384" => Sha384::digest(&bytes).to_vec(),
         _ => Sha256::digest(&bytes).to_vec(),
     };
-    let found = base64(&digest);
+    let found = STANDARD.encode(&digest);
     if found == expected {
         Ok(())
     } else {
@@ -48,26 +50,6 @@ pub(crate) fn check(path: &Path, url: &str, sri: &str) -> Result<(), String> {
             "{url} has {algorithm}-{found}, and {algorithm}-{expected} was expected"
         ))
     }
-}
-
-/// Standard base64 with padding, which is how SRI spells a digest.
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, byte)| n | u32::from(*byte) << (16 - 8 * i));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -81,13 +63,6 @@ mod tests {
         let path = dir.path().join("abc.tgz");
         fs::write(&path, "abc").unwrap();
         (dir, path)
-    }
-
-    #[test]
-    fn base64_pads_as_sri_does() {
-        assert_eq!(base64(b"a"), "YQ==");
-        assert_eq!(base64(b"ab"), "YWI=");
-        assert_eq!(base64(b"abc"), "YWJj");
     }
 
     #[test]

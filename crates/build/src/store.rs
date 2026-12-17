@@ -16,6 +16,14 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     text
 }
 
+/// The SHA-256 of the file at `path`, in hex.
+pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
+    let mut file = std::fs::File::open(path).map_err(with_path(path))?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).map_err(with_path(path))?;
+    Ok(hex(&hasher.finalize()))
+}
+
 /// Sets the permissions files are made with to the usual 022, whatever the host's are, so a
 /// package's files, which its address covers, come out the same everywhere.
 pub(crate) fn usual_umask() {

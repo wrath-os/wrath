@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode};
 
 use serde_json::Value;
 
+use wrath_build::process;
 use wrath_build::whole::draft;
 
 use crate::recovery::Keep;
@@ -127,22 +128,18 @@ fn recovery_key(from: &Path, identity: Option<PathBuf>) -> Result<ExitCode, Stri
             Path::new(&std::env::var("HOME").map_err(|_| "HOME isn't set")?).join(".ssh/id_ed25519")
         }
     };
-    let output = Command::new("age")
-        .arg("--decrypt")
-        .arg("--identity")
-        .arg(&identity)
-        .arg(&file)
-        .output()
-        .map_err(|e| format!("cannot run age: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "cannot decrypt {} with {}: {}",
+    let decrypted = process::output(
+        Command::new("age")
+            .args(["--decrypt", "--identity"])
+            .arg(&identity)
+            .arg(&file),
+        &format!(
+            "cannot decrypt {} with {}",
             file.display(),
-            identity.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    print!("{}", String::from_utf8_lossy(&output.stdout));
+            identity.display()
+        ),
+    )?;
+    print!("{}", String::from_utf8_lossy(&decrypted));
     Ok(ExitCode::SUCCESS)
 }
 

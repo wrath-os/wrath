@@ -2,16 +2,14 @@
 //! ended up.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use sha2::{Digest, Sha256};
-
+use crate::process::run;
 use crate::sandbox::{self, Limits, Status, Step};
-use crate::store::{Lab, STORE_DIR, StorePath, hex, with_path};
+use crate::store::{Lab, STORE_DIR, StorePath, sha256_of, with_path};
 use crate::whole;
 
 /// Points the unpacked binaries at their new location.
@@ -48,31 +46,6 @@ chmod +x $out/bin/gunzip $out/bin/egrep $out/bin/fgrep
 cp -r $out/include-glibc/. $out/include/
 rm -rf $out/include-glibc
 "#;
-
-pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(with_path(path))?;
-    let mut hasher = Sha256::new();
-    io::copy(&mut file, &mut hasher).map_err(with_path(path))?;
-    Ok(hex(&hasher.finalize()))
-}
-
-pub(crate) fn run(command: &mut Command, what: &str) -> Result<(), String> {
-    let output = command.output().map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound => format!(
-            "{what}: it needs `{}`, which isn't on PATH",
-            command.get_program().to_string_lossy()
-        ),
-        _ => format!("{what}: {e}"),
-    })?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{what}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
-}
 
 /// Where `seed.pin` is when it isn't beside the work directory: in the set being built.
 static PIN: OnceLock<PathBuf> = OnceLock::new();
@@ -246,15 +219,6 @@ pub fn prepare(lab: &Lab) -> Result<StorePath, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_program_that_isnt_there_is_named() {
-        let error = run(&mut Command::new("wrath-not-a-program"), "making it").unwrap_err();
-        assert_eq!(
-            error,
-            "making it: it needs `wrath-not-a-program`, which isn't on PATH"
-        );
-    }
 
     #[test]
     fn a_wrong_download_isnt_kept_as_the_seed() {

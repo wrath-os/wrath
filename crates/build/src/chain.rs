@@ -15,11 +15,12 @@ use serde::Deserialize;
 use sha2::Digest as _;
 
 use crate::memo::{self, Memo};
+use crate::process::run as run_host;
 use crate::requires;
 use crate::sandbox::{self, Identity, Limits, Status, Step, View};
-use crate::seed::{self, run as run_host, sha256_of};
+use crate::seed;
 use crate::split;
-use crate::store::{self, Lab, StorePath, with_path};
+use crate::store::{self, Lab, StorePath, sha256_of, with_path};
 use crate::untrusted;
 use crate::view;
 use crate::whole;
@@ -2522,17 +2523,11 @@ fn listing(archive: &Path) -> Result<String, String> {
             Ok(names.join("\n"))
         });
     }
-    let output = untrusted::command(Command::new("tar").arg("-tf").arg(archive), uid)
-        .output()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "listing {}: {}",
-            archive.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let listed = crate::process::output(
+        untrusted::command(Command::new("tar").arg("-tf").arg(archive), uid),
+        &format!("listing {}", archive.display()),
+    )?;
+    Ok(String::from_utf8_lossy(&listed).into_owned())
 }
 
 /// The directory everything in an archive is under, as a release's `project-1.0/`, when there
@@ -2636,20 +2631,15 @@ fn unpack_one(archive: &Path, relative: &str) -> Result<Option<String>, String> 
     if copies == 0 {
         return Ok(None);
     }
-    let output = untrusted::command(&mut Command::new("tar"), uid)
-        .arg("-xOf")
-        .arg(archive)
-        .arg(format!("--occurrence={copies}"))
-        .arg(path)
-        .output()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "unpacking `{relative}`: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    String::from_utf8(output.stdout)
+    let unpacked = crate::process::output(
+        untrusted::command(&mut Command::new("tar"), uid)
+            .arg("-xOf")
+            .arg(archive)
+            .arg(format!("--occurrence={copies}"))
+            .arg(path),
+        &format!("unpacking `{relative}`"),
+    )?;
+    String::from_utf8(unpacked)
         .map(Some)
         .map_err(|_| format!("`{relative}` isn't text"))
 }

@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::chain::{self, Built, Sources};
+use crate::process::run;
 use crate::repro::all_packages;
 use crate::runpath;
 use crate::sandbox::Status;
-use crate::seed::{self, run, sha256_of};
-use crate::store::{Lab, StorePath, with_path};
+use crate::seed;
+use crate::store::{Lab, StorePath, sha256_of, with_path};
 use crate::whole;
 
 const PROGRAMS: [&str; 15] = [
