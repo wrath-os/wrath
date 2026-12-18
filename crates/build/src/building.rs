@@ -775,12 +775,12 @@ fn build_shared(
     let counted = crate::progress::running();
     let outcome = chain::run(lab, &pending)?;
     drop(counted);
-    let prepared = {
+    let (prepared, wrapper) = {
         let mut held = lock()?;
         let (built, _) = &mut *held;
         let prepared = chain::end(lab, package, *pending, &outcome, built)?;
         crate::settle::settle(lab, package, &prepared, built)?;
-        prepared
+        (prepared, built.paths.get("wrapper").cloned())
     };
     // Its files are its own, so they're fixed up while other builds go on.
     chain::remove(&prepared.build_dir)?;
@@ -789,6 +789,7 @@ fn build_shared(
             lab,
             &prepared,
             seed,
+            wrapper.as_ref(),
             &mut fixup::Fixups::default(),
             &mut fixup::Leaks::default(),
         )?;

@@ -19,7 +19,7 @@ use crate::chain::{
 };
 use crate::runpath;
 use crate::split;
-use crate::store::{Lab, StorePath, with_path};
+use crate::store::{HASH_LENGTH, Lab, STORE_DIR, StorePath, with_path};
 
 #[derive(Debug, Default)]
 pub(crate) struct Leaks {
@@ -39,6 +39,7 @@ impl Leaks {
 pub(crate) struct Fixups {
     la_removed: usize,
     shebangs: usize,
+    build_tool: usize,
 }
 
 pub(crate) fn files_under(dir: &Path) -> Result<Vec<PathBuf>, String> {
@@ -194,11 +195,39 @@ pub(crate) fn fix_shebang(
     rewrite(line)
 }
 
+/// `bytes` without the build tool at `tool`, a store path a package mustn't take along: the
+/// compiler wrapper only builds, and runs with the seed's C library. A compiler recorded through
+/// it is its bare name, found on the path when it's used, in a text file. Any other mention keeps
+/// its length but names nothing in the store. `None` when there's no mention.
+fn without_build_tool(bytes: &[u8], tool: &str) -> Option<Vec<u8>> {
+    let hashed = &tool.as_bytes()[..STORE_DIR.len() + 1 + HASH_LENGTH];
+    memchr::memmem::find(bytes, hashed)?;
+    let mut bytes = if bytes.contains(&0) {
+        bytes.to_vec()
+    } else {
+        let programs = format!("{tool}/bin/");
+        let mut kept = Vec::with_capacity(bytes.len());
+        let mut from = 0;
+        for at in memchr::memmem::find_iter(bytes, programs.as_bytes()) {
+            kept.extend_from_slice(&bytes[from..at]);
+            from = at + programs.len();
+        }
+        kept.extend_from_slice(&bytes[from..]);
+        kept
+    };
+    let starts: Vec<usize> = memchr::memmem::find_iter(&bytes, hashed).collect();
+    for at in starts {
+        bytes[at + hashed.len() - HASH_LENGTH..at + hashed.len()].fill(b'x');
+    }
+    Some(bytes)
+}
+
 /// What's done to a package once it's installed, on the host.
 pub(crate) fn fix_up(
     lab: &Lab,
     prepared: &Prepared,
     seed: &StorePath,
+    wrapper: Option<&StorePath>,
     fixups: &mut Fixups,
     leaks: &mut Leaks,
 ) -> Result<(), String> {
@@ -221,6 +250,13 @@ pub(crate) fn fix_up(
         }
         if fix_shebang(&file, &out, &inside, view, &seed, leaks)? {
             fixups.shebangs += 1;
+        }
+        if let Some(wrapper) = wrapper {
+            let bytes = fs::read(&file).map_err(with_path(&file))?;
+            if let Some(bytes) = without_build_tool(&bytes, &wrapper.inside()) {
+                replace_contents(&file, &bytes)?;
+                fixups.build_tool += 1;
+            }
         }
     }
     runpath::shrink_files(
@@ -294,6 +330,7 @@ pub(crate) fn fix(
             lab,
             prepared,
             seed,
+            built.paths.get("wrapper"),
             &mut Fixups::default(),
             &mut Leaks::default(),
         )?;
@@ -439,6 +476,44 @@ mod tests {
     use std::process::Command;
 
     use crate::settle::{linked_by_path, outside_store, settle_modes};
+
+    const WRAPPER: &str = "/wrath/store/0123456789abcdef0123456789abcdef01234567-wrapper";
+
+    #[test]
+    fn a_compiler_a_package_recorded_through_the_wrapper_is_its_bare_name() {
+        let before = format!("'CXX': '{WRAPPER}/bin/g++', 'LDSHARED': '{WRAPPER}/bin/gcc -shared'");
+        let after = without_build_tool(before.as_bytes(), WRAPPER).unwrap();
+        assert_eq!(
+            String::from_utf8(after).unwrap(),
+            "'CXX': 'g++', 'LDSHARED': 'gcc -shared'"
+        );
+    }
+
+    #[test]
+    fn any_other_mention_of_the_wrapper_names_nothing_in_the_store() {
+        let gone = "/wrath/store/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-wrapper";
+        let text = format!("PATH={WRAPPER}/bin:/usr/bin");
+        assert_eq!(
+            String::from_utf8(without_build_tool(text.as_bytes(), WRAPPER).unwrap()).unwrap(),
+            format!("PATH={gone}/bin:/usr/bin")
+        );
+        // A binary keeps its length, so only the hash changes.
+        let binary = format!("\0exec-path\0/build/src:{WRAPPER}/bin\0{WRAPPER}/bin/cc\0");
+        let after = without_build_tool(binary.as_bytes(), WRAPPER).unwrap();
+        assert_eq!(after.len(), binary.len());
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("emacs.pdmp"), &after).unwrap();
+        assert!(crate::chain::references(dir.path()).unwrap().is_empty());
+        assert_eq!(
+            String::from_utf8(after).unwrap(),
+            format!("\0exec-path\0/build/src:{gone}/bin\0{gone}/bin/cc\0")
+        );
+    }
+
+    #[test]
+    fn a_file_that_doesnt_name_the_wrapper_is_left_alone() {
+        assert!(without_build_tool(b"/wrath/store/other/bin/gcc", WRAPPER).is_none());
+    }
 
     fn view_with(dir: &Path, relative: &str, target: &str) {
         let at = dir.join(relative);
