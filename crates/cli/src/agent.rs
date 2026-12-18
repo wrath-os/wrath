@@ -590,8 +590,8 @@ impl Agent {
     }
 
     /// What a caller needs to plan for the machine: what it recorded about itself, the model it
-    /// runs and what that was built from, and an unfinished switch with the model it started
-    /// from.
+    /// runs and what that was built from, an unfinished switch with the model it started from,
+    /// and its hardware.
     fn facts(&self) -> Value {
         let running = fs::canonicalize(self.path("/run/system")).ok();
         let unfinished = Unfinished::of_running(&self.root);
@@ -611,6 +611,10 @@ impl Agent {
                 "error": unfinished.error,
                 "from_model": from_model,
             })),
+            "hardware": wrath_inventory::read(&wrath_inventory::Machine::at(
+                &self.root,
+                Box::new(wrath_inventory::run_installed),
+            )),
         })
     }
 

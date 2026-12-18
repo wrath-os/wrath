@@ -1,72 +1,44 @@
 //! What a machine detects about itself, and whether it has what a configuration requires.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
+use serde_json::Value;
 use wrath_eval::{Requirement, Sources};
+use wrath_inventory::Machine;
 
 /// The facts requirements are about, by name: each with the values this machine has. A machine
-/// can have several of some, such as GPUs, and none of a fact it can't detect.
+/// can have several of some, such as GPUs, and none of a fact it can't detect. They come from
+/// the inventory, read without running any program, since none of them needs one.
 pub fn detect() -> BTreeMap<&'static str, Vec<String>> {
+    let machine = Machine::at("/", Box::new(|_, _| Err("not needed".to_owned())));
+    of(&wrath_inventory::read(&machine))
+}
+
+/// The facts in an inventory.
+fn of(inventory: &Value) -> BTreeMap<&'static str, Vec<String>> {
+    let mut gpus: Vec<String> = inventory["gpus"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|gpu| gpu["vendor"].as_str().map(str::to_owned))
+        .collect();
+    gpus.sort();
+    gpus.dedup();
+    // What the kernel sees, in whole GiB, rounded to the nearest. It's a little less than
+    // what's installed, so a requirement of 64 can need `at_least = 62`.
+    let memory_gb = inventory["memory"]["visible_bytes"]
+        .as_u64()
+        .map(|bytes| (bytes + (1 << 29)) >> 30);
     BTreeMap::from([
         ("arch", vec![std::env::consts::ARCH.to_owned()]),
         ("cpu.count", vec![cpu_count().to_string()]),
-        ("gpu", gpus(Path::new("/sys/bus/pci/devices"))),
-        (
-            "memory_gb",
-            memory_gb().iter().map(u64::to_string).collect(),
-        ),
+        ("gpu", gpus),
+        ("memory_gb", memory_gb.iter().map(u64::to_string).collect()),
     ])
 }
 
 pub fn cpu_count() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
-}
-
-/// The memory the kernel sees, in whole GiB, rounded to the nearest. It's a little less than
-/// what's installed, so a requirement of 64 can need `at_least = 62`.
-fn memory_gb() -> Option<u64> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kib: u64 = meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?
-        .trim()
-        .strip_suffix("kB")?
-        .trim()
-        .parse()
-        .ok()?;
-    Some((kib + (1 << 19)) >> 20)
-}
-
-/// The vendors of the display controllers in `devices`, a directory of PCI devices.
-fn gpus(devices: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(devices) else {
-        return Vec::new();
-    };
-    let read = |device: &Path, name: &str| {
-        std::fs::read_to_string(device.join(name)).map(|text| text.trim().to_owned())
-    };
-    let mut vendors: Vec<String> = entries
-        .filter_map(|entry| {
-            let device = entry.ok()?.path();
-            // PCI class 0x03 is a display controller.
-            if !read(&device, "class").ok()?.starts_with("0x03") {
-                return None;
-            }
-            Some(
-                match read(&device, "vendor").ok()?.as_str() {
-                    "0x10de" => "nvidia",
-                    "0x1002" => "amd",
-                    "0x8086" => "intel",
-                    other => other,
-                }
-                .to_owned(),
-            )
-        })
-        .collect();
-    vendors.sort();
-    vendors.dedup();
-    vendors
 }
 
 /// Checks a machine with `facts` meets every requirement, saying what it lacks when it doesn't.
@@ -110,21 +82,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpus_are_the_vendors_of_display_controllers() {
-        let dir = tempfile::tempdir().unwrap();
-        let device = |name: &str, class: &str, vendor: &str| {
-            let device = dir.path().join(name);
-            std::fs::create_dir_all(&device).unwrap();
-            std::fs::write(device.join("class"), format!("{class}\n")).unwrap();
-            std::fs::write(device.join("vendor"), format!("{vendor}\n")).unwrap();
-        };
-        device("0000:01:00.0", "0x030000", "0x10de");
-        device("0000:02:00.0", "0x030200", "0x10de");
-        device("0000:00:02.0", "0x038000", "0x8086");
-        device("0000:00:1f.3", "0x040300", "0x8086");
-
-        assert_eq!(gpus(dir.path()), ["intel", "nvidia"]);
-        assert!(gpus(&dir.path().join("missing")).is_empty());
+    fn facts_are_read_from_the_inventory_with_each_gpu_vendor_once() {
+        let inventory = serde_json::json!({
+            "gpus": [{ "vendor": "nvidia" }, { "vendor": "intel" }, { "vendor": "nvidia" }],
+            "memory": { "visible_bytes": 66899148800u64 },
+        });
+        let facts = of(&inventory);
+        assert_eq!(facts["gpu"], ["intel", "nvidia"]);
+        assert_eq!(facts["memory_gb"], ["62"]);
+        let facts = of(&serde_json::json!({}));
+        assert!(facts["gpu"].is_empty() && facts["memory_gb"].is_empty());
     }
 
     #[test]

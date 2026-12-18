@@ -1,5 +1,7 @@
 # The Framework's layout: one encrypted disk the TPM unlocks, with homes on a subvolume of their
 # own, and a user with a file in their home.
+packages = ["smartmontools", "hwdata"]
+
 [system]
 hostname = "t-01"
 

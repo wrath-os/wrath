@@ -1,0 +1,11 @@
+# Tells whatever is at the other end of its port which machine and port it is.
+[system]
+hostname = "lldp-b"
+
+[networking]
+lldp = { announce = true }
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+addresses = ["10.88.0.12/24"]

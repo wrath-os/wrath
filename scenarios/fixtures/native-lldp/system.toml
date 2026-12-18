@@ -1,0 +1,11 @@
+# Keeps every neighbour's LLDP announcements, so it hears the other machine's, which isn't a switch.
+[system]
+hostname = "lldp-a"
+
+[networking]
+lldp = { listen = "all" }
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+addresses = ["10.88.0.11/24"]

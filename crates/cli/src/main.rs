@@ -37,6 +37,7 @@ mod facts;
 mod fetch;
 mod generations;
 mod guard;
+mod hardware;
 mod home;
 mod home_secrets;
 mod homes;
@@ -145,7 +146,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Show what's running and whether it matches the configuration
-    Status,
+    Status {
+        /// Show the machine's hardware instead: everything it can tell about itself
+        #[arg(long)]
+        inventory: bool,
+    },
     /// Show what would change going to the configuration from the running system
     Plan {
         /// A configuration, or a `model.json`, to compare against instead of the running system
@@ -822,7 +827,7 @@ fn run() -> ExitCode {
         && !matches!(
             cli.command,
             Command::Plan { .. }
-                | Command::Status
+                | Command::Status { .. }
                 | Command::History { .. }
                 | Command::Search { .. }
                 | Command::Update { list: true, .. }
@@ -935,7 +940,16 @@ fn run() -> ExitCode {
                 None => Ok(ExitCode::FAILURE),
             })
         }
-        Command::Status if on_home => machine().and_then(|config| home::status(&config)),
+        Command::Status { inventory: true } => {
+            let report = hardware::inventory();
+            if json {
+                print_serde(&report)
+            } else {
+                print!("{}", hardware::describe(&report));
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        Command::Status { .. } if on_home => machine().and_then(|config| home::status(&config)),
         Command::History { generations } if on_home && generations.is_empty() => {
             machine().and_then(|config| home::history(&config))
         }
@@ -943,7 +957,7 @@ fn run() -> ExitCode {
             machine().and_then(|config| home::rollback(&config, generation))
         }
         // Stays offline: what the newest commit would change is for `plan`.
-        Command::Status if let Some(follows) = &follows => {
+        Command::Status { .. } if let Some(follows) = &follows => {
             generations::warn_degraded();
             if json {
                 print_serde(&generations::following_json(follows))
@@ -951,7 +965,7 @@ fn run() -> ExitCode {
                 generations::following(follows)
             }
         }
-        Command::Status => {
+        Command::Status { .. } => {
             let config = machine().inspect_err(|e| style::error(e)).ok();
             generations::warn_degraded();
             match config.and_then(|config| model(&config, &modules)) {
@@ -2125,12 +2139,13 @@ fn evaluates_here(command: &Command) -> bool {
         Command::Apply { host, system, .. } | Command::Try { host, system, .. } => {
             host.is_none() && system.is_none()
         }
-        Command::Status
+        Command::Status { inventory: false }
         | Command::Build { .. }
         | Command::Check
         | Command::Options { .. }
         | Command::Why { .. } => true,
-        Command::Keep
+        Command::Status { inventory: true }
+        | Command::Keep
         | Command::History { .. }
         | Command::Clean { .. }
         | Command::Rollback { .. }

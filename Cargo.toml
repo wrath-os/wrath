@@ -29,6 +29,7 @@ wrath-agent = { path = "crates/agent" }
 wrath-build = { path = "crates/build" }
 wrath-check = { path = "crates/check" }
 wrath-eval = { path = "crates/eval" }
+wrath-inventory = { path = "crates/inventory" }
 wrath-model = { path = "crates/model" }
 wrath-starlark = { path = "crates/starlark" }
 wrath-whole = { path = "crates/whole" }

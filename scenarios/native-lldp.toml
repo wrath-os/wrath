@@ -1,0 +1,12 @@
+title = "a machine announces itself with LLDP, and its neighbour's inventory names it at that port"
+
+[vm]
+config = "scenarios/fixtures/native-lldp"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [{ name = "b", config = "scenarios/fixtures/native-lldp-peer" }]
+steps = [
+  { until = "wrath status --inventory | grep '^interface *eth0:.*to lldp-b port'" },
+  { run = "wrath status --inventory | grep -c 'unread *interfaces.lldp' || true", stdout_contains = "0" },
+]
+timeout_secs = 600

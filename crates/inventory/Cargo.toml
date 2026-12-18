@@ -1,0 +1,17 @@
+[package]
+name = "wrath-inventory"
+description = "Everything a machine can tell about its hardware, as one versioned report"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wrath-whole.workspace = true
+
+[lints]
+workspace = true

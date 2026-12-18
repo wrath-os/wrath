@@ -1,5 +1,5 @@
 # The generic installer, as installer/system.toml has it, without the wifi a VM has no use for.
-packages = ["cryptsetup", "btrfs-progs", "dosfstools", "age", "parted"]
+packages = ["cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmontools", "hwdata"]
 
 [system]
 hostname = "wrath-installer"

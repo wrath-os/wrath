@@ -1,5 +1,5 @@
 title = "a generic installer installs a machine from a configuration it fetches, and what it describes from a cache"
-notes = "The installer carries nothing of the machine: the configuration comes from a `path:` URL, as from a repository, and the system from the cache it names. The machine's host key was made ahead, so its passphrase is given too."
+notes = "The installer carries nothing of the machine: the configuration comes from a `path:` URL, as from a repository, and the system from the cache it names. The machine's host key was made ahead, so its passphrase is given too. Both it and the installed system report the same emulated GPU, NVMe disk and NIC."
 
 [vm]
 config = "scenarios/fixtures/native-installer"
@@ -7,13 +7,16 @@ store = "wrath"
 tpm = true
 cache = true
 blank_disks = ["8G"]
+emulated = ["gpu", "nvme", "nic", "usb"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { run = "systemctl cat getty@tty1.service | grep -o 'autologin root'", stdout_contains = "autologin root" },
+  { run = "h=$(wrath status --inventory 2>&1); echo \"$h\" | grep '^gpu' | sed 's/ at .*//'; echo \"$h\" | grep '^disk *nvme' | cut -d, -f1-2; echo \"$h\" | grep e1000e | sed -E 's/^interface +[^:]+: //' | cut -d, -f1-2; echo \"$h\" | grep -o 'of [0-9]* GB installed'; echo \"$h\" | grep -q 'nvme0n1:.*healthy' && echo healthy; echo \"$h\" | grep -cE '^unread +(disks.nvme|interfaces.e)' || true", stdout_contains = "gpu        qemu\ndisk       nvme0n1: nvme ssd 10 GB, QEMU NVMe Ctrl\nethernet, e1000e\nof 2 GB installed\nhealthy\n0" },
   { cache_build = "scenarios/fixtures/native-install" },
   { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-install /srv/m/box && test ! -e /wrath/system/install && echo nothing carried", stdout_contains = "nothing carried" },
   { run = "printf 'correct horse' > /tmp/passphrase && printf 'battery staple' > /tmp/keypass && wrath --source grapes=/run/system/grapes install -C path:/srv/m//box --disk /dev/vdb --passphrase-file /tmp/passphrase --key-passphrase-file /tmp/keypass --test -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   { boot_installed = true },
+  { run = "h=$(wrath status --inventory 2>&1); echo \"$h\" | grep '^gpu' | sed 's/ at .*//'; echo \"$h\" | grep '^disk *nvme' | cut -d, -f1-2; echo \"$h\" | grep e1000e | sed -E 's/^interface +[^:]+: //' | cut -d, -f1-2; echo \"$h\" | grep -o 'of [0-9]* GB installed'; echo \"$h\" | grep -q 'nvme0n1:.*healthy' && echo healthy; echo \"$h\" | grep -cE '^unread +(disks.nvme|interfaces.e)' || true", stdout_contains = "gpu        qemu\ndisk       nvme0n1: nvme ssd 10 GB, QEMU NVMe Ctrl\nethernet, e1000e\nof 2 GB installed\nhealthy\n0" },
   { run = "findmnt -no SOURCE /; wrath status 2>&1 | grep -o 'came from path:/srv/m//box'", stdout_contains = "/dev/mapper/main0-system[/@root]\ncame from path:/srv/m//box" },
   { run = "cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub | grep -qxF \"$(cut -d' ' -f2 /etc/wrath/secrets/machines/t-01/ssh_host_ed25519_key.pub)\" && echo same", stdout_contains = "same" },
 ]

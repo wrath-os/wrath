@@ -24,6 +24,8 @@ Show what's running and whether it matches the configuration
 wrath status [OPTIONS]
 ```
 
+- `--inventory`: Show the machine's hardware instead: everything it can tell about itself
+
 ## `wrath plan`
 
 Show what would change going to the configuration from the running system

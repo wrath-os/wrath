@@ -27,6 +27,34 @@ module_options.nbd = "nbds_max=2"
 sysctl."vm.swappiness" = 10
 ```
 
+`wrath status --inventory` shows what the machine can tell about itself: the system and its
+firmware, CPUs, memory down to the modules, GPUs, disks with their health, interfaces, the TPM
+and Secure Boot. Anything it couldn't read is listed at the end, with the reason. Serial numbers
+and memory modules need root, and disk health needs `smartmontools` in your packages.
+
+```console
+$ wrath status --inventory
+system     Framework Desktop (AMD Ryzen AI Max 300 Series), mini, firmware 03.05 (UEFI)
+cpu        AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 16 cores, 32 threads
+memory     125 GB usable
+disk       nvme0n1: nvme ssd 4.0 TB, CT4000T500SSD3, pci-0000:c1:00.0-nvme-1
+interface  wlan0: wifi, mt7925e, 02:00:00:00:00:01, up, pci-0000:c0:00.0
+security   TPM 2.0, Secure Boot off, IOMMU on
+devices    41 PCI, 7 USB; `--json` lists them
+```
+
+With `--json` it's the whole report, the same one the installer gives and another machine gets
+through the agent. The format is versioned, and newer versions only add to it.
+
+A server's ports also say which switch and port they're plugged into, from what the switch
+announces with LLDP. `networking.lldp` keeps announcements from other machines too, and can
+announce this one:
+
+```toml
+[networking]
+lldp = { listen = "all", announce = true }
+```
+
 ## Time, language and keyboard
 
 ```toml

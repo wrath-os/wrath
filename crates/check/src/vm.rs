@@ -36,6 +36,8 @@ pub struct VmSpec {
     pub steps: Vec<Step>,
     /// Sizes of empty disks attached to the VM, such as `8G`, for `wrath install` to lay out.
     pub blank_disks: Vec<String>,
+    /// Hardware QEMU emulates beside what every VM has, for what reads the hardware.
+    pub emulated: Vec<Emulated>,
     /// Whether the guest reaches a cache of what the host built, at `http://10.0.2.100`, and finds
     /// the `[caches]` table that trusts it in `/run/wrath-share/cache.toml`.
     pub cache: bool,
@@ -141,6 +143,8 @@ struct RawVmSpec {
     #[serde(default)]
     blank_disks: Vec<String>,
     #[serde(default)]
+    emulated: Vec<Emulated>,
+    #[serde(default)]
     cache: bool,
     #[serde(default)]
     builder: bool,
@@ -188,6 +192,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
             expect: raw.expect,
             steps,
             blank_disks: raw.blank_disks,
+            emulated: raw.emulated,
             cache: raw.cache,
             builder: raw.builder,
             timeout_secs: raw.timeout_secs,
@@ -341,6 +346,47 @@ pub enum Firmware {
     /// UEFI that can do Secure Boot, starting in setup mode: no keys enrolled, so it boots
     /// anything until a boot loader enrolls some.
     SecureBoot,
+}
+
+/// A device QEMU emulates for a scenario.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Emulated {
+    /// A display controller with a driver in the kernel.
+    Gpu,
+    /// An NVMe disk of 10G that reads as zeros, with a serial number.
+    Nvme,
+    /// An Intel NIC on a network of its own that reaches nothing, with its link up.
+    Nic,
+    /// A USB controller with a tablet plugged in.
+    Usb,
+}
+
+impl Emulated {
+    /// QEMU's arguments for it; `n` keeps two of the same apart.
+    fn qemu_args(self, n: usize) -> Vec<String> {
+        match self {
+            Emulated::Gpu => vec!["-device".into(), "VGA".into()],
+            Emulated::Nvme => vec![
+                "-blockdev".into(),
+                format!("driver=null-co,node-name=nvme{n},size=10737418240,read-zeroes=on"),
+                "-device".into(),
+                format!("nvme,serial=wrath-{n},drive=nvme{n}"),
+            ],
+            Emulated::Nic => vec![
+                "-netdev".into(),
+                format!("user,id=emulated{n},restrict=on"),
+                "-device".into(),
+                format!("e1000e,netdev=emulated{n}"),
+            ],
+            Emulated::Usb => vec![
+                "-device".into(),
+                format!("qemu-xhci,id=usb{n}"),
+                "-device".into(),
+                format!("usb-tablet,bus=usb{n}.0"),
+            ],
+        }
+    }
 }
 
 /// The only store a scenario may name: wrath's own. The guest boots a disk image from it and
@@ -518,6 +564,7 @@ impl VmRun<'_> {
                 expect: Vec::new(),
                 steps: Vec::new(),
                 blank_disks: Vec::new(),
+                emulated: Vec::new(),
                 cache: false,
                 builder: false,
                 timeout_secs: self.spec.timeout_secs,
@@ -734,6 +781,9 @@ impl VmRun<'_> {
                 "-drive".into(),
                 format!("if=virtio,format=qcow2,file=blank{n}.qcow2"),
             ]);
+        }
+        for (n, device) in self.spec.emulated.iter().enumerate() {
+            argv.extend(device.qemu_args(n));
         }
         argv.extend(["-device".into(), format!("vhost-vsock-pci,guest-cid={cid}")]);
         if self.spec.tpm {

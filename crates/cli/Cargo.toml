@@ -17,6 +17,7 @@ clap.workspace = true
 wrath-build.workspace = true
 wrath-check.workspace = true
 wrath-eval.workspace = true
+wrath-inventory.workspace = true
 wrath-model.workspace = true
 wrath-starlark.workspace = true
 serde.workspace = true
