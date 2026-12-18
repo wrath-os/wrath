@@ -6,6 +6,7 @@
 mod cpu;
 mod devices;
 mod disks;
+pub mod matching;
 mod net;
 mod smbios;
 
@@ -78,6 +79,7 @@ pub fn read(machine: &Machine) -> Value {
     let pci = devices::pci(machine, &ids);
     json!({
         "format": FORMAT,
+        "arch": std::env::consts::ARCH,
         "system": system(machine, &mut unread),
         "firmware": firmware(machine, &mut unread),
         "security": security(machine),
