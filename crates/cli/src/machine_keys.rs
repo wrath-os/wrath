@@ -59,14 +59,18 @@ pub fn unlock(ciphertext: &[u8], passphrase: &str) -> Result<Option<Vec<u8>>, St
     }
 }
 
-/// A new passphrase, asked for twice on the terminal so a typo can't lock anything away.
+/// A new passphrase, asked for twice on the terminal so a typo can't lock anything away, with
+/// three tries at that.
 pub fn new_passphrase(what: &str) -> Result<String, String> {
     use crate::host::read_password as ask;
-    let passphrase = ask(&format!("Passphrase for {what}: "))?;
-    if passphrase.is_empty() || passphrase != ask("The same passphrase again: ")? {
-        return Err("the passphrases were empty or didn't match".into());
+    for _ in 0..3 {
+        let passphrase = ask(&format!("Passphrase for {what}: "))?;
+        if !passphrase.is_empty() && passphrase == ask("The same passphrase again: ")? {
+            return Ok(passphrase);
+        }
+        eprintln!("the passphrases were empty or didn't match");
     }
-    Ok(passphrase)
+    Err("the passphrases were empty or didn't match three times".into())
 }
 
 /// The contents of a passphrase file, without the newline an editor or `echo` leaves.

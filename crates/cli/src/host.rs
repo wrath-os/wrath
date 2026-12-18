@@ -523,9 +523,12 @@ impl Ssh {
     }
 }
 
-/// Reads a password from the terminal without showing it.
+/// Reads a password from the terminal without showing it. Keys pressed before the prompt was
+/// shown, such as an enter after a one-key answer, are dropped so they can't answer it.
 pub(crate) fn read_password(prompt: &str) -> Result<String, String> {
-    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    use rustix::termios::{
+        LocalModes, OptionalActions, QueueSelector, tcflush, tcgetattr, tcsetattr,
+    };
     let tty = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -537,6 +540,7 @@ pub(crate) fn read_password(prompt: &str) -> Result<String, String> {
     let mut out = &tty;
     let _ = write!(out, "{prompt}");
     let _ = out.flush();
+    let _ = tcflush(&tty, QueueSelector::IFlush);
     tcsetattr(&tty, OptionalActions::Now, &hidden).map_err(|e| format!("terminal: {e}"))?;
     let mut password = String::new();
     let read = BufReader::new(&tty).read_line(&mut password);

@@ -363,9 +363,14 @@ fn uid_of(model: &wrath_model::Model, user: &str) -> Option<u32> {
 }
 
 /// Answers asked for on the terminal one at a time, with what the machine suggests as each
-/// default, from the disks in `blocks`. They're written to `file` too, to change what isn't
-/// asked, such as ZFS, and install again with `--answers`.
-pub fn ask(blocks: &[crate::install::Block], file: &Path) -> Result<Answers, String> {
+/// default, from the disks in `blocks`, and the disks' passphrase unless `passphrase_given`.
+/// The answers are written to `file` too, to change what isn't asked and install again with
+/// `--answers`; the passphrase isn't.
+pub fn ask(
+    blocks: &[crate::install::Block],
+    file: &Path,
+    passphrase_given: bool,
+) -> Result<(Answers, Option<String>), String> {
     let disks: Vec<&crate::install::Block> = blocks.iter().filter(|b| !b.mounted).collect();
     let Some(largest) = (0..disks.len()).max_by_key(|&n| disks[n].size) else {
         return Err("there's no disk to install on that isn't in use".to_owned());
@@ -386,6 +391,12 @@ pub fn ask(blocks: &[crate::install::Block], file: &Path) -> Result<Answers, Str
         match chosen.parse::<usize>() {
             Ok(n) if (1..=disks.len()).contains(&n) => break disks[n - 1].path.clone(),
             _ => println!("  a number from 1 to {}", disks.len()),
+        }
+    };
+    let filesystem = loop {
+        match line("Filesystem, btrfs or zfs", "btrfs")?.as_str() {
+            name @ ("btrfs" | "zfs") => break name.to_owned(),
+            _ => println!("  `btrfs` or `zfs`"),
         }
     };
     let desktop = loop {
@@ -410,6 +421,13 @@ pub fn ask(blocks: &[crate::install::Block], file: &Path) -> Result<Answers, Str
         }
         println!("  the passwords were empty or didn't match");
     };
+    let passphrase = if passphrase_given {
+        None
+    } else {
+        println!("The disk is encrypted, and the TPM unlocks it. A passphrase unlocks it too,");
+        println!("for when the TPM can't, such as after a firmware update.");
+        Some(crate::machine_keys::new_passphrase("the disk")?)
+    };
     let key = line(
         "An SSH public key to log in with from elsewhere, if you have one",
         "",
@@ -428,7 +446,10 @@ pub fn ask(blocks: &[crate::install::Block], file: &Path) -> Result<Answers, Str
     text.push_str(
         "# The disk is encrypted, the TPM unlocking it, as `tpm`; or `passphrase`, `none`.\n",
     );
-    text.push_str("encryption = \"tpm\"\n# `btrfs`, or `zfs`.\nfilesystem = \"btrfs\"\n");
+    text.push_str(&format!(
+        "encryption = \"tpm\"\n# `btrfs`, or `zfs`.\nfilesystem = {}\n",
+        quoted(&filesystem)
+    ));
     text.push_str(&format!("\n[user]\nname = {}\n", quoted(&user)));
     if !full_name.is_empty() {
         text.push_str(&format!("full_name = {}\n", quoted(&full_name)));
@@ -444,7 +465,16 @@ pub fn ask(blocks: &[crate::install::Block], file: &Path) -> Result<Answers, Str
          `wrath install --answers {0}`.\n",
         file.display()
     );
-    Ok(answers)
+    Ok((answers, passphrase))
+}
+
+/// `passphrase` in a file only its owner can read, for install to take as a passphrase file.
+pub fn kept(passphrase: &str) -> Result<tempfile::NamedTempFile, String> {
+    use std::io::Write;
+    let cannot = |e: std::io::Error| format!("cannot keep the passphrase: {e}");
+    let mut file = tempfile::NamedTempFile::new().map_err(cannot)?;
+    file.write_all(passphrase.as_bytes()).map_err(cannot)?;
+    Ok(file)
 }
 
 /// A line typed on the terminal, or `default` for an empty one.

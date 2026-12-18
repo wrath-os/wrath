@@ -19,6 +19,7 @@ No configuration was given, so a few questions make one. Enter takes what's in [
 Disks, of which the one chosen is erased:
   1) /dev/nvme0n1  4T  nvme
 Install on disk [1]:
+Filesystem, btrfs or zfs [btrfs]:
 A desktop or a server [desktop]:
 The machine's name [wrath]: framework
 Time zone, such as Europe/Stockholm [UTC]: Europe/Stockholm
@@ -27,11 +28,16 @@ Your user name: ann
 Your full name: Ann
 Your password:
 Again:
+The disk is encrypted, and the TPM unlocks it. A passphrase unlocks it too,
+for when the TPM can't, such as after a firmware update.
+Passphrase for the disk:
+The same passphrase again:
 An SSH public key to log in with from elsewhere, if you have one:
 ```
 
-It installs a desktop on the whole disk: encrypted, unlocked by the TPM with the passphrase it
-asks for next as the way in when the TPM can't, and btrfs. What it installs is a configuration
+Then it shows the disks it will erase and asks once more, a single y, before it touches them.
+It installs a desktop on the whole disk, encrypted and unlocked by the TPM, with the passphrase
+as the way in when the TPM can't. What it installs is a configuration
 like any other, written from grapes' starting desktop, with a hardware profile of what the machine
 has. It ends up in `/etc/wrath` as a git repository you own, with `~/system` leading to it:
 
@@ -45,8 +51,8 @@ git commit -am "Spotify, and the keyboard I like"
 Your password is on the disk and nowhere in the configuration, so the repository can go on GitHub
 as it is.
 
-The answers are kept in `/tmp/wrath-answers.toml` until the installer stops. To install on ZFS,
-or without encryption, change them there and install from them instead:
+The answers are kept in `/tmp/wrath-answers.toml` until the installer stops. To install
+without encryption, change them there and install from them instead:
 
 ```toml
 hostname = "framework"

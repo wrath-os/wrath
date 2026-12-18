@@ -1284,12 +1284,18 @@ fn run() -> ExitCode {
             test,
             ..
         } if asking || answered => match given {
-            Some(file) => answers::read(&file),
-            None => install::list_blocks()
-                .and_then(|blocks| answers::ask(&blocks, Path::new(ANSWERS_FILE))),
+            Some(file) => answers::read(&file).map(|answers| (answers, None)),
+            None => install::list_blocks().and_then(|blocks| {
+                answers::ask(&blocks, Path::new(ANSWERS_FILE), passphrase_file.is_some())
+            }),
         }
-        .and_then(|answers| {
-            let how = (passphrase_file.as_deref(), target.as_path(), yes, test);
+        .and_then(|(answers, passphrase)| {
+            let kept = passphrase.as_deref().map(answers::kept).transpose()?;
+            let passphrase = kept
+                .as_ref()
+                .map(|file| file.path())
+                .or(passphrase_file.as_deref());
+            let how = (passphrase, target.as_path(), yes, test);
             install_answers(&answers, &modules, how)
         }),
         Command::Install {

@@ -72,10 +72,12 @@ keeps any password the machine has.
 
 `wrath install` with no `-C` and no `--answers`, on a terminal, on a machine whose own
 configuration has no disks (the installer), asks the questions one at a time, with defaults: the
-largest disk that isn't in use, a desktop, `wrath`, UTC, `us`. The password is typed twice and
-hashed. It writes the answers to `/tmp/wrath-answers.toml`, so what wasn't asked, such as ZFS,
-can be changed and the install run again with `--answers`, and then install asks before it
-erases the disk, as it always does. Plain prompts work on a serial console and over SSH.
+largest disk that isn't in use, btrfs, a desktop, `wrath`, UTC, `us`. The password is typed twice
+and hashed, and the disks' passphrase is asked with the rest, so the one-key yes before the disk
+is erased is the last thing asked. It writes the answers to `/tmp/wrath-answers.toml`, without
+the passphrase, so what wasn't asked, such as no encryption, can be changed and the install run
+again with `--answers`. Plain prompts work on a serial console and over SSH, and the installer's
+login screen says to run `wrath install`.
 
 A graphical setup on the installer image comes later, as another way to write the same file.
 
