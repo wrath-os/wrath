@@ -121,12 +121,17 @@ fn evaluate_with(
     }
     // A home belongs to whoever runs the command.
     let user = std::env::var("USER").ok();
+    let hardware = match (kind, config.dir()) {
+        (ConfigKind::System, Some(dir)) => crate::hardware(dir),
+        _ => None,
+    };
     let evaluation = wrath_eval::evaluate(Input {
         sources,
         config,
         kind,
         user: user.as_deref(),
         role,
+        hardware: hardware.as_deref(),
         schema,
         modules: &modules,
     })

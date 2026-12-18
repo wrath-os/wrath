@@ -5,6 +5,7 @@
 //! file to another doesn't change the system. This is a first draft; the format is versioned.
 
 mod configuration;
+mod hardware;
 mod lock;
 mod plan;
 mod read;
@@ -17,6 +18,7 @@ use wrath_eval::{
 };
 
 pub use configuration::Configuration;
+pub use hardware::Hardware;
 pub use lock::{Ids, LOCK_FILE, Lock, Source, WRATH_SOURCE, package_source};
 pub use plan::{Activation, Change, ChangeKind, Plan, Tier, plan, rebuilt};
 
@@ -78,6 +80,8 @@ pub struct Model {
     pub needs: BTreeMap<String, BTreeSet<String>>,
     /// The source of the platform the system builds on, or `None` for wrath's own modules.
     pub platform: Option<String>,
+    /// The hardware profile it's built for, which the machine has to fit.
+    pub hardware: Option<Hardware>,
     /// The files of the configuration it came from, for its generation to keep.
     pub configuration: Configuration,
 }
@@ -253,6 +257,7 @@ impl Model {
                 wrath_eval::Platform::Grapes => None,
                 wrath_eval::Platform::Source { name, .. } => Some(name.clone()),
             },
+            hardware: Hardware::from_evaluation(evaluation),
             ..Self::default()
         };
         for rendered in evaluation.modules() {
@@ -538,9 +543,9 @@ impl Model {
                 Value::List(self.machine.iter().cloned().map(Value::Str).collect()),
             ),
         ]);
-        // Settings, reloads, what goes over files, commands, guards, caches, and a platform other
-        // than wrath's, are only written when there are any, so models built before them keep
-        // their hash.
+        // Settings, reloads, what goes over files, commands, guards, caches, a platform other
+        // than wrath's and a hardware profile are only written when there are any, so models built
+        // before them keep their hash.
         if !self.setting_files.is_empty()
             && let Value::Table(fields) = &mut model
         {
@@ -595,6 +600,9 @@ impl Model {
         }
         if let (Value::Table(fields), Some(platform)) = (&mut model, &self.platform) {
             fields.insert("platform".to_owned(), Value::Str(platform.clone()));
+        }
+        if let (Value::Table(fields), Some(hardware)) = (&mut model, &self.hardware) {
+            fields.insert("hardware".to_owned(), hardware.to_value());
         }
         model
     }

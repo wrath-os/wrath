@@ -571,6 +571,7 @@ fn already_there(hash: &str, running: Option<&str>, current: Option<&str>, tryin
 pub fn apply_built(system: &Path, how: Switch, yes: bool) -> Result<ExitCode, String> {
     let model = crate::read_model(&system.join("etc/wrath/model.json"))
         .map_err(|e| format!("{} isn't a system wrath built: {e}", system.display()))?;
+    crate::fits_hardware(&model)?;
     if yes {
         return switched(system, how.resolved(&model, None), None);
     }

@@ -139,6 +139,13 @@ impl<F: ConfigFs> ConfigFs for Sourced<F> {
     }
 
     fn source(&self, name: &str, url: &str) -> Result<Box<dyn ConfigFs>, String> {
+        // Files from grapes, such as its hardware profiles, come from the grapes the modules do.
+        if name == crate::places::GRAPES_SOURCE
+            && url == wrath_eval::GRAPES_URL
+            && crate::places::given()
+        {
+            return Ok(Box::new(DirFs::new(crate::places::grapes()?)));
+        }
         let (source, path) = self.tree(name, url)?;
         FETCHED
             .lock()

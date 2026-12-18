@@ -99,6 +99,10 @@ impl Model {
                 Some(Value::Str(name)) => Some(name.clone()),
                 Some(_) => return Err("the model's `platform` isn't a name".into()),
             },
+            hardware: fields
+                .get("hardware")
+                .map(crate::Hardware::from_value)
+                .transpose()?,
             // Only a model fresh from its configuration carries the files.
             configuration: Default::default(),
         })

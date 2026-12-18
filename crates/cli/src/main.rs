@@ -102,6 +102,9 @@ struct Cli {
     /// The role to act as, for a configuration with kinds of machines in `roles/`
     #[arg(long, global = true, value_name = "NAME")]
     role: Option<String>,
+    /// The hardware profile to build for, from `hardware/`, or grapes' as `grapes:NAME`
+    #[arg(long, global = true, value_name = "NAME")]
+    hardware: Option<String>,
     /// Print data as JSON instead of text, where a command supports it
     #[arg(long, global = true)]
     json: bool,
@@ -188,6 +191,9 @@ enum Command {
         /// waits for other nodes
         #[arg(long, conflicts_with_all = ["automatic", "watch", "boot"])]
         no_guards: bool,
+        /// Switch even though this machine doesn't fit its hardware profile's `[matches]`
+        #[arg(long)]
+        ignore_hardware: bool,
     },
     /// Switch to the configuration for a while, then back unless you `wrath keep` it
     Try {
@@ -206,6 +212,9 @@ enum Command {
         /// Switch without asking first
         #[arg(short, long)]
         yes: bool,
+        /// Switch even though this machine doesn't fit its hardware profile's `[matches]`
+        #[arg(long)]
+        ignore_hardware: bool,
     },
     /// Keep the system being tried as the current generation
     Keep,
@@ -649,6 +658,20 @@ fn run() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ROLE.set(cli.role.clone()).expect("the role is set once");
+    if let Command::Apply {
+        ignore_hardware: true,
+        ..
+    }
+    | Command::Try {
+        ignore_hardware: true,
+        ..
+    } = cli.command
+    {
+        IGNORE_HARDWARE.set(()).expect("set once");
+    }
+    HARDWARE
+        .set(cli.hardware.clone())
+        .expect("the hardware is set once");
     let wanted = match (cli.home_config, cli.system_config) {
         (true, _) => Wanted::Home,
         (_, true) => Wanted::System,
@@ -1039,6 +1062,7 @@ fn run() -> ExitCode {
             duration,
             boot,
             yes,
+            ..
         } => generations::parse_duration(&duration).and_then(|seconds| {
             let how = if boot {
                 Switch::TryBoot
@@ -1272,6 +1296,7 @@ fn run() -> ExitCode {
                     disks: install::disks(&disks),
                     name: name.as_deref(),
                     role: given_role(),
+                    hardware: HARDWARE.get().and_then(Option::as_deref),
                     passphrase: passphrase_file.as_deref(),
                     identity: identity.as_deref(),
                     key_passphrase: key_passphrase_file.as_deref(),
@@ -1466,6 +1491,10 @@ static REPOSITORY: OnceLock<PathBuf> = OnceLock::new();
 static SOURCES: OnceLock<Vec<String>> = OnceLock::new();
 /// The role this machine runs, looked up the first time a command needs it.
 static MACHINE_ROLE: OnceLock<Option<String>> = OnceLock::new();
+/// Set when `--ignore-hardware` says to switch to a profile this machine doesn't fit.
+static IGNORE_HARDWARE: OnceLock<()> = OnceLock::new();
+/// The hardware profile given with `--hardware`, set once when the command line is read.
+static HARDWARE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Which configuration `--home` or `--system` asked for, when one did.
 static WANTED: OnceLock<Wanted> = OnceLock::new();
@@ -1520,6 +1549,44 @@ fn machine_role(config: &Path) -> Option<String> {
     let role = machine::role(&given, listed.as_ref())?;
     eprintln!("role {role}, this machine's");
     Some(role)
+}
+
+/// The hardware profile to evaluate `config` for: the one given with `--hardware`, or else, for
+/// a configuration with roles, this machine's as it was installed or `machines.toml` lists it,
+/// unless `--role` asks for another kind of machine. A configuration with one kind of machine
+/// names it in `system.toml`.
+pub(crate) fn hardware(config: &Path) -> Option<String> {
+    if let Some(given) = HARDWARE.get().and_then(Option::as_deref) {
+        return Some(given.to_owned());
+    }
+    if !matches!(all_roles(config).as_deref(), Ok([_, _, ..])) {
+        return None;
+    }
+    let given = machine::Given::read(Path::new(machine::MACHINE_FILE)).unwrap_or_default();
+    let listed = machine::name(&given).and_then(|name| machine::listed(config, &name));
+    let ours = machine::role(&given, listed.as_ref());
+    if given_role().is_some_and(|role| ours.as_deref() != Some(role)) {
+        return None;
+    }
+    machine::hardware(&given, listed.as_ref())
+}
+
+/// Checks this machine fits the hardware profile `model` is built for, before switching to it.
+/// With `--ignore-hardware` it only warns.
+pub(crate) fn fits_hardware(model: &Model) -> Result<(), String> {
+    let Some(hardware) = &model.hardware else {
+        return Ok(());
+    };
+    match facts::fits(hardware, &facts::inventory()) {
+        Err(message) if IGNORE_HARDWARE.get().is_some() => {
+            style::warning(&message);
+            Ok(())
+        }
+        Err(message) => Err(format!(
+            "{message}\nhelp: `--ignore-hardware` switches anyway"
+        )),
+        Ok(()) => Ok(()),
+    }
 }
 
 /// The configuration a command acts on, as [`find_config`] finds it.
@@ -2639,6 +2706,14 @@ fn plan(config: &Path, against: Against, modules: &Path, json: bool) -> Result<E
         for note in config_from::where_notes(Some(&before), &after, Path::new(SYSTEM_CONFIG)) {
             style::note(&note);
         }
+        if let Some(hardware) = &after.hardware {
+            match facts::fits(hardware, &facts::inventory()) {
+                Ok(()) => println!("this machine is the hardware `{}`", hardware.name),
+                Err(message) => style::warning(&format!(
+                    "{message}\napply and try refuse it without `--ignore-hardware`"
+                )),
+            }
+        }
     }
     if let Err(e) = generations::print_takes(&after, true) {
         style::warning(&e);
@@ -2761,6 +2836,7 @@ fn switch(
     let Some(model) = with_lock(&config, Model::from_evaluation(&evaluation)) else {
         return Ok(ExitCode::FAILURE);
     };
+    fits_hardware(&model)?;
     if !packages_known(&evaluation, &model) {
         return Ok(ExitCode::FAILURE);
     }

@@ -86,6 +86,16 @@ pub(crate) fn schema() -> Schema {
     );
     declare(
         &mut schema,
+        "hardware.firmware",
+        OptionSpec::new(Type::list(Type::Str, ListMerge::Set)).default(Value::List(vec![])),
+    );
+    declare(
+        &mut schema,
+        "kernel.modules",
+        OptionSpec::new(Type::list(Type::Str, ListMerge::Set)).default(Value::List(vec![])),
+    );
+    declare(
+        &mut schema,
         "system.motd",
         OptionSpec::new(Type::Str).optional().runtime(),
     );
@@ -111,6 +121,7 @@ pub(crate) fn eval_fs(config: &MemFs) -> Result<crate::Evaluation, String> {
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: schema(),
         modules: &[],
     })
@@ -122,12 +133,23 @@ pub(crate) fn eval_role(
     modules: &[Box<dyn Module>],
     role: Option<&str>,
 ) -> Result<crate::Evaluation, String> {
+    eval_machine(files, modules, role, None)
+}
+
+/// Evaluates `files` for a machine whose record names `role` and `hardware`.
+pub(crate) fn eval_machine(
+    files: &[(&str, &str)],
+    modules: &[Box<dyn Module>],
+    role: Option<&str>,
+    hardware: Option<&str>,
+) -> Result<crate::Evaluation, String> {
     evaluate(Input {
         sources: Sources::default(),
         config: &MemFs::new(files.iter().copied()),
         kind: ConfigKind::System,
         user: None,
         role,
+        hardware,
         schema: schema(),
         modules,
     })
@@ -175,6 +197,10 @@ fn literal_values_and_defaults_resolve_with_provenance() {
     );
     assert_eq!(evaluation.get("services.nginx.main.workers"), None);
     insta::assert_snapshot!(explain(&evaluation, None).unwrap(), @r#"
+    hardware.firmware = []
+      default
+    kernel.modules = []
+      default
     services.nginx.main.enable = true
       set at services/web.toml:2:10
       overrides false, default
@@ -662,6 +688,7 @@ fn error_required_option_not_set() {
 
 mod caches;
 mod defaults;
+mod hardware;
 mod homes;
 mod lists;
 mod machine;

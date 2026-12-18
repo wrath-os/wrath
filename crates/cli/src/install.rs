@@ -104,6 +104,8 @@ pub struct Install<'a> {
     /// The machine's name, recorded on it.
     pub name: Option<&'a str>,
     pub role: Option<&'a str>,
+    /// The hardware profile the machine is, recorded on it.
+    pub hardware: Option<&'a str>,
     /// Where the disks' passphrase is, instead of asking for it.
     pub passphrase: Option<&'a Path>,
     /// An age identity that decrypts the machine's keys, which stays where install runs.
@@ -754,11 +756,12 @@ fn initrd_ssh_key(target: &Path, system: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Records the machine's role, name and disks on it.
+/// Records the machine's role, name, hardware and disks on it.
 fn record_machine(how: &Install) -> Result<(), String> {
     let given = machine::Given {
         role: how.role.map(str::to_owned),
         name: how.name.map(str::to_owned),
+        hardware: how.hardware.map(str::to_owned),
         values: BTreeMap::new(),
         disks: how
             .disks
@@ -1038,6 +1041,7 @@ mod tests {
             disks: BTreeMap::new(),
             name: None,
             role: None,
+            hardware: None,
             passphrase: None,
             identity: None,
             key_passphrase,

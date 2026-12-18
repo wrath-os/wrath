@@ -518,6 +518,7 @@ fn full_model() -> Model {
         },
     );
     model.next_login.insert("~john/.config/app".into());
+    model.hardware = Some(hardware());
     model
         .reloads
         .insert("/etc/xdg/app.toml".into(), Reload::Watched);
@@ -538,6 +539,58 @@ fn full_model() -> Model {
     home.units.insert("sync.service".into(), unit);
     home.templates.insert("~/.netrc".into(), template);
     model
+}
+
+/// A profile with a condition of every kind of test.
+fn hardware() -> crate::Hardware {
+    use wrath_inventory::matching::{Condition, FIELDS, Kind, Test, kind_of};
+
+    let condition = |field: &str, test| {
+        let path: Vec<&str> = field.split('.').collect();
+        Condition {
+            path: path.iter().map(|part| (*part).to_owned()).collect(),
+            kind: kind_of(FIELDS, &path).unwrap(),
+            test,
+            at: "hardware/box.toml:2:1".to_owned(),
+        }
+    };
+    let item = |field: &str, kind, test| Condition {
+        path: vec![field.to_owned()],
+        kind,
+        test,
+        at: (),
+    };
+    crate::Hardware {
+        name: "grapes:box".into(),
+        matches: vec![
+            condition("system.vendor", Test::IsName("Acme".into())),
+            condition("system.model", Test::Within(vec!["A".into(), "B".into()])),
+            condition("firmware.uefi", Test::IsBool(true)),
+            condition("memory.visible_bytes", Test::AtLeast(64 << 30)),
+            condition(
+                "gpus",
+                Test::Items {
+                    each: vec![item("vendor", Kind::Name, Test::IsName("nvidia".into()))],
+                    count: Some(Box::new(Test::IsNumber(2))),
+                },
+            ),
+            condition(
+                "cpus",
+                Test::Items {
+                    each: vec![item("flags", Kind::Names, Test::IsName("avx512f".into()))],
+                    count: None,
+                },
+            ),
+        ],
+    }
+}
+
+#[test]
+fn a_model_without_a_profile_keeps_its_hash() {
+    let mut model = full_model();
+    model.hardware = None;
+
+    assert!(!model.canonical().contains("\"hardware\""));
 }
 
 #[test]

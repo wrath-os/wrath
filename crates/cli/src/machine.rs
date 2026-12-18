@@ -1,4 +1,4 @@
-//! This machine: the role and values it was given, at install or in `machines.toml`.
+//! This machine: the role, hardware and values it was given, at install or in `machines.toml`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -10,14 +10,17 @@ pub(crate) const MACHINE_FILE: &str = "/var/lib/wrath/machine.toml";
 const MACHINES: &str = "machines.toml";
 const ROLE: &str = "role";
 const NAME: &str = "name";
+const HARDWARE: &str = wrath_eval::HARDWARE;
 const DISKS: &str = "disks";
 
-/// What a machine was given: `role = "worker"`, `name = "w-03"`, values such as its zone, and the
-/// disks install laid out, as `[disks]` with each of the configuration's disks and its devices.
+/// What a machine was given: `role = "worker"`, `name = "w-03"`, `hardware = "server"`, values
+/// such as its zone, and the disks install laid out, as `[disks]` with each of the
+/// configuration's disks and its devices.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(crate) struct Given {
     pub role: Option<String>,
     pub name: Option<String>,
+    pub hardware: Option<String>,
     pub values: BTreeMap<String, String>,
     pub disks: BTreeMap<String, Vec<String>>,
 }
@@ -49,6 +52,7 @@ impl Given {
             match key {
                 ROLE => given.role = Some(value),
                 NAME => given.name = Some(value),
+                HARDWARE => given.hardware = Some(value),
                 _ => {
                     given.values.insert(key.to_owned(), value);
                 }
@@ -64,6 +68,9 @@ impl Given {
         }
         if let Some(name) = &self.name {
             doc[NAME] = toml_edit::value(name.as_str());
+        }
+        if let Some(hardware) = &self.hardware {
+            doc[HARDWARE] = toml_edit::value(hardware.as_str());
         }
         for (key, value) in &self.values {
             doc[key.as_str()] = toml_edit::value(value.as_str());
@@ -118,6 +125,7 @@ pub(crate) fn record(file: &Path, given: &Given) -> Result<(), String> {
 pub(crate) struct Listed {
     pub name: String,
     pub role: String,
+    pub hardware: Option<String>,
     pub values: BTreeMap<String, String>,
 }
 
@@ -129,17 +137,21 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
     let entry = doc.get(name)?.as_table_like()?;
     let mut values = BTreeMap::new();
     let mut role = None;
+    let mut hardware = None;
     for (key, item) in entry.iter() {
         let value = item.as_str()?.to_owned();
-        if key == ROLE {
-            role = Some(value);
-        } else {
-            values.insert(key.to_owned(), value);
+        match key {
+            ROLE => role = Some(value),
+            HARDWARE => hardware = Some(value),
+            _ => {
+                values.insert(key.to_owned(), value);
+            }
         }
     }
     Some(Listed {
         name: name.to_owned(),
         role: role?,
+        hardware,
         values,
     })
 }
@@ -173,6 +185,14 @@ pub(crate) fn role(given: &Given, listed: Option<&Listed>) -> Option<String> {
         .or_else(|| listed.map(|listed| listed.role.clone()))
 }
 
+/// The hardware profile a machine is, when it isn't given one: its entry's in `machines.toml`,
+/// or else the one it was installed as.
+pub(crate) fn hardware(given: &Given, listed: Option<&Listed>) -> Option<String> {
+    listed
+        .and_then(|listed| listed.hardware.clone())
+        .or_else(|| given.hardware.clone())
+}
+
 /// What a machine is given once it switches to `role`: what it records, with its entry in
 /// `machines.toml` over it. The entry's role has to agree with the role it runs.
 pub(crate) fn merge(given: Given, listed: Option<Listed>, role: &str) -> Result<Given, String> {
@@ -190,6 +210,7 @@ pub(crate) fn merge(given: Given, listed: Option<Listed>, role: &str) -> Result<
     Ok(Given {
         role: Some(listed.role),
         name: Some(listed.name),
+        hardware: listed.hardware.or(given.hardware),
         values,
         disks: given.disks,
     })
@@ -292,6 +313,7 @@ mod tests {
         Listed {
             name: "w-03".into(),
             role: role.into(),
+            hardware: None,
             values: BTreeMap::from([("zone".into(), zone.into())]),
         }
     }
@@ -371,6 +393,7 @@ mod tests {
         let given = Given {
             role: Some("worker".into()),
             name: Some("old".into()),
+            hardware: None,
             values: BTreeMap::from([("zone".into(), "b".into()), ("rack".into(), "7".into())]),
             disks: BTreeMap::from([("main".into(), vec!["/dev/disk/by-id/nvme-a".into()])]),
         };

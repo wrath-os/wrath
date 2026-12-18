@@ -21,6 +21,7 @@ use crate::module::{
 use crate::ordered::{self, OrderError};
 use crate::path::OptionPath;
 use crate::platform::Platform;
+use crate::profile::Hardware;
 use crate::requires::Requirement;
 use crate::schema::{Child, EVERY, ListMerge, OptionSpec, Schema, Type};
 use crate::source::{FileId, Sources, Span};
@@ -50,6 +51,8 @@ pub struct Input<'a> {
     pub user: Option<&'a str>,
     /// The role to evaluate, for a configuration with `roles/`.
     pub role: Option<&'a str>,
+    /// The hardware profile a machine's record names, when the configuration doesn't.
+    pub hardware: Option<&'a str>,
     /// Options declared outside modules. Module options are added to it.
     pub schema: Schema,
     pub modules: &'a [Box<dyn Module>],
@@ -68,6 +71,7 @@ pub struct Evaluation {
     declared: BTreeMap<String, Span>,
     machines: BTreeMap<String, Machine>,
     requirements: Vec<Requirement>,
+    hardware: Option<Hardware>,
     declared_sources: BTreeMap<String, DeclaredSource>,
     declared_caches: BTreeMap<String, DeclaredCache>,
     modules: Vec<Rendered>,
@@ -185,6 +189,11 @@ impl Evaluation {
         &self.requirements
     }
 
+    /// The hardware profile the machine is said to be, and what it fits.
+    pub fn hardware(&self) -> Option<&Hardware> {
+        self.hardware.as_ref()
+    }
+
     /// The machines `machines.toml` names, with their roles and values.
     pub fn machines(&self) -> &BTreeMap<String, Machine> {
         &self.machines
@@ -256,6 +265,7 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         kind,
         user,
         role,
+        hardware,
         mut schema,
         modules,
     } = input;
@@ -303,7 +313,8 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         caches: declared_caches,
         platform,
         modules: _,
-    } = load::load(config, &mut sources, kind, user, role);
+        hardware,
+    } = load::load(config, &mut sources, kind, user, role, hardware);
     diagnostics.extend(load_diagnostics);
     let walked = walk::walk(&schema, &sources, &files, kind == ConfigKind::Home);
     let starting_files = files
@@ -418,6 +429,10 @@ pub fn evaluate(input: Input<'_>) -> Result<Evaluation, EvalError> {
         declared: resolver.declared,
         machines,
         requirements: walked.requirements,
+        hardware: hardware.map(|name| Hardware {
+            name,
+            matches: walked.matches,
+        }),
         declared_sources,
         declared_caches,
         modules: resolver

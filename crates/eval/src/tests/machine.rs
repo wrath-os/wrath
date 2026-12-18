@@ -136,7 +136,7 @@ fn error_bad_machine_value_declarations() {
      --> system.toml:5:1
       |
     5 | value = {}
-      | ^^^^^ only `values` and `requires` belong here
+      | ^^^^^ only `values`, `requires` and `hardware` belong here
 
     error: a machine value is declared with its type
      --> system.toml:9:8

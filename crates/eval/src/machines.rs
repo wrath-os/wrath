@@ -8,16 +8,21 @@ use toml::de::{DeTable, DeValue};
 
 use crate::diag::Diagnostic;
 use crate::fs::ConfigFs;
+use crate::load::HARDWARE;
 use crate::source::{FileId, Sources, Span};
 use crate::suggest::did_you_mean;
 
 pub(crate) const MACHINES: &str = "machines.toml";
 const ROLE: &str = "role";
+/// Keys of a machine that aren't values it's given.
+const NOT_VALUES: [&str; 2] = [ROLE, HARDWARE];
 
 /// A machine named in `machines.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Machine {
     pub role: String,
+    /// The hardware profile it is, such as `framework-desktop`.
+    pub hardware: Option<String>,
     /// The values it's given, such as its zone, by the names its role declares.
     pub values: BTreeMap<String, String>,
 }
@@ -118,8 +123,24 @@ impl Check<'_> {
             self.diagnostics.push(diagnostic);
             return None;
         }
+        let hardware = match entry.get(HARDWARE).map(|value| (value, value.get_ref())) {
+            None => None,
+            Some((_, DeValue::String(name))) => Some(name.to_string()),
+            Some((value, _)) => {
+                self.diagnostics.push(
+                    Diagnostic::error("a machine's hardware is the name of a profile").label(
+                        self.span(value),
+                        "expected a name, such as \"framework-desktop\"",
+                    ),
+                );
+                None
+            }
+        };
         let mut values = BTreeMap::new();
-        for (key, value) in entry.iter().filter(|(key, _)| key.get_ref() != ROLE) {
+        for (key, value) in entry
+            .iter()
+            .filter(|(key, _)| !NOT_VALUES.contains(&key.get_ref().as_ref()))
+        {
             match value.get_ref() {
                 DeValue::String(text) => {
                     values.insert(key.get_ref().to_string(), text.to_string());
@@ -138,13 +159,17 @@ impl Check<'_> {
         }
         Some(Machine {
             role: role_name.to_string(),
+            hardware,
             values,
         })
     }
 
     /// Checks a machine with the role being evaluated gives exactly the values it declares.
     fn check_values(&mut self, name: Span, entry: &DeTable<'_>) {
-        for (key, _) in entry.iter().filter(|(key, _)| key.get_ref() != ROLE) {
+        for (key, _) in entry
+            .iter()
+            .filter(|(key, _)| !NOT_VALUES.contains(&key.get_ref().as_ref()))
+        {
             if self.declared.contains_key(key.get_ref().as_ref()) {
                 continue;
             }

@@ -50,7 +50,7 @@ pub fn project_modules(fs: &dyn ConfigFs) -> Vec<ModuleSet> {
         return Vec::new();
     }
     let mut sources = Sources::default();
-    let loaded = load::load(fs, &mut sources, ConfigKind::Project, None, None);
+    let loaded = load::load(fs, &mut sources, ConfigKind::Project, None, None, None);
     loaded.modules.unwrap_or_else(|| default(fs))
 }
 

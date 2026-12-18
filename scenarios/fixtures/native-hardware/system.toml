@@ -1,0 +1,6 @@
+# A QEMU machine that says so, as grapes' profile for it.
+[machine]
+hardware = "grapes:qemu"
+
+[system]
+hostname = "hardware"

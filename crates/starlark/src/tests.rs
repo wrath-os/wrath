@@ -68,6 +68,7 @@ fn evaluate_with(config: &dyn ConfigFs, names: &[&str]) -> Result<Evaluation, St
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: Schema::default(),
         modules: &modules,
     })
@@ -89,6 +90,7 @@ fn run(source: &str) -> Result<Evaluation, String> {
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: base_schema(),
         modules: &[module],
     })
@@ -583,6 +585,7 @@ module(
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: base_schema(),
         modules: &modules,
     })
@@ -884,6 +887,7 @@ fn load_from(files: &[(&str, &str)], module: &str) -> Result<Evaluation, String>
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: base_schema(),
         modules: &[module],
     })
@@ -962,6 +966,7 @@ fn modules_that_each_need_the_other_first_are_refused_even_when_off() {
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: base_schema(),
         modules: &modules,
     })
@@ -1013,6 +1018,7 @@ module(
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: base_schema(),
         modules: &modules,
     })
@@ -1868,6 +1874,7 @@ fn evaluate_module(source: &str, toml: &str) -> Result<Evaluation, String> {
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: base_schema(),
         modules: &[module],
     })

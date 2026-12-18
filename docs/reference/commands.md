@@ -8,6 +8,7 @@
 - `--home`: Act on your home of your own, wherever the command runs
 - `--system`: Act on the system's configuration, wherever the command runs
 - `--role <NAME>`: The role to act as, for a configuration with kinds of machines in `roles/`
+- `--hardware <NAME>`: The hardware profile to build for, from `hardware/`, or grapes' as `grapes:NAME`
 - `--json`: Print data as JSON instead of text, where a command supports it
 - `-v, --verbose`: Show everything each build prints, as it prints it, and how long each step took
 - `--source <NAME=DIR>`: A source read from a directory instead of where the lock pins it, for this command only, such as `grapes=../grapes` to work on grapes beside a configuration
@@ -53,6 +54,7 @@ wrath apply [OPTIONS] [SYSTEM]
 - `--boot`: Make it the system booted next, without switching to it now
 - `--automatic`: Upgrade from what the system follows, as `updates.switch` says, and keep how it went; what `wrath-upgrade.timer` runs
 - `--no-guards`: Switch without asking the modules that have a say first, such as Kubernetes, which waits for other nodes
+- `--ignore-hardware`: Switch even though this machine doesn't fit its hardware profile's `[matches]`
 
 ## `wrath try`
 
@@ -67,6 +69,7 @@ wrath try [OPTIONS] [SYSTEM]
 - `--for <DURATION>`: How long to try it, such as 90s, 5m or 1h
 - `--boot`: Try it at the next boot instead: the boot loader starts it once, and the boot after starts the current generation again unless you `wrath keep` it
 - `-y, --yes`: Switch without asking first
+- `--ignore-hardware`: Switch even though this machine doesn't fit its hardware profile's `[matches]`
 
 ## `wrath keep`
 

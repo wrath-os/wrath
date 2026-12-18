@@ -20,10 +20,16 @@ use crate::platform::{self, PLATFORM, Platform};
 use crate::project_modules::{self, Listed, MODULES, ModuleSet};
 use crate::source::{FileId, Sources, Span};
 use crate::suggest::did_you_mean;
-use crate::walk::only_keys;
+use crate::walk::{MACHINE, only_keys};
 
 /// The key that includes other files. It's only recognised at the top of a file.
 pub(crate) const INCLUDE: &str = "include";
+/// The key in `[machine]` that names the machine's hardware profile, and the directory profiles
+/// are in.
+pub const HARDWARE: &str = "hardware";
+const HARDWARE_DIR: &str = "hardware";
+/// How a profile in grapes is named, as `grapes:framework-desktop`.
+const FROM_GRAPES: &str = "grapes:";
 /// The table of sources, read while loading from files at the top of the configuration.
 pub(crate) const SOURCES: &str = "sources";
 
@@ -44,6 +50,9 @@ pub(crate) struct LoadedFile {
     pub inclusions: Vec<Inclusion>,
     /// Whether the file's values are defaults: it's included as defaults, or from a file that is.
     pub defaults: bool,
+    /// Whether the file is the machine's hardware profile, or one it includes, which may only set
+    /// hardware options.
+    pub profile: bool,
 }
 
 /// An include entry naming a file.
@@ -69,17 +78,20 @@ pub(crate) struct Loaded {
     pub platform: Platform,
     /// Where a project takes modules from, when its files list them.
     pub modules: Option<Vec<ModuleSet>>,
+    /// The hardware profile the machine is said to be, as it's named.
+    pub hardware: Option<String>,
 }
 
 /// Loads the files of a configuration, starting from `role_given`, or else its only role or
-/// `system.toml`. Files included from sources are loaded last, once every local file has said
-/// which sources there are.
+/// `system.toml`, and the hardware profile it names or `hardware_given` names. Files included
+/// from sources are loaded last, once every local file has said which sources there are.
 pub(crate) fn load(
     fs: &dyn ConfigFs,
     sources: &mut Sources,
     kind: ConfigKind,
     user: Option<&str>,
     role_given: Option<&str>,
+    hardware_given: Option<&str>,
 ) -> Loaded {
     let root = match (kind, user) {
         (ConfigKind::Home, Some(user)) => OptionPath::root().child("users").child(user),
@@ -101,7 +113,16 @@ pub(crate) fn load(
         starting: None,
         platform: Platform::Grapes,
         modules: None,
+        profile: false,
+        hardware: None,
     };
+    // A machine's record names its hardware, as it names its role, where it's quoted from.
+    if let Some(name) = hardware_given {
+        let file = loader
+            .sources
+            .add("the machine's record", format!("{name}\n"));
+        loader.hardware = Some((name.to_owned(), Span::new(file, 0..name.len())));
+    }
     let start = match kind {
         ConfigKind::System => starting_file(fs, role_given),
         ConfigKind::Project => project_file(fs),
@@ -128,9 +149,12 @@ pub(crate) fn load(
             (!name.contains('/')).then(|| OptionPath::root().child("users").child(name))
         });
     }
-    for (include, root) in std::mem::take(&mut loader.pending) {
+    loader.add_profile(&root);
+    for (include, root, profile) in std::mem::take(&mut loader.pending) {
+        loader.profile = profile;
         loader.add_from_source(include, &root);
     }
+    loader.profile = false;
     crate::caches::with_public(&mut loader.caches, loader.public_off);
     let modules = loader
         .modules
@@ -145,6 +169,7 @@ pub(crate) fn load(
         caches: loader.caches,
         platform: loader.platform,
         modules,
+        hardware: loader.hardware.map(|(name, _)| name),
     }
 }
 
@@ -161,8 +186,9 @@ struct Loader<'a> {
     caches: BTreeMap<String, DeclaredCache>,
     /// Where a local file turns the public cache off.
     public_off: Option<Span>,
-    /// Includes from sources, loaded once every local file is, with the root they configure.
-    pending: Vec<(Include, OptionPath)>,
+    /// Includes from sources, loaded once every local file is, with the root they configure and
+    /// whether they're part of the hardware profile.
+    pending: Vec<(Include, OptionPath, bool)>,
     /// The files of each source fetched so far, or `None` when it couldn't be.
     trees: HashMap<String, Option<Box<dyn ConfigFs>>>,
     diagnostics: Vec<Diagnostic>,
@@ -172,6 +198,10 @@ struct Loader<'a> {
     platform: Platform,
     /// `modules` as a project's files list them, in order.
     modules: Option<Vec<Listed>>,
+    /// Whether the files being added are the hardware profile's.
+    profile: bool,
+    /// The hardware profile, as it's named and where.
+    hardware: Option<(String, Span)>,
 }
 
 impl Loader<'_> {
@@ -219,6 +249,114 @@ impl Loader<'_> {
             (ConfigKind::Home, _) => Diagnostic::error("only a project lists its modules"),
         };
         self.diagnostics.push(refused.label(at, "listed here"));
+    }
+
+    /// Reads `[machine] hardware`, the profile a machine with one configuration is, from the file
+    /// the configuration starts from. Machines with roles are named in `machines.toml`.
+    fn read_hardware(&mut self, table: &DeTable<'_>, file: FileId, path: &str, starting: bool) {
+        let Some(DeValue::Table(machine)) = table.get(MACHINE).map(Spanned::get_ref) else {
+            return;
+        };
+        let Some(value) = machine.get(HARDWARE) else {
+            return;
+        };
+        let at = Span::new(file, value.span());
+        let DeValue::String(name) = value.get_ref() else {
+            return self.diagnostics.push(
+                Diagnostic::error("`machine.hardware` names a hardware profile")
+                    .label(at, "expected a name, such as \"framework-desktop\""),
+            );
+        };
+        if path.starts_with("roles/") {
+            return self.diagnostics.push(
+                Diagnostic::error("a role doesn't say what hardware its machines are")
+                    .label(at, "named here")
+                    .note(
+                        "help: name each machine's in `machines.toml`, such as \
+                         `w-01 = { role = \"worker\", hardware = \"server\" }`",
+                    ),
+            );
+        }
+        if !starting {
+            return self.diagnostics.push(
+                Diagnostic::error(
+                    "the hardware is named in the file the configuration starts from",
+                )
+                .label(at, "named here")
+                .note("help: move it to `system.toml`"),
+            );
+        }
+        self.hardware = Some((name.to_string(), at));
+    }
+
+    /// Loads the hardware profile the machine is said to be: `hardware/NAME.toml`, or grapes'
+    /// for `grapes:NAME`.
+    fn add_profile(&mut self, root: &OptionPath) {
+        let Some((name, at)) = self.hardware.clone() else {
+            return;
+        };
+        let (source, profile) = match name.strip_prefix(FROM_GRAPES) {
+            Some(profile) => (Some("grapes"), profile),
+            None => (None, name.as_str()),
+        };
+        let fitting = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if profile.is_empty() || !profile.chars().all(fitting) {
+            return self.diagnostics.push(
+                Diagnostic::error(format!("`{name}` isn't the name of a hardware profile")).label(
+                    at,
+                    "such as `framework-desktop`, or `grapes:framework-desktop`",
+                ),
+            );
+        }
+        let path = format!("{HARDWARE_DIR}/{profile}.toml");
+        let inclusion = Inclusion {
+            at,
+            as_defaults: false,
+        };
+        match source {
+            Some(source) => {
+                self.declared
+                    .entry(source.to_owned())
+                    .or_insert_with(|| DeclaredSource {
+                        url: GRAPES_URL.to_owned(),
+                        at,
+                        follow_system: true,
+                    });
+                let include = Include {
+                    path,
+                    source: Some((source.to_owned(), at)),
+                    inclusion,
+                };
+                self.pending.push((include, root.clone(), true));
+            }
+            None if self.fs.read(&path).is_err() => {
+                let known: Vec<String> = self
+                    .fs
+                    .toml_files(HARDWARE_DIR)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|path| {
+                        let name = path.strip_prefix("hardware/")?.strip_suffix(".toml")?;
+                        Some(format!("`{name}`"))
+                    })
+                    .collect();
+                let note = if known.is_empty() {
+                    format!("help: write `{path}`, or name one of grapes' as `grapes:{profile}`")
+                } else {
+                    format!("this configuration's profiles are {}", known.join(", "))
+                };
+                self.diagnostics.push(
+                    Diagnostic::error(format!("there's no hardware profile `{name}`"))
+                        .label(at, "named here")
+                        .note(note),
+                );
+            }
+            None => {
+                self.profile = true;
+                self.add(None, &path, root, Some(inclusion));
+                self.profile = false;
+            }
+        }
     }
 
     /// Loads a file included from a source, fetching the source the first time.
@@ -315,10 +453,11 @@ impl Loader<'_> {
             file,
             root: root.clone(),
             frame,
-            start: inclusion.is_none(),
+            start: inclusion.is_none() && !self.profile,
             starting,
             inclusions: inclusion.into_iter().collect(),
             defaults: false,
+            profile: self.profile,
         });
         // Owned, so the loader can change while the table is read.
         let text = self.sources.text(file).to_owned();
@@ -378,6 +517,9 @@ impl Loader<'_> {
                 ),
             }
         }
+        if frame && origin.is_none() {
+            self.read_hardware(table.get_ref(), file, path, starting);
+        }
         if let Some(value) = table.get_ref().get(PLATFORM).filter(|_| starting) {
             if self.kind == ConfigKind::System {
                 match platform::parse(value, file, &self.declared) {
@@ -398,7 +540,7 @@ impl Loader<'_> {
         self.diagnostics.extend(diagnostics);
         for include in includes {
             match (&include.source, origin) {
-                (Some(_), None) => self.pending.push((include, root.clone())),
+                (Some(_), None) => self.pending.push((include, root.clone(), self.profile)),
                 (Some((name, at)), Some(own)) if name != own => self.diagnostics.push(
                     Diagnostic::error(format!(
                         "a file from source `{own}` can't include files from `{name}`"

@@ -55,6 +55,42 @@ announce this one:
 lldp = { listen = "all", announce = true }
 ```
 
+### Hardware profiles
+
+What a machine is can be kept apart from what it does, in a hardware profile: a file in
+`hardware/` that sets the `hardware`, `kernel` and `boot` options a kind of machine needs, and says
+in `[matches]` which machines it fits. A machine names its profile with `hardware` under
+`[machine]` in `system.toml`, or in its entry in `machines.toml` when the configuration has roles.
+grapes has profiles of its own, named like `grapes:framework-desktop`.
+
+```toml
+# hardware/gpu-server.toml
+[matches]
+system = { vendor = "Supermicro" }
+gpus = { vendor = "nvidia", count = { at_least = 2 } }
+memory.visible_bytes = { at_least = "256G" }
+
+[hardware]
+nvidia.enable = true
+microcode = "amd"
+```
+
+```toml
+# machines.toml
+gpu-01 = { role = "worker", hardware = "gpu-server" }
+```
+
+A condition is on a field of the inventory: a value, `within` a list of them, or `at_least` an
+amount, with sizes such as `"80G"`. A list such as `gpus` or `disks` fits when one of its items
+fits what's said about it, or `count` of them. Only what says what the hardware is can be
+matched, not a disk's health or whether a link is up. A profile can include another, and
+setting anything other than hardware options in one is an error.
+
+`apply` and `try` refuse a system built for a profile the machine doesn't fit, and say which
+condition it misses and where it's written; `--ignore-hardware` switches anyway. `plan` says
+whether it fits, and `--hardware NAME` builds or plans for another profile, as `--role` does for
+another role.
+
 ## Time, language and keyboard
 
 ```toml

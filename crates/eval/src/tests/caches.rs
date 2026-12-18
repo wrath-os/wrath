@@ -49,6 +49,7 @@ fn eval_project(files: &[(&str, &str)]) -> Result<crate::Evaluation, String> {
         kind: ConfigKind::Project,
         user: None,
         role: None,
+        hardware: None,
         schema: schema(),
         modules: &[],
     })

@@ -109,7 +109,7 @@ fn sources_in(table: &DeTable<'_>, file: FileId) -> BTreeMap<String, DeclaredSou
 /// so what evaluates it can come from them.
 pub fn declared_caches(fs: &dyn ConfigFs, role: Option<&str>) -> BTreeMap<String, DeclaredCache> {
     let mut sources = Sources::default();
-    load::load(fs, &mut sources, load::kind_of(fs), None, role).caches
+    load::load(fs, &mut sources, load::kind_of(fs), None, role, None).caches
 }
 
 /// `platform`'s value in the starting file `file`, whose `[sources]` are `declared`.

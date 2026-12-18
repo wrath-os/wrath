@@ -5,16 +5,24 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use wrath_eval::{Requirement, Sources};
 use wrath_inventory::Machine;
+use wrath_inventory::matching::misses;
+use wrath_model::Hardware;
 
-/// The facts requirements are about, by name: each with the values this machine has. A machine
-/// can have several of some, such as GPUs, and none of a fact it can't detect. They come from
-/// the inventory, read without running any program, since none of them needs one.
+/// The facts requirements are about, as this machine has them.
 pub fn detect() -> BTreeMap<&'static str, Vec<String>> {
-    let machine = Machine::at("/", Box::new(|_, _| Err("not needed".to_owned())));
-    of(&wrath_inventory::read(&machine))
+    of(&inventory())
 }
 
-/// The facts in an inventory.
+/// This machine's inventory, read without running any program, since neither requirements nor
+/// profiles need one.
+pub fn inventory() -> Value {
+    let machine = Machine::at("/", Box::new(|_, _| Err("not needed".to_owned())));
+    wrath_inventory::read(&machine)
+}
+
+/// The facts requirements are about, by name, as `inventory` has them: each with the values the
+/// machine has. A machine can have several of some, such as GPUs, and none of a fact it can't
+/// detect.
 fn of(inventory: &Value) -> BTreeMap<&'static str, Vec<String>> {
     let mut gpus: Vec<String> = inventory["gpus"]
         .as_array()
@@ -77,6 +85,29 @@ pub fn check(
     ))
 }
 
+/// Checks a machine with `inventory` fits the hardware profile it's said to be, saying how it
+/// doesn't when it doesn't.
+pub fn fits(hardware: &Hardware, inventory: &Value) -> Result<(), String> {
+    let misses = misses(inventory, &hardware.matches);
+    if misses.is_empty() {
+        return Ok(());
+    }
+    let lines: Vec<String> = misses
+        .iter()
+        .map(|miss| {
+            format!(
+                "  {}: the profile wants {}, this machine has {} ({})",
+                miss.field, miss.wanted, miss.has, miss.at
+            )
+        })
+        .collect();
+    Err(format!(
+        "this machine isn't the hardware `{}`\n{}",
+        hardware.name,
+        lines.join("\n")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +123,30 @@ mod tests {
         assert_eq!(facts["memory_gb"], ["62"]);
         let facts = of(&serde_json::json!({}));
         assert!(facts["gpu"].is_empty() && facts["memory_gb"].is_empty());
+    }
+
+    #[test]
+    fn a_machine_that_isnt_its_profile_is_told_how_and_where_it_says_so() {
+        use wrath_inventory::matching::{Condition, Kind, Test};
+
+        let hardware = Hardware {
+            name: "framework-desktop".into(),
+            matches: vec![Condition {
+                path: vec!["system".into(), "vendor".into()],
+                kind: Kind::Name,
+                test: Test::IsName("Framework".into()),
+                at: "hardware/framework-desktop.toml:2:1".to_owned(),
+            }],
+        };
+        let framework = serde_json::json!({ "system": { "vendor": "Framework" } });
+        assert_eq!(fits(&hardware, &framework), Ok(()));
+
+        let other = serde_json::json!({ "system": { "vendor": "QEMU" } });
+        assert_eq!(
+            fits(&hardware, &other).unwrap_err(),
+            "this machine isn't the hardware `framework-desktop`\n  system.vendor: the profile \
+             wants Framework, this machine has QEMU (hardware/framework-desktop.toml:2:1)"
+        );
     }
 
     #[test]

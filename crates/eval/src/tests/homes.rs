@@ -29,6 +29,7 @@ fn eval_home(files: &[(&str, &str)]) -> Result<crate::Evaluation, String> {
         kind: ConfigKind::Home,
         user: Some("john"),
         role: None,
+        hardware: None,
         schema: schema(),
         modules: &[],
     })
@@ -103,6 +104,7 @@ fn only_a_home_follows_the_system() {
         kind: ConfigKind::System,
         user: None,
         role: None,
+        hardware: None,
         schema: schema(),
         modules: &[],
     })

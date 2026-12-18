@@ -8,10 +8,11 @@ use toml::de::{DeTable, DeValue};
 
 use crate::caches::CACHES;
 use crate::diag::Diagnostic;
-use crate::load::{INCLUDE, LoadedFile, SOURCES};
+use crate::load::{HARDWARE, INCLUDE, LoadedFile, SOURCES};
 use crate::module::ModuleId;
 use crate::path::OptionPath;
 use crate::platform::PLATFORM;
+use crate::profile::{self, HARDWARE_OPTIONS, MATCHES};
 use crate::project_modules::MODULES;
 use crate::requires::{self, Requirement};
 use crate::schema::{Child, OptionSpec, Schema, Type};
@@ -19,6 +20,7 @@ use crate::source::{FileId, Sources, Span};
 use crate::suggest::did_you_mean;
 use crate::template::{self, Part};
 use crate::value::Value;
+use wrath_inventory::matching::Condition;
 
 /// The keys of a change to a list, `{ add = [...], remove = [...] }`.
 pub(crate) const ADD: &str = "add";
@@ -107,6 +109,8 @@ pub(crate) struct Walked {
     pub machine_values: BTreeMap<String, Span>,
     /// What a machine needs, from `[machine.requires]`.
     pub requirements: Vec<Requirement>,
+    /// What the hardware profile fits, from its `[matches]`.
+    pub matches: Vec<Condition<Span>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -118,6 +122,7 @@ pub(crate) fn walk(schema: &Schema, sources: &Sources, files: &[LoadedFile], hom
         frame: false,
         starting: false,
         defaults: false,
+        profile: false,
         out: Walked::default(),
     };
     for file in files {
@@ -138,6 +143,8 @@ struct Walker<'a> {
     starting: bool,
     /// Whether the file being walked gives defaults.
     defaults: bool,
+    /// Whether the file being walked is part of the hardware profile.
+    profile: bool,
     out: Walked,
 }
 
@@ -146,6 +153,7 @@ impl Walker<'_> {
         self.defaults = loaded.defaults;
         self.frame = loaded.frame;
         self.starting = loaded.starting;
+        self.profile = loaded.profile;
         // Files that don't parse were reported while loading.
         let Ok(table) = DeTable::parse(self.sources.text(loaded.file)) else {
             return;
@@ -181,7 +189,9 @@ impl Walker<'_> {
                 .label(Span::new(file, value.span()), "expected `[machine.values]`"),
             );
         };
-        if let Err(diagnostic) = only_keys(machine, &[VALUES, REQUIRES], "`[machine]`", file) {
+        // The hardware is read while loading, with the files.
+        let keys = [VALUES, REQUIRES, HARDWARE];
+        if let Err(diagnostic) = only_keys(machine, &keys, "`[machine]`", file) {
             self.out.diagnostics.push(diagnostic);
         }
         if let Some(requires) = machine.get(REQUIRES) {
@@ -224,6 +234,24 @@ impl Walker<'_> {
         }
     }
 
+    /// A hardware profile's `[matches]`.
+    fn matches(&mut self, value: &Spanned<DeValue<'_>>, file: FileId) {
+        match value.get_ref() {
+            DeValue::Table(table) => profile::read_matches(
+                table,
+                file,
+                &mut self.out.matches,
+                &mut self.out.diagnostics,
+            ),
+            _ => self.out.diagnostics.push(
+                Diagnostic::error("`matches` is a table of conditions").label(
+                    Span::new(file, value.span()),
+                    "expected a table, such as `system.vendor = \"Framework\"`",
+                ),
+            ),
+        }
+    }
+
     fn table(
         &mut self,
         spec: &OptionSpec,
@@ -236,6 +264,24 @@ impl Walker<'_> {
             let name: &str = key.get_ref();
             if top && name == INCLUDE {
                 continue;
+            }
+            if top && self.profile {
+                if name == MATCHES {
+                    self.matches(value, file);
+                    continue;
+                }
+                if !HARDWARE_OPTIONS.contains(&name) {
+                    self.out.diagnostics.push(
+                        Diagnostic::error("a hardware profile only sets hardware options")
+                            .label(Span::new(file, key.span()), "not a hardware option")
+                            .note(format!(
+                                "a profile sets {}, and says what it fits in `[matches]`",
+                                HARDWARE_OPTIONS.map(|name| format!("`{name}`")).join(", ")
+                            ))
+                            .note("help: set it in the role, or in `system.toml`"),
+                    );
+                    continue;
+                }
             }
             if top && self.frame && name == MACHINE {
                 self.machine(value, file);
@@ -571,15 +617,16 @@ pub(crate) fn only_keys(
         return Ok(());
     };
     let names: Vec<String> = allowed.iter().map(|name| format!("`{name}`")).collect();
-    let verb = if names.len() == 1 {
-        "belongs"
-    } else {
-        "belong"
+    let (verb, listed) = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            ("belong", format!("{} and {last}", rest.join(", ")))
+        }
+        _ => ("belongs", names.concat()),
     };
     Err(
         Diagnostic::error(format!("unexpected `{}` in {what}", key.get_ref())).label(
             Span::new(file, key.span()),
-            format!("only {} {verb} here", names.join(" and ")),
+            format!("only {listed} {verb} here"),
         ),
     )
 }

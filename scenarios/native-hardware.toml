@@ -1,0 +1,15 @@
+title = "a machine applies the hardware profile it fits, and refuses one it doesn't unless told to"
+
+[vm]
+config = "scenarios/fixtures/native-hardware"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { apply_config = "scenarios/fixtures/native-hardware-desktop", exit = 1 },
+  { run = "m=$(grep -l 'grapes:framework-desktop' /wrath/store/*/etc/wrath/model.json | head -1); echo ${m%/etc/wrath/model.json} > /tmp/desktop; wrath apply -y $(cat /tmp/desktop) 2>&1; echo exit $?", stdout_contains = "this machine isn't the hardware `grapes:framework-desktop`" },
+  { run = "wrath apply -y $(cat /tmp/desktop) 2>&1 | grep -E 'system.vendor|ignore-hardware'", stdout_contains = "system.vendor: the profile wants Framework, this machine has QEMU" },
+  { run = "wrath apply -y --ignore-hardware $(cat /tmp/desktop) 2>&1 | grep -c \"isn't the hardware\"; grep -q framework-desktop /run/system/etc/wrath/model.json && echo switched", stdout_contains = "1\nswitched" },
+  { apply_config = "scenarios/fixtures/native-hardware" },
+  { run = "grep -q grapes:qemu /run/system/etc/wrath/model.json && echo qemu", stdout_contains = "qemu" },
+]
+timeout_secs = 900
