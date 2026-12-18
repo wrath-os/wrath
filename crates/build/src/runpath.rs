@@ -153,8 +153,10 @@ fn keep<'a>(
 
 /// The new contents, if the run path gets shorter. An old-style run path is also where the
 /// libraries the file loads look, and the ones they load in turn, so a directory stays when it
-/// holds a library anything along the way needs or names. `$ORIGIN` is `origin`, the file's own
-/// directory, and `loads` says what a library in a directory needs and names.
+/// holds a library anything along the way needs or names. Every library in the package's own
+/// directories counts as loaded, since a program can load one by a name it reads at run time, as
+/// Firefox does its own. `$ORIGIN` is `origin`, the file's own directory, and `loads` says what a
+/// library in a directory needs and names.
 fn shrink(
     bytes: &[u8],
     own: &str,
@@ -171,6 +173,9 @@ fn shrink(
             .split(':')
             .map(|dir| dir.replace("${ORIGIN}", origin).replace("$ORIGIN", origin))
             .collect();
+        for dir in dirs.iter().filter(|dir| format!("{dir}/").starts_with(own)) {
+            wanted.extend(provides(dir));
+        }
         let mut todo: Vec<String> = wanted.iter().cloned().collect();
         while let Some(library) = todo.pop() {
             let Some(dir) = dirs.iter().find(|dir| provides(dir).contains(&library)) else {
@@ -222,15 +227,19 @@ impl Shrunk {
     }
 }
 
-/// Where `dir`, a directory in the store, is on the host.
-fn on_host(lab: &Lab, dir: &str) -> Option<PathBuf> {
+/// Where `dir`, a directory in the store, is on the host: under `root` when it's in `own`, the
+/// package as its files name it.
+fn on_host(lab: &Lab, own: &str, root: &Path, dir: &str) -> Option<PathBuf> {
+    if let Some(relative) = format!("{dir}/").strip_prefix(own) {
+        return Some(root.join(relative.trim_end_matches('/')));
+    }
     let rest = dir.strip_prefix("/wrath/store/")?;
     let (hash, relative) = rest.split_once('/').unwrap_or((rest, ""));
     Some(lab.on_host(&StorePath::from_hash(hash)).join(relative))
 }
 
-fn libraries_in(lab: &Lab, dir: &str) -> BTreeSet<String> {
-    let Some(Ok(entries)) = on_host(lab, dir).map(fs::read_dir) else {
+fn libraries_in(dir: Option<PathBuf>) -> BTreeSet<String> {
+    let Some(Ok(entries)) = dir.map(fs::read_dir) else {
         return BTreeSet::new();
     };
     entries
@@ -241,8 +250,8 @@ fn libraries_in(lab: &Lab, dir: &str) -> BTreeSet<String> {
 }
 
 /// The libraries the library `name` in `dir` needs and names.
-fn loaded_by(lab: &Lab, dir: &str, name: &str) -> BTreeSet<String> {
-    let Some(Ok(bytes)) = on_host(lab, dir).map(|dir| fs::read(dir.join(name))) else {
+fn loaded_by(dir: Option<PathBuf>, name: &str) -> BTreeSet<String> {
+    let Some(Ok(bytes)) = dir.map(|dir| fs::read(dir.join(name))) else {
         return BTreeSet::new();
     };
     let mut names = named_libraries(&bytes);
@@ -254,27 +263,28 @@ fn loaded_by(lab: &Lab, dir: &str, name: &str) -> BTreeSet<String> {
     names
 }
 
-/// Shrinks the run path of every ELF file in `files`, which all belong to `out`.
+/// Shrinks the run path of every ELF file in `files`, which all belong to `out`, the package as
+/// its files name it, and are under `root` on the host.
 pub fn shrink_files(
     lab: &Lab,
     out: &StorePath,
+    root: &Path,
     files: &[PathBuf],
     write: impl Fn(&Path, &[u8]) -> Result<(), String>,
 ) -> Result<Shrunk, String> {
     let own = format!("{}/", out.inside());
-    let root = lab.on_host(out);
     let mut cache = BTreeMap::new();
     let mut provides = |dir: &str| {
         cache
             .entry(dir.to_owned())
-            .or_insert_with(|| libraries_in(lab, dir))
+            .or_insert_with(|| libraries_in(on_host(lab, &own, root, dir)))
             .clone()
     };
     let mut loaded = BTreeMap::new();
     let mut loads = |dir: &str, name: &str| {
         loaded
             .entry((dir.to_owned(), name.to_owned()))
-            .or_insert_with(|| loaded_by(lab, dir, name))
+            .or_insert_with(|| loaded_by(on_host(lab, &own, root, dir), name))
             .clone()
     };
     let mut total = Shrunk::default();
@@ -284,7 +294,7 @@ pub fn shrink_files(
             continue;
         }
         let bytes = fs::read(file).map_err(with_path(file))?;
-        let parent = file.parent().and_then(|dir| dir.strip_prefix(&root).ok());
+        let parent = file.parent().and_then(|dir| dir.strip_prefix(root).ok());
         let origin = match parent {
             Some(dir) if !dir.as_os_str().is_empty() => {
                 format!("{}/{}", out.inside(), dir.display())
@@ -447,6 +457,60 @@ mod tests {
             runpath_of(&new, at),
             "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib"
         );
+    }
+
+    #[test]
+    fn an_old_style_run_path_follows_every_library_of_the_package_itself() {
+        let path = "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib:/wrath/store/c/lib";
+        let (bytes, at) = elf_with(DT_RPATH, path, &["libc.so.6"], b"");
+        let (new, ..) = shrink(
+            &bytes,
+            "/wrath/store/self/",
+            ORIGIN,
+            &mut provider,
+            &mut loads,
+        )
+        .unwrap();
+        assert_eq!(
+            runpath_of(&new, at),
+            "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib"
+        );
+    }
+
+    /// The files are fixed where the package is on the host, while they name it by the path it
+    /// was built at, so its own libraries are looked for there.
+    #[test]
+    fn files_follow_their_own_libraries_where_they_are_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = Lab::new(dir.path().join("work"));
+        for (hash, name) in [("a", "libz.so.1"), ("c", "libunused.so.3")] {
+            let lib = lab.on_host(&StorePath::from_hash(hash)).join("lib");
+            fs::create_dir_all(&lib).unwrap();
+            fs::write(lib.join(name), b"").unwrap();
+        }
+        let root = dir.path().join("fixing");
+        let app = root.join("lib/app");
+        fs::create_dir_all(&app).unwrap();
+        let (library, _) = elf("", &["libz.so.1"], b"");
+        fs::write(app.join("libapp.so"), library).unwrap();
+        let path = "$ORIGIN:/wrath/store/a/lib:/wrath/store/c/lib";
+        let (program, at) = elf_with(DT_RPATH, path, &["libc.so.6"], b"");
+        fs::write(app.join("app"), &program).unwrap();
+        let written = std::cell::RefCell::new(Vec::new());
+        shrink_files(
+            &lab,
+            &StorePath::from_hash("self"),
+            &root,
+            &[app.join("app")],
+            |_, bytes| {
+                written.borrow_mut().push(bytes.to_vec());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let written = written.into_inner();
+        assert_eq!(written.len(), 1);
+        assert_eq!(runpath_of(&written[0], at), "$ORIGIN:/wrath/store/a/lib");
     }
 
     #[test]

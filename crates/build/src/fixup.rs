@@ -262,6 +262,7 @@ pub(crate) fn fix_up(
     runpath::shrink_files(
         lab,
         &prepared.out.temporary(),
+        &out,
         &files_under(&out)?,
         replace_contents,
     )?;
