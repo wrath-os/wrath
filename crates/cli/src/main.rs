@@ -21,6 +21,7 @@ use wrath_model::{LOCK_FILE, Lock, Model, Source, WRATH_SOURCE};
 
 mod activate;
 mod agent;
+mod answers;
 mod apply_lock;
 mod apply_record;
 mod boot_failed;
@@ -339,6 +340,10 @@ enum Command {
     },
     /// Lay out a machine's disks and install the configuration on them, from a live system
     Install {
+        /// Answers to install from, in place of a configuration: the machine's name, disk and user,
+        /// from which install writes a configuration of the machine's own
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["disks", "name", "system"])]
+        answers: Option<PathBuf>,
         /// A disk to install on, as `NAME=/dev/...` for the configuration's disk NAME, or just
         /// the device when it has one disk. Repeat it for a disk with several devices. Without
         /// it, the machine's disks are matched to what the configuration describes
@@ -871,6 +876,18 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let asking = asks_for_answers(&cli.command, cli.config.is_some());
+    let answered = matches!(
+        &cli.command,
+        Command::Install {
+            answers: Some(_),
+            ..
+        }
+    );
+    // Answers name no configuration, so they're built with the grapes the installer carries.
+    if (asking || answered) && dirs.grapes.is_none() && std::env::var_os("WRATH_GRAPES").is_none() {
+        dirs.grapes = places::carried_grapes();
+    }
     SOURCES
         .set(cli.sources.clone())
         .expect("the sources are set once");
@@ -1260,6 +1277,22 @@ fn run() -> ExitCode {
             config().and_then(|config| edit::remove(&config, &modules, user.as_deref(), &packages))
         }
         Command::Install {
+            answers: given,
+            passphrase_file,
+            target,
+            yes,
+            test,
+            ..
+        } if asking || answered => match given {
+            Some(file) => answers::read(&file),
+            None => install::list_blocks()
+                .and_then(|blocks| answers::ask(&blocks, Path::new(ANSWERS_FILE))),
+        }
+        .and_then(|answers| {
+            let how = (passphrase_file.as_deref(), target.as_path(), yes, test);
+            install_answers(&answers, &modules, how)
+        }),
+        Command::Install {
             disks,
             name,
             passphrase_file,
@@ -1325,6 +1358,7 @@ fn run() -> ExitCode {
                     yes,
                     prebuilt: system.as_deref(),
                     test,
+                    answers: None,
                 },
             )
         }),
@@ -1571,6 +1605,63 @@ fn machine_role(config: &Path) -> Option<String> {
     let role = machine::role(&given, listed.as_ref())?;
     eprintln!("role {role}, this machine's");
     Some(role)
+}
+
+/// Where the answers asked for are written, to install again with `--answers`.
+const ANSWERS_FILE: &str = "/tmp/wrath-answers.toml";
+
+/// Whether `wrath install` asks for answers: on a terminal, given no configuration, answers or
+/// system, on a machine whose own configuration describes no disks, such as the installer.
+fn asks_for_answers(command: &Command, configured: bool) -> bool {
+    let Command::Install {
+        answers: None,
+        system: None,
+        ..
+    } = command
+    else {
+        return false;
+    };
+    let running = Path::new("/run/system").join(switching::MODEL);
+    !configured
+        && fs::symlink_metadata(Path::new("/").join(INSTALL)).is_err()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && read_model(&running).is_ok_and(|model| !model.base.contains_key("storage"))
+}
+
+/// Installs a configuration written from `answers`: the passphrase file, the target, whether to
+/// go ahead without asking and whether to build a test generation, in `how`.
+fn install_answers(
+    answers: &answers::Answers,
+    modules: &Path,
+    how: (Option<&Path>, &Path, bool, bool),
+) -> Result<ExitCode, String> {
+    let (passphrase, target, yes, test) = how;
+    let dir = std::env::temp_dir().join(format!("wrath-answers-{}", std::process::id()));
+    let files = answers::configuration(answers, &places::grapes()?, &hardware::inventory())?;
+    answers::write(&dir, &files, places::running_sources())?;
+    let Some(model) = model(&dir, modules) else {
+        return Ok(ExitCode::FAILURE);
+    };
+    let model = generations::locked(&dir, model)?;
+    install::install(
+        model,
+        &install::Install {
+            config: &dir,
+            disks: install::disks(std::slice::from_ref(&answers.disk)),
+            name: Some(&answers.hostname),
+            role: None,
+            hardware: Some(&answers.hostname),
+            passphrase,
+            identity: None,
+            key_passphrase: None,
+            target,
+            wipe: true,
+            yes,
+            prebuilt: None,
+            test,
+            answers: Some(answers),
+        },
+    )
 }
 
 /// The hardware profile given with `--hardware`, or else the one install made.

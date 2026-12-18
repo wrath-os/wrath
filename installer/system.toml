@@ -11,7 +11,10 @@
 # none of it. It logs root in on the screen by itself: copy this directory and set
 # `services.ssh` with your key to install over SSH instead.
 
-packages = ["cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmontools", "hwdata"]
+packages = [
+  "cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmontools", "hwdata", "git",
+  "openssl",
+]
 
 [system]
 hostname = "wrath-installer"

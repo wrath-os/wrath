@@ -121,6 +121,9 @@ pub struct Install<'a> {
     pub prebuilt: Option<&'a Path>,
     /// Build a test generation, which the scenario harness can reach once it boots.
     pub test: bool,
+    /// What the configuration was written from, whose password and repository are set once the
+    /// system is on the disks.
+    pub answers: Option<&'a crate::answers::Answers>,
 }
 
 /// The devices given with `--disk`, by the disk of the layout they're for. One given without a
@@ -231,6 +234,10 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
         .and_then(|()| match crate::config_from::follows(&model) {
             Some(_) => Ok(()),
             None => copy_configuration(how),
+        })
+        .and_then(|()| match how.answers {
+            Some(answers) => crate::answers::settle(answers, &model, how.target),
+            None => Ok(()),
         })
         .and_then(|()| match crate::state::State::of(&model) {
             Some(state) => state.move_into_keep(how.target),
@@ -399,7 +406,7 @@ fn describe(count: usize, kind: &str, at_least: &str) -> String {
 }
 
 /// The machine's disks, as `lsblk` lists them.
-fn list_blocks() -> Result<Vec<Block>, String> {
+pub(crate) fn list_blocks() -> Result<Vec<Block>, String> {
     let output = Command::new("lsblk")
         .args([
             "--json",
@@ -1050,6 +1057,7 @@ mod tests {
             yes: true,
             prebuilt: None,
             test: false,
+            answers: None,
         };
 
         // No keys made ahead, or no name to find them by: nothing to place.

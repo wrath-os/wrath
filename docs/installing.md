@@ -1,12 +1,73 @@
 # Installing
 
 There are two ways onto a machine right now: boot a USB stick with wrath on it and install onto
-the machine's disks, or run it in a VM. Both start the same way, with a configuration describing
-the machine, its disks included.
+the machine's disks, or run it in a VM. Both start with a configuration describing the machine,
+its disks included. Without one, the installer asks a few questions and writes one.
 
 Fair warning: installing onto disks is tested in VMs, encrypted disks, TPM unlock and all, and
 on one real machine so far, my Framework desktop. Expect rough edges, and don't point it at a
 disk with anything on it you care about.
+
+## Answering a few questions
+
+Boot the installer stick (see [From a configuration repository](#from-a-configuration-repository)
+for building it) and run `wrath install` with nothing else:
+
+```text
+No configuration was given, so a few questions make one. Enter takes what's in [].
+
+Disks, of which the one chosen is erased:
+  1) /dev/nvme0n1  4T  nvme
+Install on disk [1]:
+A desktop or a server [desktop]:
+The machine's name [wrath]: framework
+Time zone, such as Europe/Stockholm [UTC]: Europe/Stockholm
+Keyboard layout, such as se or us [us]: se
+Your user name: ann
+Your full name: Ann
+Your password:
+Again:
+An SSH public key to log in with from elsewhere, if you have one:
+```
+
+It installs a desktop on the whole disk: encrypted, unlocked by the TPM with the passphrase it
+asks for next as the way in when the TPM can't, and btrfs. What it installs is a configuration
+like any other, written from grapes' starting desktop, with a hardware profile of what the machine
+has. It ends up in `/etc/wrath` as a git repository you own, with `~/system` leading to it:
+
+```sh
+cd ~/system
+$EDITOR system.toml
+sudo wrath apply
+git commit -am "Spotify, and the keyboard I like"
+```
+
+Your password is on the disk and nowhere in the configuration, so the repository can go on GitHub
+as it is.
+
+The answers are kept in `/tmp/wrath-answers.toml` until the installer stops. To install on ZFS,
+or without encryption, change them there and install from them instead:
+
+```toml
+hostname = "framework"
+disk = "/dev/nvme0n1"
+timezone = "Europe/Stockholm"
+desktop = "niri"      # or "none" for a server
+keyboard = "se"
+encryption = "tpm"    # or "passphrase", or "none"
+filesystem = "zfs"    # or "btrfs"
+
+[user]
+name = "ann"
+full_name = "Ann"
+password = "$6$..."   # its hash, as `openssl passwd -6` prints it
+```
+
+```sh
+wrath install --answers /tmp/wrath-answers.toml
+```
+
+The same file installs a machine with nobody there to answer.
 
 ## Describe the disks
 

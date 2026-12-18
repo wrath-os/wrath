@@ -345,6 +345,12 @@ fn running_copy(config: &Path, url: &str, running: &Path) -> Option<(PathBuf, So
     (same && built_with.hash == pin.hash && whole_set(&dir)).then(|| (dir, pin.clone()))
 }
 
+/// The grapes the running system was built with, which it carries, when it carries all of it.
+pub fn carried_grapes() -> Option<PathBuf> {
+    let dir = Path::new(RUNNING_SYSTEM).join(GRAPES_LINK);
+    whole_set(&dir).then_some(dir)
+}
+
 /// Whether `dir` has everything of a set a command can build with: a copy missing part of it
 /// would fail later with errors about what's missing rather than about grapes.
 fn whole_set(dir: &Path) -> bool {

@@ -194,6 +194,7 @@ Lay out a machine's disks and install the configuration on them, from a live sys
 wrath install [OPTIONS]
 ```
 
+- `--answers <FILE>`: Answers to install from, in place of a configuration: the machine's name, disk and user, from which install writes a configuration of the machine's own
 - `--disk <DEVICE>`: A disk to install on, as `NAME=/dev/...` for the configuration's disk NAME, or just the device when it has one disk. Repeat it for a disk with several devices. Without it, the machine's disks are matched to what the configuration describes
 - `--name <NAME>`: The machine's name, recorded on it
 - `--passphrase-file <FILE>`: A file with the disks' passphrase, instead of asking for it

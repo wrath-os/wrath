@@ -1,0 +1,52 @@
+# What `wrath install --answers` writes for native-install-answers, on a QEMU machine with an
+# Intel CPU, so the cache has what it needs.
+# A terminal, an editor, a browser and everyday tools.
+packages = [
+  "ghostty", "helix", "firefox", "fuzzel", "git", "jujutsu", "curl", "ripgrep", "fd",
+  "bat", "htop", "jq", "unzip", "wl-clipboard",
+]
+
+[machine]
+hardware = "grapes:intel-cpu"
+
+[system]
+hostname = "a-01"
+timezone = "Europe/Stockholm"
+locale = "en_US.UTF-8"
+
+[networking.wireless]
+enable = true
+
+[bluetooth]
+enable = true
+
+[audio]
+enable = true
+
+[services.printing]
+enable = true
+
+# The niri desktop, logged in to at the greeter.
+[desktop]
+session = "niri"
+shell = "noctalia"
+
+[users.demo]
+extra_groups = ["wheel"]
+description = "Demo"
+
+[users.demo.programs.niri.settings.input]
+keyboard.xkb = { layout = "se" }
+
+[disks.main]
+partitions.esp = { size = "1G", format = "vfat", mount = "/boot" }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+subvolumes."@home" = { mount = "/home" }
+
+[unlock]
+tpm2 = true

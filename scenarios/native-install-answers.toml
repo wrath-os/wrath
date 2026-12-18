@@ -1,0 +1,23 @@
+title = "the installer installs a desktop from a few answers, and leaves its configuration to its user"
+notes = "The answers name a disk, a user and their password's hash, and nothing else that matters. Install writes a configuration from grapes' desktop template and a hardware profile of the machine, installs it with the disk encrypted and the TPM unlocking it, and leaves it in /etc/wrath as a repository the user owns, with ~/system leading to it. The password is on the disk and nowhere in the configuration."
+
+[vm]
+config = "scenarios/fixtures/native-installer"
+store = "wrath"
+tpm = true
+cache = true
+blank_disks = ["16G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { cache_build = "scenarios/fixtures/native-install-answers-amd" },
+  { cache_build = "scenarios/fixtures/native-install-answers-intel" },
+  { run = "printf '%s\\n' 'hostname = \"a-01\"' 'disk = \"/dev/vdb\"' 'keyboard = \"se\"' 'timezone = \"Europe/Stockholm\"' '[user]' 'name = \"demo\"' 'full_name = \"Demo\"' 'password = \"$6$wrathtest$Uildo4ElEOQjX9AGCARdA3Y3h4tQJNa1OGkceT4LCKhyLR2m4FN2GyVDvkQVVlUTPu9DYevnCrlcZE12E5ULb1\"' > /tmp/answers.toml && cat /run/wrath-share/cache.toml >> /tmp/answers.toml && printf 'correct horse' > /tmp/passphrase && wrath install --answers /tmp/answers.toml --passphrase-file /tmp/passphrase --test -y > /tmp/install.log 2>&1; echo exit=$?; tail -6 /tmp/install.log", stdout_contains = "exit=0" },
+  # No passphrase: the TPM unlocked the disk.
+  { boot_installed = true },
+  { run = "grep -c '^demo:\\$6\\$wrathtest\\$' /etc/shadow; grep -rc wrathtest /etc/wrath | grep -v ':0' | wc -l", stdout_contains = "1\n0" },
+  { run = "readlink /home/demo/system; stat -c %U /etc/wrath /etc/wrath/system.toml; sudo -u demo git -C /etc/wrath log --format='%an %s'", stdout_contains = "/etc/wrath\ndemo\ndemo\nDemo The machine as it was installed" },
+  { run = "grep -c 'hardware = \"a-01\"' /etc/wrath/system.toml; grep -c 'grapes' /etc/wrath/hardware/a-01.toml; grep -q '\"a-01\"' /run/system/etc/wrath/model.json && echo in the model", stdout_contains = "1\n" },
+  { run = "systemctl is-active greetd; readlink /etc/localtime", stdout_contains = "active\n/run/system/share/zoneinfo/Europe/Stockholm" },
+  { run = "cd /etc/wrath && wrath --source grapes=/run/system/grapes plan 2>&1 | tail -3", stdout_contains = "no changes" },
+]
+timeout_secs = 2400
