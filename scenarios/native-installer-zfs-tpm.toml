@@ -1,0 +1,23 @@
+title = "the generic installer puts the root on ZFS, on a disk the TPM unlocks at boot"
+notes = "The same installer as native-installer, with a configuration that wants ZFS. The installed machine boots without a passphrase, so the TPM unlocked the disk before the pool was imported."
+
+[vm]
+config = "scenarios/fixtures/native-installer"
+store = "wrath"
+tpm = true
+cache = true
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { cache_build = "scenarios/fixtures/native-install-zfs" },
+  { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-install-zfs /srv/m/box && printf 'correct horse' > /tmp/passphrase && wrath --source grapes=/run/system/grapes install -C path:/srv/m//box --disk /dev/vdb --passphrase-file /tmp/passphrase --test -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
+  # No passphrase: the boot only gets this far if the TPM unlocked the disk.
+  { boot_installed = true },
+  { run = "findmnt -no FSTYPE,SOURCE /; findmnt -no FSTYPE,SOURCE /home; zpool list -H -o name,health rpool; zpool status rpool | grep -o 'main0-system'", stdout_contains = "zfs rpool/root\nzfs rpool/home\nrpool\tONLINE\nmain0-system" },
+  { run = "cat /home/demo/.config/app/settings; cryptsetup token export --token-id 0 /dev/disk/by-partlabel/main0-system | tr -d ' ' | grep -o '\"type\":\"systemd-tpm2\"'", stdout_contains = "from the configuration\n\"type\":\"systemd-tpm2\"" },
+  # Imported again on a second boot, as a machine that was switched off without exporting.
+  { run = "echo here > /home/demo/file; sync" },
+  { boot_installed = true },
+  { run = "cat /home/demo/file; test -z \"$(systemctl --failed --no-legend)\" && echo none failed", stdout_contains = "here\nnone failed" },
+]
+timeout_secs = 1800

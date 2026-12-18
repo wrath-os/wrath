@@ -4,3 +4,6 @@ packages = ["cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmo
 [system]
 hostname = "wrath-installer"
 console_autologin = "root"
+
+[zfs]
+enable = true

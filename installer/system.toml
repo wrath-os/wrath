@@ -17,6 +17,9 @@ packages = ["cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmo
 hostname = "wrath-installer"
 console_autologin = "root"
 
+[zfs]
+enable = true
+
 [networking.wireless]
 enable = true
 
