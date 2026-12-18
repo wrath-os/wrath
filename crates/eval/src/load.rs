@@ -364,10 +364,12 @@ impl Loader<'_> {
         let Some((name, name_at)) = include.source else {
             return;
         };
+        // Grapes is always there, declared or not, as the set modules come from.
         let Some(url) = self
             .declared
             .get(&name)
             .map(|declared| declared.url.clone())
+            .or_else(|| (name == "grapes").then(|| GRAPES_URL.to_owned()))
         else {
             let note = did_you_mean(&name, self.declared.keys()).unwrap_or_else(|| {
                 format!("help: declare it with `[sources.{name}]` and the `url` it follows")

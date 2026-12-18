@@ -5,10 +5,10 @@ config = "scenarios/fixtures/native-hardware"
 store = "wrath"
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
-  { apply_config = "scenarios/fixtures/native-hardware-desktop", exit = 1 },
-  { run = "m=$(grep -l 'grapes:framework-desktop' /wrath/store/*/etc/wrath/model.json | head -1); echo ${m%/etc/wrath/model.json} > /tmp/desktop; wrath apply -y $(cat /tmp/desktop) 2>&1; echo exit $?", stdout_contains = "this machine isn't the hardware `grapes:framework-desktop`" },
-  { run = "wrath apply -y $(cat /tmp/desktop) 2>&1 | grep -E 'system.vendor|ignore-hardware'", stdout_contains = "system.vendor: the profile wants Framework, this machine has QEMU" },
-  { run = "wrath apply -y --ignore-hardware $(cat /tmp/desktop) 2>&1 | grep -c \"isn't the hardware\"; grep -q framework-desktop /run/system/etc/wrath/model.json && echo switched", stdout_contains = "1\nswitched" },
+  { apply_config = "scenarios/fixtures/native-hardware-big", exit = 1 },
+  { run = "m=$(grep -l big-server /wrath/store/*/etc/wrath/model.json | head -1); echo ${m%/etc/wrath/model.json} > /tmp/big; wrath apply -y $(cat /tmp/big) 2>&1; echo exit $?", stdout_contains = "this machine isn't the hardware `big-server`" },
+  { run = "wrath apply -y $(cat /tmp/big) 2>&1 | grep -E 'visible_bytes|ignore-hardware'", stdout_contains = "memory.visible_bytes: the profile wants at least 1T, this machine has" },
+  { run = "wrath apply -y --ignore-hardware $(cat /tmp/big) 2>&1 | grep -c \"isn't the hardware\"; grep -q big-server /run/system/etc/wrath/model.json && echo switched", stdout_contains = "1\nswitched" },
   { apply_config = "scenarios/fixtures/native-hardware" },
   { run = "grep -q grapes:qemu /run/system/etc/wrath/model.json && echo qemu", stdout_contains = "qemu" },
 ]

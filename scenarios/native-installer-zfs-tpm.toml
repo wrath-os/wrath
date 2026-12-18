@@ -1,5 +1,5 @@
 title = "the generic installer puts the root on ZFS, on a disk the TPM unlocks at boot"
-notes = "The same installer as native-installer, with a configuration that wants ZFS. The installed machine boots without a passphrase, so the TPM unlocked the disk before the pool was imported."
+notes = "The same installer as native-installer, with a configuration that wants ZFS and names no hardware, so install makes a profile from what the machine has: grapes' qemu, and its CPU's make. The cache has what either make needs. The installed machine boots without a passphrase, so the TPM unlocked the disk before the pool was imported."
 
 [vm]
 config = "scenarios/fixtures/native-installer"
@@ -10,11 +10,15 @@ blank_disks = ["8G"]
 wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { cache_build = "scenarios/fixtures/native-install-zfs" },
+  { cache_build = "scenarios/fixtures/native-install-zfs-amd" },
+  { cache_build = "scenarios/fixtures/native-install-zfs-intel" },
+  { run = "wrath --source grapes=/run/system/grapes status --inventory --profile", stdout_contains = "{ path = \"hardware/qemu.toml\", source = \"grapes\" },\n]\n\n[matches]\nsystem = { vendor = \"QEMU\"" },
   { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-install-zfs /srv/m/box && printf 'correct horse' > /tmp/passphrase && wrath --source grapes=/run/system/grapes install -C path:/srv/m//box --disk /dev/vdb --passphrase-file /tmp/passphrase --test -y 2>&1; echo exit=$?", stdout_contains = "exit=0" },
   # No passphrase: the boot only gets this far if the TPM unlocked the disk.
   { boot_installed = true },
   { run = "findmnt -no FSTYPE,SOURCE /; findmnt -no FSTYPE,SOURCE /home; zpool list -H -o name,health rpool; zpool status rpool | grep -o 'main0-system'", stdout_contains = "zfs rpool/root\nzfs rpool/home\nrpool\tONLINE\nmain0-system" },
   { run = "cat /home/demo/.config/app/settings; cryptsetup token export --token-id 0 /dev/disk/by-partlabel/main0-system | tr -d ' ' | grep -o '\"type\":\"systemd-tpm2\"'", stdout_contains = "from the configuration\n\"type\":\"systemd-tpm2\"" },
+  { run = "grep hardware /var/lib/wrath/machine.toml; grep -c 'hardware/qemu.toml' /etc/wrath/hardware/this-machine.toml; grep -q '\"this-machine\"' /run/system/etc/wrath/model.json && echo in the model", stdout_contains = "hardware = \"this-machine\"\n1\nin the model" },
   # Imported again on a second boot, as a machine that was switched off without exporting.
   { run = "echo here > /home/demo/file; sync" },
   { boot_installed = true },

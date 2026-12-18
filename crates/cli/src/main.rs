@@ -153,6 +153,10 @@ enum Command {
         /// Show the machine's hardware instead: everything it can tell about itself
         #[arg(long)]
         inventory: bool,
+        /// With `--inventory`, a hardware profile for this machine, made from what grapes has for
+        /// its parts, for `hardware/NAME.toml`
+        #[arg(long, requires = "inventory")]
+        profile: bool,
     },
     /// Show what would change going to the configuration from the running system
     Plan {
@@ -963,7 +967,16 @@ fn run() -> ExitCode {
                 None => Ok(ExitCode::FAILURE),
             })
         }
-        Command::Status { inventory: true } => {
+        Command::Status {
+            inventory: true,
+            profile: true,
+        } => places::grapes().and_then(|grapes| {
+            print!("{}", hardware::profile(&hardware::inventory(), &grapes)?);
+            Ok(ExitCode::SUCCESS)
+        }),
+        Command::Status {
+            inventory: true, ..
+        } => {
             let report = hardware::inventory();
             if json {
                 print_serde(&report)
@@ -1260,10 +1273,17 @@ fn run() -> ExitCode {
             release,
             ..
         } => machine().and_then(|config| {
+            let system = system.or_else(|| fs::read_link(Path::new("/").join(INSTALL)).ok());
+            // A configuration that doesn't say what hardware it's for gets a profile of what
+            // this machine has, unless what's installed is built already.
+            let config = if system.is_none() && !names_hardware(&config) {
+                with_made_profile(&config, name.as_deref())?
+            } else {
+                config
+            };
             if release && !release::follow::chosen() {
                 return Err("`--release` installs from a URL; give it with `-C URL`".to_owned());
             }
-            let system = system.or_else(|| fs::read_link(Path::new("/").join(INSTALL)).ok());
             // A system built already is installed as it is, with the disks its own model
             // describes: nothing to evaluate, lock or build, as on an image, and no grapes needed.
             let model = match &system {
@@ -1296,7 +1316,7 @@ fn run() -> ExitCode {
                     disks: install::disks(&disks),
                     name: name.as_deref(),
                     role: given_role(),
-                    hardware: HARDWARE.get().and_then(Option::as_deref),
+                    hardware: given_hardware(),
                     passphrase: passphrase_file.as_deref(),
                     identity: identity.as_deref(),
                     key_passphrase: key_passphrase_file.as_deref(),
@@ -1495,6 +1515,8 @@ static MACHINE_ROLE: OnceLock<Option<String>> = OnceLock::new();
 static IGNORE_HARDWARE: OnceLock<()> = OnceLock::new();
 /// The hardware profile given with `--hardware`, set once when the command line is read.
 static HARDWARE: OnceLock<Option<String>> = OnceLock::new();
+/// The hardware profile install made for this machine, when the configuration names none.
+static MADE_HARDWARE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Which configuration `--home` or `--system` asked for, when one did.
 static WANTED: OnceLock<Wanted> = OnceLock::new();
@@ -1551,16 +1573,20 @@ fn machine_role(config: &Path) -> Option<String> {
     Some(role)
 }
 
-/// The hardware profile to evaluate `config` for: the one given with `--hardware`, or else, for
-/// a configuration with roles, this machine's as it was installed or `machines.toml` lists it,
-/// unless `--role` asks for another kind of machine. A configuration with one kind of machine
-/// names it in `system.toml`.
+/// The hardware profile given with `--hardware`, or else the one install made.
+fn given_hardware() -> Option<&'static str> {
+    let set = |hardware: &'static OnceLock<Option<String>>| hardware.get()?.as_deref();
+    set(&HARDWARE).or_else(|| set(&MADE_HARDWARE))
+}
+
+/// The hardware profile to evaluate `config` for: the one given with `--hardware` or made at
+/// install, or else this machine's as it was installed or `machines.toml` lists it, unless
+/// `--role` asks for another kind of machine. A profile `system.toml` names comes before this
+/// machine's, and this machine's only counts when `config` has it, so another configuration
+/// evaluated here isn't taken for this machine's.
 pub(crate) fn hardware(config: &Path) -> Option<String> {
-    if let Some(given) = HARDWARE.get().and_then(Option::as_deref) {
+    if let Some(given) = given_hardware() {
         return Some(given.to_owned());
-    }
-    if !matches!(all_roles(config).as_deref(), Ok([_, _, ..])) {
-        return None;
     }
     let given = machine::Given::read(Path::new(machine::MACHINE_FILE)).unwrap_or_default();
     let listed = machine::name(&given).and_then(|name| machine::listed(config, &name));
@@ -1568,7 +1594,67 @@ pub(crate) fn hardware(config: &Path) -> Option<String> {
     if given_role().is_some_and(|role| ours.as_deref() != Some(role)) {
         return None;
     }
-    machine::hardware(&given, listed.as_ref())
+    let name = machine::hardware(&given, listed.as_ref())?;
+    let has = name.starts_with("grapes:") || config.join(format!("hardware/{name}.toml")).is_file();
+    if !has && listed.is_none() {
+        style::warning(&format!(
+            "this machine was installed as the hardware `{name}`, which {} doesn't have; add \
+             `hardware/{name}.toml` from /etc/wrath to it",
+            config.display()
+        ));
+    }
+    (has || listed.is_some()).then_some(name)
+}
+
+/// Whether `config` names the hardware it's for, in its starting file or for this machine.
+fn names_hardware(config: &Path) -> bool {
+    let fs = wrath_eval::DirFs::new(config);
+    let starting = wrath_eval::starting_file(&fs, role(config)).ok();
+    let text = starting
+        .and_then(|path| wrath_eval::ConfigFs::read(&fs, &path).ok())
+        .unwrap_or_default();
+    let named = text
+        .parse::<toml_edit::DocumentMut>()
+        .ok()
+        .is_some_and(|doc| {
+            doc.get("machine")
+                .and_then(|machine| machine.get(wrath_eval::HARDWARE))
+                .is_some()
+        });
+    named || hardware(config).is_some()
+}
+
+/// A copy of `config` with a hardware profile for this machine, made from what grapes has for its
+/// parts, for install to build with and copy to the machine.
+fn with_made_profile(config: &Path, name: Option<&str>) -> Result<PathBuf, String> {
+    let name = name.unwrap_or("this-machine");
+    let copy = std::env::temp_dir().join(format!("wrath-install-{}", std::process::id()));
+    let copied = std::process::Command::new("cp")
+        .arg("-rT")
+        .arg(config)
+        .arg(&copy)
+        .status();
+    if !copied.is_ok_and(|status| status.success()) {
+        return Err(format!(
+            "cannot copy {} to {}",
+            config.display(),
+            copy.display()
+        ));
+    }
+    let file = copy.join(format!("hardware/{name}.toml"));
+    if !file.exists() {
+        let profile = hardware::profile(&hardware::inventory(), &places::grapes()?)?;
+        std::fs::create_dir_all(copy.join("hardware")).map_err(|e| e.to_string())?;
+        wrath_build::whole::write(&file, profile)
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    style::note(&format!(
+        "the configuration names no hardware, so this machine gets `hardware/{name}.toml`, made \
+         from what it has; add it to the configuration's repository, with `hardware = \"{name}\"` \
+         under `[machine]`"
+    ));
+    MADE_HARDWARE.set(Some(name.to_owned())).expect("made once");
+    Ok(copy)
 }
 
 /// Checks this machine fits the hardware profile `model` is built for, before switching to it.
@@ -2206,12 +2292,16 @@ fn evaluates_here(command: &Command) -> bool {
         Command::Apply { host, system, .. } | Command::Try { host, system, .. } => {
             host.is_none() && system.is_none()
         }
-        Command::Status { inventory: false }
+        Command::Status {
+            inventory: false, ..
+        }
         | Command::Build { .. }
         | Command::Check
         | Command::Options { .. }
         | Command::Why { .. } => true,
-        Command::Status { inventory: true }
+        Command::Status {
+            inventory: true, ..
+        }
         | Command::Keep
         | Command::History { .. }
         | Command::Clean { .. }

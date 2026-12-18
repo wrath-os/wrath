@@ -61,7 +61,8 @@ What a machine is can be kept apart from what it does, in a hardware profile: a 
 `hardware/` that sets the `hardware`, `kernel` and `boot` options a kind of machine needs, and says
 in `[matches]` which machines it fits. A machine names its profile with `hardware` under
 `[machine]` in `system.toml`, or in its entry in `machines.toml` when the configuration has roles.
-grapes has profiles of its own, named like `grapes:framework-desktop`.
+grapes has profiles for kinds of parts, named like `grapes:amd-cpu` or `grapes:nvidia-gpu`, which
+a profile can include.
 
 ```toml
 # hardware/gpu-server.toml
@@ -90,6 +91,25 @@ setting anything other than hardware options in one is an error.
 condition it misses and where it's written; `--ignore-hardware` switches anyway. `plan` says
 whether it fits, and `--hardware NAME` builds or plans for another profile, as `--role` does for
 another role.
+
+A configuration that names no hardware gets a profile at install, made from what the machine has:
+it includes each of grapes' profiles the machine fits, and matches the machine's make, model and
+CPU make. Install writes it to `hardware/this-machine.toml` (or the machine's name) in the copy it
+installs, and says to add it to the configuration's repository. `wrath status --inventory
+--profile` prints the same profile for a machine that's already running.
+
+```toml
+# hardware/this-machine.toml
+include = [
+  { path = "hardware/amd-cpu.toml", source = "grapes" },
+  { path = "hardware/amd-gpu.toml", source = "grapes" },
+  { path = "hardware/wifi.toml", source = "grapes" },
+]
+
+[matches]
+system = { vendor = "Framework", model = "Laptop 13 (AMD Ryzen 7040Series)" }
+cpus = { vendor = "amd" }
+```
 
 ## Time, language and keyboard
 

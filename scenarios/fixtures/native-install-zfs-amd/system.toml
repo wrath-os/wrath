@@ -1,0 +1,25 @@
+# native-install-zfs as made for a QEMU machine with an AMD CPU, so the cache has what it needs.
+[machine]
+hardware = "grapes:amd-cpu"
+
+[system]
+hostname = "z-02"
+
+[users.demo.files."~/.config/app/settings"]
+text = "from the configuration\n"
+
+[disks.main]
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.rpool]
+format = "zfs"
+on = ["main.system"]
+subvolumes.root = { mount = "/" }
+subvolumes.home = { mount = "/home" }
+
+[zfs]
+pools = ["rpool"]
+
+[unlock]
+tpm2 = true

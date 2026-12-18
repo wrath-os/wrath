@@ -1,6 +1,8 @@
-//! `wrath status --inventory`: the machine's hardware inventory, in a few lines or as JSON.
+//! `wrath status --inventory`: the machine's hardware inventory, in a few lines or as JSON, and a
+//! hardware profile made from it.
 
 use std::fmt::Write;
+use std::path::Path;
 
 use serde_json::Value;
 
@@ -58,6 +60,63 @@ pub fn describe(report: &Value) -> String {
         );
     }
     out
+}
+
+/// A hardware profile for the machine `report` describes. It includes each profile in `grapes`
+/// whose `[matches]` the machine fits, such as `amd-cpu`, and matches what it has to stay for
+/// this one to fit: its make and model, and its CPUs' make. A profile with no `[matches]` fits
+/// any machine, so it's left out.
+pub fn profile(report: &Value, grapes: &Path) -> Result<String, String> {
+    let dir = grapes.join("hardware");
+    let mut names: Vec<String> = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".toml"))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    names.sort();
+    let mut included = Vec::new();
+    for name in names {
+        let path = dir.join(&name);
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let matches = wrath_eval::profile_matches(&format!("grapes:hardware/{name}"), &text)?;
+        if !matches.is_empty() && wrath_inventory::matching::misses(report, &matches).is_empty() {
+            included.push(name);
+        }
+    }
+    let quoted = |text: &str| serde_json::to_string(text).expect("a string is JSON");
+    let mut out = String::from(
+        "# This machine's hardware, as wrath found it: what grapes has for its parts, and what the\n\
+         # machine has to stay for this profile to fit it. Change it as you like.\n",
+    );
+    if !included.is_empty() {
+        out.push_str("include = [\n");
+        for name in &included {
+            let path = quoted(&format!("hardware/{name}"));
+            let _ = writeln!(out, "  {{ path = {path}, source = \"grapes\" }},");
+        }
+        out.push_str("]\n");
+    }
+    let system: Vec<String> = ["vendor", "model"]
+        .iter()
+        .filter_map(|key| Some(format!("{key} = {}", quoted(text(&report["system"][key])?))))
+        .collect();
+    let cpu = array(&report["cpus"])
+        .first()
+        .and_then(|cpu| text(&cpu["vendor"]));
+    if !system.is_empty() || cpu.is_some() {
+        out.push_str("\n[matches]\n");
+    }
+    if !system.is_empty() {
+        let _ = writeln!(out, "system = {{ {} }}", system.join(", "));
+    }
+    if let Some(vendor) = cpu {
+        let _ = writeln!(out, "cpus = {{ vendor = {} }}", quoted(vendor));
+    }
+    Ok(out)
 }
 
 fn array(value: &Value) -> &[Value] {
@@ -237,6 +296,51 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_profile_includes_what_grapes_has_for_the_machines_parts_and_matches_its_make() {
+        let grapes = tempfile::tempdir().unwrap();
+        let dir = grapes.path().join("hardware");
+        std::fs::create_dir(&dir).unwrap();
+        let profile_of = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+        };
+        profile_of("amd-cpu.toml", "[matches]\ncpus = { vendor = \"amd\" }\n");
+        profile_of(
+            "nvidia-gpu.toml",
+            "[matches]\ngpus = { vendor = \"nvidia\" }\n",
+        );
+        profile_of("wifi.toml", "[matches]\ninterfaces = { kind = \"wifi\" }\n");
+        profile_of("anything.toml", "[kernel]\nmodules = [\"dummy\"]\n");
+        let report = json!({
+            "system": { "vendor": "Framework", "model": "Laptop 13 \"AMD\"" },
+            "cpus": [{ "vendor": "amd" }],
+            "gpus": [{ "vendor": "amd" }],
+            "interfaces": [{ "kind": "ethernet" }, { "kind": "wifi" }],
+        });
+
+        assert_eq!(
+            profile(&report, grapes.path()).unwrap(),
+            "# This machine's hardware, as wrath found it: what grapes has for its parts, and what \
+             the\n# machine has to stay for this profile to fit it. Change it as you like.\n\
+             include = [\n  { path = \"hardware/amd-cpu.toml\", source = \"grapes\" },\n  \
+             { path = \"hardware/wifi.toml\", source = \"grapes\" },\n]\n\n[matches]\n\
+             system = { vendor = \"Framework\", model = \"Laptop 13 \\\"AMD\\\"\" }\n\
+             cpus = { vendor = \"amd\" }\n"
+        );
+
+        profile_of("broken.toml", "[matches]\ndisks = { health = 1 }\n");
+        let error = profile(&report, grapes.path()).unwrap_err();
+        assert!(
+            error.contains("a profile can't match `disks.health`"),
+            "{error}"
+        );
+        assert!(
+            profile(&json!({}), Path::new("/nonexistent"))
+                .unwrap()
+                .ends_with("like.\n")
+        );
+    }
 
     #[test]
     fn the_inventory_reads_as_a_line_per_part_with_what_couldnt_be_read_last() {

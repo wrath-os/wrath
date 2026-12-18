@@ -225,3 +225,26 @@ fn error_a_profile_matches_what_changes_on_its_own_or_writes_it_wrong() {
       = help: did you mean `vendor`?
     "#);
 }
+
+#[test]
+fn a_profile_includes_grapes_profiles_without_declaring_grapes() {
+    let grapes = MemFs::new([(
+        "hardware/amd-cpu.toml",
+        "[matches]\ncpus = { vendor = \"amd\" }\n[kernel]\nmodules = [\"amd\"]\n",
+    )]);
+    let config = MemFs::new([
+        (
+            "system.toml",
+            "[machine]\nhardware = \"box\"\n[system]\nhostname = \"box\"\n",
+        ),
+        (
+            "hardware/box.toml",
+            "include = [{ path = \"hardware/amd-cpu.toml\", source = \"grapes\" }]\n",
+        ),
+    ])
+    .with_source("grapes", grapes);
+    let evaluation = eval_fs(&config).unwrap();
+
+    assert_eq!(names(evaluation.get("kernel.modules")), ["amd"]);
+    assert_eq!(evaluation.hardware().unwrap().matches.len(), 1);
+}

@@ -1,6 +1,7 @@
 # 0068: Hardware profiles
 
-Status: accepted, 2026-12-18.
+Status: accepted, 2026-12-18. Amended the same day: install makes a profile from the inventory
+when the configuration names none, in place of picking one (see Install makes a profile).
 
 ## Context
 
@@ -101,14 +102,29 @@ fields of the inventory under the same rules.
 Never while evaluating. The build depends on the profile named in the configuration and on
 nothing the machine detects.
 
-- `wrath install` reads the inventory and picks the profile that fits, among those the
-  configuration has. If several fit it asks, or refuses with `--yes`, as with disks. If none
-  fits it says what each profile wanted and the machine had.
+- `wrath install` checks the machine against the profile the configuration names, or makes one
+  when it names none (see Install makes a profile).
 - `apply`, `try` and the upgrade timer check the machine against its profile before switching,
   as they check requirements. A machine that no longer fits (a disk swapped for another kind, a
   missing GPU) is refused, with the condition and what the inventory said. `--ignore-hardware`
   switches anyway, for the time it takes to fix the profile.
 - `wrath plan` says when the machine doesn't fit, beside what it would change.
+
+### Install makes a profile
+
+A profile for every model doesn't scale, and an installer has to work on any machine. When the
+configuration names no hardware, install makes a profile from the inventory: it includes every
+profile in grapes whose `[matches]` the machine fits, and matches the machine's make, model and
+CPU make. Grapes' profiles are small and about parts (`amd-cpu`, `intel-gpu`, `nvidia-gpu`,
+`wifi`, `qemu`), so they combine. Install builds with the made profile, copies it to the machine
+with the configuration and records it there, and asks for it to be committed. A profile with no
+`[matches]` fits anything, so it's never included this way. `wrath status --inventory --profile`
+makes the same file for a machine that was installed without one.
+
+This still keeps the rule above: the profile is made once, written down, and the build depends on
+the file. Nothing is chosen while evaluating.
+
+Curated profiles of whole models stay for quirks that parts can't express.
 
 ### Interfaces by role
 
@@ -120,16 +136,16 @@ is a machine value, never part of a profile.
 ### Where profiles come from
 
 A configuration's own `hardware/` first. Grapes ships profiles for hardware many people have, such
-as the Framework machines, the test VM and a plain server, and a configuration names one of those
-as `grapes:framework-desktop`. A plain name is always the configuration's own file, so it's
+as common CPUs, GPUs and wifi, and the test VM, and a configuration names one of those as
+`grapes:amd-cpu`. A plain name is always the configuration's own file, so it's
 clear which one a machine gets. Copying one into `hardware/` and changing it is how to depart from
 it.
 
 ### What the Framework's configuration loses
 
-Its kernel line, firmware, microcode, kernel arguments and quirks move to
-`grapes:framework-desktop`. Its configuration keeps the desktop, the user and their programs, and
-names the profile.
+Its kernel line, firmware, microcode, kernel arguments and quirks move to a profile in its own
+`hardware/`, which includes grapes' `amd-cpu`, `amd-gpu` and `wifi`. Its configuration keeps the
+desktop, the user and their programs, and names the profile.
 
 ## Rejected
 

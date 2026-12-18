@@ -26,6 +26,7 @@ wrath status [OPTIONS]
 ```
 
 - `--inventory`: Show the machine's hardware instead: everything it can tell about itself
+- `--profile`: With `--inventory`, a hardware profile for this machine, made from what grapes has for its parts, for `hardware/NAME.toml`
 
 ## `wrath plan`
 

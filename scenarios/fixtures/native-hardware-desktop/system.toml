@@ -1,6 +1,0 @@
-# The same machine, said to be a Framework Desktop, which it isn't.
-[machine]
-hardware = "grapes:framework-desktop"
-
-[system]
-hostname = "hardware"

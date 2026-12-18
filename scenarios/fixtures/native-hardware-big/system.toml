@@ -1,0 +1,6 @@
+# The same machine, said to be a big server, which it isn't.
+[machine]
+hardware = "big-server"
+
+[system]
+hostname = "hardware"

@@ -39,6 +39,29 @@ pub(crate) fn read_matches(
     reader.conditions(FIELDS, &[], table, out, &|span| span, &[]);
 }
 
+/// The conditions in the `[matches]` of a profile's text, without those of what it includes,
+/// with what's wrong rendered as errors are, naming the profile as `name`.
+pub fn profile_matches(name: &str, text: &str) -> Result<Vec<Condition<()>>, String> {
+    let mut sources = crate::Sources::default();
+    let file = sources.add(name, text);
+    let table = DeTable::parse(sources.text(file)).map_err(|e| format!("{name}: {e}"))?;
+    let mut matches = Vec::new();
+    let mut diagnostics = Vec::new();
+    if let Some(DeValue::Table(table)) = table.get_ref().get(MATCHES).map(Spanned::get_ref) {
+        read_matches(table, file, &mut matches, &mut diagnostics);
+    }
+    if !diagnostics.is_empty() {
+        return Err(crate::render(&diagnostics, &sources));
+    }
+    let matches = matches.into_iter().map(|condition| Condition {
+        path: condition.path,
+        kind: condition.kind,
+        test: condition.test,
+        at: (),
+    });
+    Ok(matches.collect())
+}
+
 struct Reader<'a> {
     file: FileId,
     diagnostics: &'a mut Vec<Diagnostic>,

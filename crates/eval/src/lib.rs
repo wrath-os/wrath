@@ -52,7 +52,7 @@ pub use module::{
 };
 pub use path::OptionPath;
 pub use platform::{Platform, declared_caches, declared_source, declared_sources, platform};
-pub use profile::Hardware;
+pub use profile::{Hardware, profile_matches};
 pub use project_modules::{ModuleSet, project_modules};
 pub use requires::{Check, FACTS, Kind, Requirement};
 pub use schema::{EVERY, ListMerge, OptionSpec, Record, Schema, Type};

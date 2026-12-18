@@ -1,0 +1,6 @@
+# A server with a terabyte of memory, and a module to show it was applied.
+[matches]
+memory.visible_bytes = { at_least = "1T" }
+
+[kernel]
+modules = ["dummy"]
