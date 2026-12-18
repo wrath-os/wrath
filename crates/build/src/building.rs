@@ -301,7 +301,17 @@ pub fn check_packages(
 ) -> Result<Vec<Checked>, String> {
     unknown(ids, &crate::graph::recipe_ids(repository)?)?;
     let lab = Lab::new(work);
-    let (built, seed, mut packages) = build_some(&lab, repository, Some(ids))?;
+    let files = chain::recipe_files(repository)?;
+    let recipes = chain::names_of(&files);
+    // What the tests need is built too, though nothing checked may depend on it.
+    let check_deps: Vec<String> = chain::load_reached(&lab, repository, &recipes, ids)?
+        .into_iter()
+        .filter(|package| ids.contains(&package.id.as_str()))
+        .flat_map(|package| package.check_deps)
+        .collect();
+    let mut wanted = ids.to_vec();
+    wanted.extend(check_deps.iter().map(String::as_str));
+    let (built, seed, mut packages) = build_some(&lab, repository, Some(&wanted))?;
     // The toolchain is built before the rest and isn't among what that returns.
     let toolchain: Vec<&str> = ids
         .iter()
@@ -309,9 +319,8 @@ pub fn check_packages(
         .filter(|id| !packages.iter().any(|package| package.id == *id))
         .collect();
     if !toolchain.is_empty() {
-        let files = chain::recipe_files(repository)?;
         packages.extend(
-            chain::load_reached(&lab, repository, &chain::names_of(&files), &toolchain)?
+            chain::load_reached(&lab, repository, &recipes, &toolchain)?
                 .into_iter()
                 .filter(|package| toolchain.contains(&package.id.as_str())),
         );
