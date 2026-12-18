@@ -13,7 +13,7 @@
 
 packages = [
   "cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmontools", "hwdata", "git",
-  "openssl",
+  "openssl", "ncurses",
 ]
 
 [system]
@@ -28,3 +28,13 @@ enable = true
 
 [hardware]
 firmware = ["linux-firmware"]
+
+# What the screen says before the login.
+[files."/etc/issue"]
+text = """
+wrath installer
+
+Run `wrath install` to answer a few questions and install onto this machine, or
+`wrath install -C github:you/machines//NAME` to install a configuration you have.
+
+"""
