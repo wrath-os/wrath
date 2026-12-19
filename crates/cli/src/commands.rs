@@ -92,6 +92,27 @@ pub fn help() -> Option<String> {
     Some(text)
 }
 
+/// What `wrath WORD` says when the system has commands that start with it, such as `kube status`,
+/// and none that's only it: the commands there are.
+fn under(listed: &BTreeMap<String, Listed>, word: &str) -> Option<String> {
+    let prefix = format!("{word} ");
+    let mut under = listed
+        .iter()
+        .filter(|(name, _)| name.starts_with(&prefix))
+        .peekable();
+    under.peek()?;
+    let mut text = format!("`wrath {word}` needs one of:\n");
+    for (name, command) in under {
+        text.push_str(&format!("  wrath {name}  {}\n", command.doc));
+    }
+    Some(text.trim_end().to_owned())
+}
+
+/// Whether `args` only ask for help.
+fn is_help(args: &[String]) -> bool {
+    matches!(args, [] | [_]) && args.iter().all(|arg| arg == "--help" || arg == "-h")
+}
+
 fn running() -> PathBuf {
     fs::canonicalize("/run/system").unwrap_or_else(|_| PathBuf::from("/run/system"))
 }
@@ -102,6 +123,10 @@ pub fn run(args: &[String]) -> Result<ExitCode, String> {
     let listed = listed(&system)?;
     let Some((name, command, rest)) = find(&listed, args) else {
         let asked = args.first().map_or("", String::as_str);
+        if let Some(text) = under(&listed, asked) {
+            println!("{text}");
+            return Ok(ExitCode::from(u8::from(!is_help(&args[1..]))));
+        }
         let builtin = crate::builtin_commands();
         let firsts = listed.keys().filter_map(|name| name.split(' ').next());
         let names = builtin.iter().map(String::as_str).chain(firsts);
@@ -196,5 +221,20 @@ mod tests {
         assert_eq!((name, rest), ("unlock", &asked[1..]));
         assert!(find(&listed, &args(&["nothing"])).is_none());
         assert!(find(&listed, &[]).is_none());
+    }
+
+    #[test]
+    fn a_word_only_commands_start_with_lists_them() {
+        let mut listed = listing();
+        listed.remove("unlock");
+        let text = under(&listed, "unlock").unwrap();
+        assert!(text.contains("`wrath unlock` needs one of:"), "{text}");
+        assert!(text.contains("wrath unlock enroll"), "{text}");
+        assert!(under(&listed, "nothing").is_none());
+        assert!(under(&listed, "unlock enroll").is_none());
+        let help =
+            |words: &[&str]| is_help(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>());
+        assert!(help(&[]) && help(&["--help"]) && help(&["-h"]));
+        assert!(!help(&["bogus"]) && !help(&["--help", "x"]));
     }
 }
