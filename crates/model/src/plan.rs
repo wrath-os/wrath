@@ -88,7 +88,7 @@ pub struct Activation {
 }
 
 impl Activation {
-    fn from_changes(units: &[Change], after: &Model, files: &[Change]) -> Self {
+    fn from_changes(units: &[Change], before: &Model, after: &Model, files: &[Change]) -> Self {
         let mut activation = Self::default();
         for change in units
             .iter()
@@ -109,16 +109,8 @@ impl Activation {
                 ChangeKind::Changed => activation.restart.insert(name),
             };
         }
-        for ((unit, action), paths) in &after.triggers {
-            if files
-                .iter()
-                .any(|change| paths.contains(change.name.as_str()))
-            {
-                match action {
-                    UnitAction::Restart => activation.restart.insert(unit.clone()),
-                    UnitAction::Reload => activation.reload.insert(unit.clone()),
-                };
-            }
+        for ((unit, action), _) in fired(before, after, files) {
+            activation.trigger(unit, *action);
         }
         activation.start.retain(|unit| !is_template(unit));
         activation.stop.retain(|unit| !is_template(unit));
@@ -129,6 +121,14 @@ impl Activation {
             .reload
             .retain(|unit| !keeps_running(after, unit) && !activation.restart.contains(unit));
         activation
+    }
+
+    /// Restarts or reloads `unit`, as a file it reads changing asks.
+    pub fn trigger(&mut self, unit: &str, action: UnitAction) {
+        match action {
+            UnitAction::Restart => self.restart.insert(unit.to_owned()),
+            UnitAction::Reload => self.reload.insert(unit.to_owned()),
+        };
     }
 
     /// Restarts `units` too, such as those whose programs changed though their files didn't,
@@ -450,14 +450,14 @@ pub fn plan(before: &Model, after: &Model) -> Plan {
         }
     }
     units.extend(restarts(before, after, &files, &secrets));
-    let activation = Activation::from_changes(&units, after, &files);
+    let activation = Activation::from_changes(&units, before, after, &files);
     // A unit the plan has already starts, stops or restarts, which a reload adds nothing to. A
     // system from nothing starts everything, so nothing in it restarts.
     let fresh = before.files.is_empty() && before.units.is_empty();
     if !fresh {
         let shown: BTreeSet<String> = units.iter().map(|unit| unit.name.clone()).collect();
         units.extend(
-            triggered(after, &files)
+            triggered(before, after, &files)
                 .into_iter()
                 .filter(|unit| !shown.contains(&unit.name)),
         );
@@ -587,22 +587,46 @@ fn secret_details(before: Option<&Secret>, after: Option<&Secret>) -> Vec<String
     details
 }
 
+/// The services the system provides that act because files they read changed, with those files.
+/// A removed file counts for a service that read it before, such as networkd once a `.network`
+/// file is gone, as long as the system still has that service.
+fn fired<'a>(
+    before: &'a Model,
+    after: &'a Model,
+    files: &'a [Change],
+) -> Vec<(&'a (String, UnitAction), Vec<&'a str>)> {
+    let read = |model: &'a Model, trigger, path: &str| {
+        model
+            .triggers
+            .get(trigger)
+            .is_some_and(|paths| paths.contains(path))
+    };
+    after
+        .triggers
+        .keys()
+        .map(|trigger| {
+            let changed = files.iter().filter(|change| {
+                read(after, trigger, &change.name)
+                    || change.kind == ChangeKind::Removed && read(before, trigger, &change.name)
+            });
+            (
+                trigger,
+                changed.map(|change| change.name.as_str()).collect(),
+            )
+        })
+        .filter(|(_, changed): &(_, Vec<&str>)| !changed.is_empty())
+        .collect()
+}
+
 /// Services the system provides that reload or restart because a file they read changed.
-fn triggered(after: &Model, files: &[Change]) -> Vec<Change> {
+fn triggered(before: &Model, after: &Model, files: &[Change]) -> Vec<Change> {
     let mut services: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for ((unit, action), paths) in &after.triggers {
-        let changed: Vec<&str> = files
-            .iter()
-            .map(|change| change.name.as_str())
-            .filter(|path| paths.contains(*path))
-            .collect();
-        if !changed.is_empty() {
-            services.entry(unit).or_default().push(format!(
-                "{}: {} changed",
-                action.verb(),
-                changed.join(", ")
-            ));
-        }
+    for ((unit, action), changed) in fired(before, after, files) {
+        services.entry(unit).or_default().push(format!(
+            "{}: {} changed",
+            action.verb(),
+            changed.join(", ")
+        ));
     }
     services
         .into_iter()

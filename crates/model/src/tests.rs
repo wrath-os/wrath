@@ -1513,3 +1513,53 @@ fn a_guard_shows_in_the_plan_and_reads_back_from_the_model() {
     // A model without guards doesn't say so, and keeps its hash.
     assert!(!before.canonical().contains("guards"));
 }
+
+#[test]
+fn removing_a_file_a_service_reads_reloads_it() {
+    let file = File {
+        mode: 0o644,
+        text: "[Match]\nName=eth0\n".into(),
+    };
+    let networkd = ("systemd-networkd.service".to_owned(), UnitAction::Reload);
+    let mut before = Model::default();
+    before
+        .files
+        .insert("/etc/systemd/network/50-nat.network".into(), file.clone());
+    before
+        .files
+        .insert("/etc/systemd/network/50-lan.network".into(), file);
+    before.triggers.insert(
+        networkd.clone(),
+        [
+            "/etc/systemd/network/50-lan.network".into(),
+            "/etc/systemd/network/50-nat.network".into(),
+        ]
+        .into(),
+    );
+    let mut after = before.clone();
+    after.files.remove("/etc/systemd/network/50-nat.network");
+    after.triggers.insert(
+        networkd,
+        ["/etc/systemd/network/50-lan.network".into()].into(),
+    );
+
+    let plan = plan(&before, &after);
+    assert!(plan.activation.reload.contains("systemd-networkd.service"));
+    let shown = plan
+        .units
+        .iter()
+        .find(|unit| unit.name == "systemd-networkd.service");
+    assert_eq!(
+        shown.map(|unit| unit.details.clone()),
+        Some(vec![
+            "reloads: /etc/systemd/network/50-nat.network changed".to_owned()
+        ])
+    );
+
+    after.triggers.clear();
+    let plan = super::plan(&before, &after);
+    assert!(
+        plan.activation.reload.is_empty(),
+        "a service the system no longer has isn't"
+    );
+}
