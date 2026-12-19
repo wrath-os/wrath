@@ -4,3 +4,8 @@ hostname = "native-password"
 [users.demo]
 initial_hashed_password = '$6$usrviewtest$1G/1FRdSrD06fzcApcxrWgVXhg9zqoBTuc2mUR8gxtOUwqkBuowz2BADCVvug0IO.9bN4RWxsMA0D2fqtKhzk0'
 extra_groups = ["wheel"]
+
+# A password typed for sudo counts in every session of the same user for ten minutes.
+[security.sudo]
+minutes = 10
+per_terminal = false
