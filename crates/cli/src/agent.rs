@@ -855,10 +855,12 @@ impl Agent {
         if operation::read(&self.root, id).is_none() {
             return Err(format!("there's no operation {id}"));
         }
+        // What the operation's own programs print, without systemd's lines about its unit, which
+        // repeat the whole command it runs.
         let mut journal = self.systemd("journalctl");
         journal
-            .args(["--follow", "--output=cat", "--lines=all", "--unit"])
-            .arg(operation::unit(id))
+            .args(["--follow", "--output=cat", "--lines=all"])
+            .arg(format!("_SYSTEMD_UNIT={}", operation::unit(id)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -1588,7 +1590,9 @@ pub(crate) mod tests {
              sed -i \"s/\\\"state\\\":\\\"running\\\"/\\\"state\\\":\\\"$state\\\",\\\"exit\\\":$status/\" \
              {root}/wrath/operations/$id.json\n"
         );
-        let journal = format!("#!/bin/sh\nfor arg; do unit=$arg; done\ncat {root}/journal-$unit\n");
+        let journal = format!(
+            "#!/bin/sh\nfor arg; do unit=${{arg#_SYSTEMD_UNIT=}}; done\ncat {root}/journal-$unit\n"
+        );
         let systemctl = "#!/bin/sh\ncase $1 in\n\
             list-units) echo '[{\"unit\":\"broken.service\",\"active\":\"failed\"}]';;\n\
             status) echo \"status of $*\"; exit 3;;\nesac\n"
