@@ -393,15 +393,13 @@ impl Remote {
         self.operate(apply_request(&system, how), &mut |line| self.say(line))
     }
 
-    /// Runs the running system's `wrath` with `args` on the machine as root, as `keep` and
-    /// `rollback`.
-    pub fn wrath_as_root(&self, args: &str) -> Result<(), String> {
-        let request = json!({ "verb": args });
-        if matches!(args, "keep" | "rollback") {
-            self.operate(request, &mut |line| self.say(line))
-        } else {
-            self.call(&request).map(drop)
+    /// `keep` or `rollback` on the machine, back to `generation` when one is given.
+    pub fn roll_back_or_keep(&self, verb: &str, generation: Option<u32>) -> Result<(), String> {
+        let mut request = json!({ "verb": verb });
+        if let Some(generation) = generation {
+            request["generation"] = json!(generation);
         }
+        self.operate(request, &mut |line| self.say(line))
     }
 
     /// Runs a command a module adds on the machine: `words` are its name and then its arguments,
@@ -835,18 +833,26 @@ mod tests {
         assert_eq!(remote.running_built_from().unwrap(), None);
         assert!(remote.unfinished().unwrap().is_none());
         remote.reach().unwrap();
-        assert_eq!(remote.wrath_as_root("keep"), Ok(()));
+        assert_eq!(remote.roll_back_or_keep("keep", None), Ok(()));
+    }
+
+    #[test]
+    fn another_machine_goes_back_to_the_generation_asked_for() {
+        let (root, remote) = reached(0);
+        assert_eq!(remote.roll_back_or_keep("rollback", Some(3)), Ok(()));
+        let ran = std::fs::read_to_string(root.path().join("systemd-run.log")).unwrap();
+        assert!(ran.contains("rollback 3"), "{ran}");
     }
 
     #[test]
     fn what_fails_through_the_agent_says_which_machine_it_failed_on() {
         let (_root, remote) = reached(1);
         assert_eq!(
-            remote.wrath_as_root("rollback"),
+            remote.roll_back_or_keep("rollback", None),
             Err("`rollback` on w-01@here failed".into())
         );
         assert_eq!(
-            remote.wrath_as_root("shell"),
+            remote.call(&json!({ "verb": "shell" })).map(drop),
             Err("w-01@here: there's no verb `shell`".into())
         );
     }

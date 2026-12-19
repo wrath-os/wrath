@@ -54,7 +54,7 @@ impl Machine<'_> {
     fn keep(&self) -> Result<(), String> {
         match self {
             Self::Here => generations::keep().map(drop),
-            Self::Remote(remote) => remote.wrath_as_root("keep"),
+            Self::Remote(remote) => remote.roll_back_or_keep("keep", None),
         }
     }
 
@@ -62,7 +62,7 @@ impl Machine<'_> {
     fn end(&self) -> Result<(), String> {
         match self {
             Self::Here => generations::rollback(None).map(drop),
-            Self::Remote(remote) => remote.wrath_as_root("rollback"),
+            Self::Remote(remote) => remote.roll_back_or_keep("rollback", None),
         }
     }
 }

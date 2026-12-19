@@ -80,6 +80,8 @@ Keep the system being tried as the current generation
 wrath keep [OPTIONS]
 ```
 
+- `--host <NAME>`: Keep what another machine tries, reached through starmole or `ssh NAME`
+
 ## `wrath build`
 
 Build the configuration's system, or the packages you name, and print where each is; `--role` builds another of the configuration's roles
@@ -128,6 +130,7 @@ wrath rollback [OPTIONS] [N]
 ```
 
 - `[N]`: The generation, as `wrath history` numbers it
+- `--host <NAME>`: Switch another machine back, reached through starmole or `ssh NAME`
 
 ## `wrath run`
 

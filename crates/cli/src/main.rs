@@ -222,7 +222,11 @@ enum Command {
         ignore_hardware: bool,
     },
     /// Keep the system being tried as the current generation
-    Keep,
+    Keep {
+        /// Keep what another machine tries, reached through starmole or `ssh NAME`
+        #[arg(long, value_name = "NAME")]
+        host: Option<String>,
+    },
     /// Build the configuration's system, or the packages you name, and print where each is;
     /// `--role` builds another of the configuration's roles
     Build {
@@ -281,6 +285,9 @@ enum Command {
         /// The generation, as `wrath history` numbers it
         #[arg(value_name = "N")]
         generation: Option<u32>,
+        /// Switch another machine back, reached through starmole or `ssh NAME`
+        #[arg(long, value_name = "NAME")]
+        host: Option<String>,
     },
     /// Run a package's program without installing it
     Run {
@@ -1006,9 +1013,10 @@ fn run() -> ExitCode {
         Command::History { generations } if on_home && generations.is_empty() => {
             machine().and_then(|config| home::history(&config))
         }
-        Command::Rollback { generation } if on_home => {
-            machine().and_then(|config| home::rollback(&config, generation))
-        }
+        Command::Rollback {
+            generation,
+            host: None,
+        } if on_home => machine().and_then(|config| home::rollback(&config, generation)),
         // Stays offline: what the newest commit would change is for `plan`.
         Command::Status { .. } if let Some(follows) = &follows => {
             generations::warn_degraded();
@@ -1104,7 +1112,10 @@ fn run() -> ExitCode {
                 None => switch(system, how, yes, &machine, &modules),
             }
         }),
-        Command::Keep => generations::keep(),
+        Command::Keep { host: None } => generations::keep(),
+        Command::Keep { host: Some(host) } => host::Remote::new(&host)
+            .and_then(|remote| remote.roll_back_or_keep("keep", None))
+            .map(|()| ExitCode::SUCCESS),
         Command::Build {
             packages,
             all,
@@ -1187,7 +1198,16 @@ fn run() -> ExitCode {
             raw,
         } => generations::parse_duration(&unused_for)
             .and_then(|unused_for| generations::clean(keep, unused_for, yes, raw)),
-        Command::Rollback { generation } => generations::rollback(generation),
+        Command::Rollback {
+            generation,
+            host: None,
+        } => generations::rollback(generation),
+        Command::Rollback {
+            generation,
+            host: Some(host),
+        } => host::Remote::new(&host)
+            .and_then(|remote| remote.roll_back_or_keep("rollback", generation))
+            .map(|()| ExitCode::SUCCESS),
         Command::Run { package, args } => {
             package_context_with(running_system, cli.config.as_deref(), &modules)
                 .and_then(|(model, _)| run::run(model, &package, &args))
@@ -2397,7 +2417,7 @@ fn check(
 fn changes_machine(command: &Command, on_home: bool) -> bool {
     let on_this_machine = match command {
         Command::Apply { host, .. } | Command::Try { host, .. } => host.is_none(),
-        Command::Rollback { .. } | Command::Keep => true,
+        Command::Rollback { host, .. } | Command::Keep { host } => host.is_none(),
         _ => false,
     };
     on_this_machine && !on_home && rustix::process::geteuid().is_root()
@@ -2425,7 +2445,7 @@ fn evaluates_here(command: &Command) -> bool {
         Command::Status {
             inventory: true, ..
         }
-        | Command::Keep
+        | Command::Keep { .. }
         | Command::History { .. }
         | Command::Clean { .. }
         | Command::Rollback { .. }
