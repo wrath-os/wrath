@@ -1104,13 +1104,40 @@ fn switch(root: &Path, system: &Path) -> Result<(), String> {
     switched
 }
 
+/// What each file filled in on the machine has in it now, by path, such as a `.network` file
+/// with the machine's address.
+fn filled_in(root: &Path, model: &Model) -> BTreeMap<String, Option<Vec<u8>>> {
+    let read = |path: &String| fs::read(root.join(path.trim_start_matches('/'))).ok();
+    let paths = model.templates.keys();
+    paths.map(|path| (path.clone(), read(path))).collect()
+}
+
+/// Reloads or restarts the services that read a file filling in changed, as a new machine value
+/// changes a file though the system's own files are the same.
+fn refilled(
+    model: &Model,
+    was: &BTreeMap<String, Option<Vec<u8>>>,
+    is: &BTreeMap<String, Option<Vec<u8>>>,
+    activation: &mut Activation,
+) {
+    let changed: Vec<&String> = is
+        .keys()
+        .filter(|path| was.get(*path) != is.get(*path))
+        .collect();
+    for ((unit, action), paths) in &model.triggers {
+        if changed.iter().any(|path| paths.contains(*path)) {
+            activation.trigger(unit, *action);
+        }
+    }
+}
+
 fn switch_steps(
     root: &Path,
     system: &Path,
     old: Option<&Path>,
     steps: &mut Steps,
 ) -> Result<(), String> {
-    let (before, after, activation) = steps.time("compare", || compare(old, system))?;
+    let (before, after, mut activation) = steps.time("compare", || compare(old, system))?;
     let units_as_they_were =
         old.is_some_and(|old| units_as_they_were(old, system, &before, &after));
     let passwd = fs::read_to_string(system.join("etc/passwd")).unwrap_or_default();
@@ -1143,7 +1170,9 @@ fn switch_steps(
         state.save_accounts(root);
     }
     warn(steps.time("wrappers", || make_wrappers(root, system, &after))?);
+    let filled = filled_in(root, &after);
     steps.time("on-machine", || crate::on_machine::apply(system))?;
+    refilled(&after, &filled, &filled_in(root, &after), &mut activation);
     // Homes are linked by now, so files programs keep of their own that go over changed ones
     // are said.
     steps.time("overridden", || {
@@ -1751,7 +1780,54 @@ pub(crate) fn run(command: &mut Command) -> Result<(), String> {
 mod tests {
     use std::os::unix::fs::symlink;
 
+    use wrath_eval::UnitAction;
+
     use super::*;
+
+    #[test]
+    fn a_service_reloads_when_a_file_it_reads_is_filled_in_differently() {
+        let root = tempfile::tempdir().unwrap();
+        let network = "/etc/systemd/network/50-cluster.network";
+        let template = || wrath_eval::Template {
+            parts: Vec::new(),
+            owner: "root".into(),
+            group: None,
+            mode: 0o644,
+        };
+        let mut model = Model::default();
+        model.templates.insert(network.into(), template());
+        model.templates.insert("/etc/hostname".into(), template());
+        model.triggers.insert(
+            ("systemd-networkd.service".into(), UnitAction::Reload),
+            [network.into()].into(),
+        );
+        let file = root.path().join(network.trim_start_matches('/'));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file.as_path(), "[Network]\n").unwrap();
+        fs::write(root.path().join("etc/hostname"), "w1\n").unwrap();
+
+        let was = filled_in(root.path(), &model);
+        let mut activation = Activation::default();
+        refilled(
+            &model,
+            &was,
+            &filled_in(root.path(), &model),
+            &mut activation,
+        );
+        assert!(activation.reload.is_empty(), "nothing changed");
+
+        fs::write(file.as_path(), "[Network]\nAddress=10.0.0.4/24\n").unwrap();
+        refilled(
+            &model,
+            &was,
+            &filled_in(root.path(), &model),
+            &mut activation,
+        );
+        assert_eq!(
+            activation.reload.iter().collect::<Vec<_>>(),
+            ["systemd-networkd.service"]
+        );
+    }
 
     #[test]
     fn units_are_reloaded_unless_only_settings_changed_and_systemd_reads_the_same() {
