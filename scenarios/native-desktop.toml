@@ -15,6 +15,8 @@ steps = [
   # Logging in with a password opens GNOME Keyring's login keyring with it, making one the first
   # time.
   { run = '''(sleep 2; printf 'demo\n'; sleep 2; printf 'wrath\n'; sleep 4; printf 'ls ~/.local/share/keyrings; exit\n') | script -qc login /dev/null 2>&1 | grep -o 'login.keyring' | head -n 1''', stdout_contains = "login.keyring" },
+  # The greeter's session, a system user's, starts no keyring daemon that couldn't unlock anything.
+  { run = '''for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = gnome-keyring-d ] && stat -c %U $p; done | grep -c '^greeter$' || true''', stdout_contains = "0" },
   # Dark, as the user's appearance says: in dconf, and from the GTK portal, which answers
   # browsers and libadwaita programs, and the icons GTK programs fall back to are there.
   { run = "systemd-run -M demo@ --user --wait --pipe --quiet dconf read /org/gnome/desktop/interface/color-scheme; systemd-run -M demo@ --user --wait --pipe --quiet busctl --user call org.freedesktop.impl.portal.desktop.gtk /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Settings Read ss org.freedesktop.appearance color-scheme 2>&1; test -e /run/system/share/icons/Adwaita/index.theme && echo icons", stdout_contains = "'prefer-dark'\nv u 1\nicons" },
