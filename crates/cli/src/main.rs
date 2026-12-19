@@ -1314,11 +1314,23 @@ fn run() -> ExitCode {
         } => machine().and_then(|config| {
             let system = system.or_else(|| fs::read_link(Path::new("/").join(INSTALL)).ok());
             // A configuration that doesn't say what hardware it's for gets a profile of what
-            // this machine has, unless what's installed is built already.
-            let config = if system.is_none() && !names_hardware(&config) {
-                with_made_profile(&config, name.as_deref())?
-            } else {
-                config
+            // this machine has, unless what's installed is built already. The machine's entry in
+            // `machines.toml` names it, or else its name does.
+            let listed = name
+                .as_deref()
+                .and_then(|name| machine::listed(&config, name))
+                .and_then(|listed| listed.hardware)
+                .filter(|_| HARDWARE.get().and_then(Option::as_deref).is_none());
+            let config = match listed {
+                _ if system.is_some() || names_hardware(&config) => config,
+                Some(listed) if config.join(format!("hardware/{listed}.toml")).is_file() => {
+                    MADE_HARDWARE.set(Some(listed)).expect("made once");
+                    config
+                }
+                Some(listed) => with_made_profile(&config, &listed, true)?,
+                None => {
+                    with_made_profile(&config, name.as_deref().unwrap_or("this-machine"), false)?
+                }
             };
             if release && !release::follow::chosen() {
                 return Err("`--release` installs from a URL; give it with `-C URL`".to_owned());
@@ -1555,7 +1567,8 @@ static MACHINE_ROLE: OnceLock<Option<String>> = OnceLock::new();
 static IGNORE_HARDWARE: OnceLock<()> = OnceLock::new();
 /// The hardware profile given with `--hardware`, set once when the command line is read.
 static HARDWARE: OnceLock<Option<String>> = OnceLock::new();
-/// The hardware profile install made for this machine, when the configuration names none.
+/// The hardware profile install made or picked for this machine, when the configuration names
+/// none, or the one another machine is when building for it with `--host`.
 static MADE_HARDWARE: OnceLock<Option<String>> = OnceLock::new();
 
 /// Which configuration `--home` or `--system` asked for, when one did.
@@ -1721,10 +1734,10 @@ fn names_hardware(config: &Path) -> bool {
     named || hardware(config).is_some()
 }
 
-/// A copy of `config` with a hardware profile for this machine, made from what grapes has for its
-/// parts, for install to build with and copy to the machine.
-fn with_made_profile(config: &Path, name: Option<&str>) -> Result<PathBuf, String> {
-    let name = name.unwrap_or("this-machine");
+/// A copy of `config` with the hardware profile `name` for this machine, made from what grapes has
+/// for its parts, for install to build with and copy to the machine. `listed` is when its entry in
+/// `machines.toml` names the profile already.
+fn with_made_profile(config: &Path, name: &str, listed: bool) -> Result<PathBuf, String> {
     let copy = std::env::temp_dir().join(format!("wrath-install-{}", std::process::id()));
     let copied = std::process::Command::new("cp")
         .arg("-rT")
@@ -1745,11 +1758,19 @@ fn with_made_profile(config: &Path, name: Option<&str>) -> Result<PathBuf, Strin
         wrath_build::whole::write(&file, profile)
             .map_err(|e| format!("{}: {e}", file.display()))?;
     }
-    style::note(&format!(
-        "the configuration names no hardware, so this machine gets `hardware/{name}.toml`, made \
-         from what it has; add it to the configuration's repository, with `hardware = \"{name}\"` \
-         under `[machine]`"
-    ));
+    style::note(&if listed {
+        format!(
+            "the configuration has no `hardware/{name}.toml`, which `machines.toml` names, so \
+             it's made from what this machine has; add it to the configuration's repository"
+        )
+    } else {
+        format!(
+            "the configuration names no hardware, so this machine gets `hardware/{name}.toml`, \
+             made from what it has; add it to the configuration's repository, and name it with \
+             `hardware = \"{name}\"` in the machine's entry in `machines.toml`, or under \
+             `[machine]` in a configuration of one machine"
+        )
+    });
     MADE_HARDWARE.set(Some(name.to_owned())).expect("made once");
     Ok(copy)
 }
@@ -3103,7 +3124,21 @@ fn watching(
 
 /// The role to build for another machine: `--role`, the configuration's only role, or the one the
 /// machine recorded when it was installed or `machines.toml` lists for it, never this machine's.
+/// Its hardware profile is picked the same way, unless `--hardware` names one.
 fn remote_role(config: &Path, remote: &host::Remote) -> Result<Option<String>, String> {
+    let given = remote.given()?;
+    let name = given.name.as_deref().unwrap_or(remote.host_name());
+    let listed = machine::listed(config, name);
+    let hardware = machine::hardware(&given, listed.as_ref()).filter(|hardware| {
+        listed.is_some()
+            || hardware.starts_with("grapes:")
+            || config.join(format!("hardware/{hardware}.toml")).is_file()
+    });
+    if HARDWARE.get().and_then(Option::as_deref).is_none()
+        && let Some(hardware) = hardware
+    {
+        MADE_HARDWARE.set(Some(hardware)).expect("picked once");
+    }
     if let Some(role) = given_role() {
         return Ok(Some(role.to_owned()));
     }
@@ -3111,9 +3146,7 @@ fn remote_role(config: &Path, remote: &host::Remote) -> Result<Option<String>, S
     if let [only] = roles.as_slice() {
         return Ok(only.clone());
     }
-    let given = remote.given()?;
-    let name = given.name.as_deref().unwrap_or(remote.host_name());
-    let role = machine::role(&given, machine::listed(config, name).as_ref()).ok_or_else(|| {
+    let role = machine::role(&given, listed.as_ref()).ok_or_else(|| {
         format!("{name} has no role on record and machines.toml doesn't list it: pass --role")
     })?;
     eprintln!("role {role}, {name}'s");
