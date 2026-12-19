@@ -1375,6 +1375,15 @@ pub fn lock(
         .extend(wrath.map(|d| (WRATH_SOURCE.to_owned(), d)));
     lock.sources
         .extend(grapes.map(|pin| (crate::places::GRAPES_SOURCE.to_owned(), pin)));
+    // A lock whose wrath can't read its grapes would stop every machine that has it.
+    if let Some(wrath) = crate::places::matching_wrath(
+        &lock.sources,
+        moving(WRATH_SOURCE),
+        crate::places::pinned_api,
+        newest,
+    )? {
+        lock.sources.insert(WRATH_SOURCE.to_owned(), wrath);
+    }
     match shared {
         Some(shared) => {
             let (ours, local) = crate::project::split_lock(lock.clone(), shared);

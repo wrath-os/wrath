@@ -113,6 +113,26 @@ pub fn grapes() -> Result<PathBuf, String> {
         .clone()
 }
 
+/// The grapes to build the lock's wrath with, for this wrath to hand over to it: the one this
+/// command builds from, or, when that can't be read, such as one made for the newer wrath the
+/// lock moved to, the one the running system was built with, which this wrath can.
+pub fn grapes_for_wrath() -> Result<PathBuf, String> {
+    grapes().or_else(|e| {
+        let dir = running_grapes(Path::new(RUNNING_SYSTEM)).ok_or(e.clone())?;
+        crate::style::note(&format!(
+            "{e}; building the lock's wrath with the grapes this system was built with"
+        ));
+        wrath_build::seed::set_pin(dir.join("seed.pin"));
+        Ok(dir)
+    })
+}
+
+/// The grapes the system at `system` was built with, when it's whole and made for this wrath.
+fn running_grapes(system: &Path) -> Option<PathBuf> {
+    let dir = system.join(GRAPES_LINK);
+    (whole_set(&dir) && check(&dir).is_ok()).then_some(dir)
+}
+
 /// Whether this command builds from a directory given for it, in place of the pinned grapes.
 pub fn given() -> bool {
     PLACES.get().is_some_and(|places| places.given.is_some())
@@ -477,6 +497,129 @@ fn check(dir: &Path) -> Result<(), String> {
              the set made for this one"
         )),
     }
+}
+
+/// Where a tree of wrath says the host API it has, as a set's `set.toml` says the one it needs.
+const WRATH_API_FILE: &str = "crates/starlark/host-api.txt";
+
+/// What can be pinned beside each other in a lock.
+#[derive(Clone, Copy)]
+pub enum Pinned {
+    Wrath,
+    Set,
+}
+
+/// The host API a pinned tree of wrath has, or a pinned set needs, read from its files.
+pub fn pinned_api(source: &Source, kind: Pinned) -> Result<u32, String> {
+    let dir = crate::trees::fetch(source)?;
+    let file = dir.join(match kind {
+        Pinned::Wrath => WRATH_API_FILE,
+        Pinned::Set => SET_FILE,
+    });
+    let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    match kind {
+        // The list of what can be called, after a line saying its version.
+        Pinned::Wrath => text
+            .lines()
+            .find_map(|line| line.strip_prefix("api = ")?.trim().parse().ok())
+            .ok_or_else(|| format!("{}: it has no `api = ` line", file.display())),
+        Pinned::Set => needed_api(&text).map_err(|e| format!("{}: {e}", file.display())),
+    }
+}
+
+/// A lock's wrath and grapes, with the host API the grapes needs and the other one the wrath has.
+struct Apart<'a> {
+    wrath: &'a Source,
+    grapes: &'a Source,
+    needed: u32,
+    has: u32,
+}
+
+/// The wrath and grapes `sources` pins when the wrath has another host API than the grapes
+/// needs; nothing when both match or either isn't pinned.
+fn apart<'a>(
+    sources: &'a BTreeMap<String, Source>,
+    api: &impl Fn(&Source, Pinned) -> Result<u32, String>,
+) -> Result<Option<Apart<'a>>, String> {
+    let (Some(wrath), Some(grapes)) = (
+        sources.get(wrath_model::WRATH_SOURCE),
+        sources.get(GRAPES_SOURCE),
+    ) else {
+        return Ok(None);
+    };
+    let needed = api(grapes, Pinned::Set)?;
+    let has = api(wrath, Pinned::Wrath)?;
+    Ok((has != needed).then_some(Apart {
+        wrath,
+        grapes,
+        needed,
+        has,
+    }))
+}
+
+/// The wrath to pin in place of the one in `sources` when that one has another host API than
+/// the grapes there needs: the newest at its URL, from `newest`. With `moved`, wrath was just
+/// moved, and the grapes has to move instead, which is an error saying so.
+pub fn matching_wrath(
+    sources: &BTreeMap<String, Source>,
+    moved: bool,
+    api: impl Fn(&Source, Pinned) -> Result<u32, String>,
+    newest: impl FnOnce(&str) -> Result<Source, String>,
+) -> Result<Option<Source>, String> {
+    let Some(Apart {
+        wrath,
+        grapes,
+        needed,
+        has,
+    }) = apart(sources, &api)?
+    else {
+        return Ok(None);
+    };
+    let apart = |wrath: &Source, has: u32| {
+        format!(
+            "grapes {} needs host API {needed}, and wrath {} has {has}",
+            shown_pin(grapes),
+            shown_pin(wrath)
+        )
+    };
+    if moved {
+        return Err(format!(
+            "{}; update grapes with it, as with `wrath update wrath grapes`",
+            apart(wrath, has)
+        ));
+    }
+    let newer = newest(&wrath.url).map_err(|e| format!("source `wrath`: {e}"))?;
+    let newer_has = api(&newer, Pinned::Wrath)?;
+    if newer_has != needed {
+        return Err(format!(
+            "{}, and no newer wrath has it",
+            apart(&newer, newer_has)
+        ));
+    }
+    crate::style::note(&format!(
+        "{}; pinning wrath {} with it",
+        apart(wrath, has),
+        shown_pin(&newer)
+    ));
+    Ok(Some(newer))
+}
+
+/// What's wrong with a lock pinning `sources` whose wrath has another host API than its grapes
+/// needs, which `wrath check` refuses: no machine with that lock could read its grapes.
+pub fn pinned_apart(
+    sources: &BTreeMap<String, Source>,
+    api: impl Fn(&Source, Pinned) -> Result<u32, String>,
+) -> Result<Option<String>, String> {
+    Ok(apart(sources, &api)?.map(|apart| {
+        format!(
+            "the lock pins grapes {} for host API {}, and wrath {}, which has {}; \
+             `wrath update wrath grapes` pins both at their newest",
+            shown_pin(apart.grapes),
+            apart.needed,
+            shown_pin(apart.wrath),
+            apart.has
+        )
+    }))
 }
 
 fn needed_api(text: &str) -> Result<u32, String> {
@@ -882,6 +1025,73 @@ mod tests {
         assert!(check(dir.path()).unwrap_err().contains("says no `api`"));
         std::fs::remove_file(dir.path().join(SET_FILE)).unwrap();
         assert!(check(dir.path()).unwrap_err().contains("host API it needs"));
+    }
+
+    #[test]
+    fn a_tree_of_wrath_says_the_host_api_it_has() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let tree = Source::follow(&format!("path:{}", repo.display()));
+        assert_eq!(pinned_api(&tree, Pinned::Wrath), Ok(HOST_API));
+    }
+
+    #[test]
+    fn a_lock_pins_a_wrath_with_the_host_api_its_grapes_needs() {
+        let pin = |name: &str| Source {
+            url: format!("github:wrath-os/{name}"),
+            rev: Some(format!("{name}-rev")),
+            hash: format!("sha256-{name}"),
+            date: None,
+        };
+        // Grapes needs 12; the wrath pinned has 11, and the newest one 12.
+        let api = |source: &Source, kind: Pinned| match (kind, source.hash.as_str()) {
+            (Pinned::Set, _) => Ok(12),
+            (Pinned::Wrath, "sha256-wrath") => Ok(11),
+            (Pinned::Wrath, _) => Ok(12),
+        };
+        let newest = |_: &str| Ok(pin("newer"));
+        let sources = BTreeMap::from([
+            ("wrath".to_owned(), pin("wrath")),
+            (GRAPES_SOURCE.to_owned(), pin("grapes")),
+        ]);
+        assert_eq!(
+            matching_wrath(&sources, false, api, newest),
+            Ok(Some(pin("newer")))
+        );
+        let error = matching_wrath(&sources, true, api, newest).unwrap_err();
+        assert!(error.contains("needs host API 12, and wrath"), "{error}");
+        assert!(error.contains("wrath update wrath grapes"), "{error}");
+        let stale = |source: &Source, kind: Pinned| match kind {
+            Pinned::Set => Ok(12),
+            Pinned::Wrath => api(source, kind).map(|_| 11),
+        };
+        let error = matching_wrath(&sources, false, stale, newest).unwrap_err();
+        assert!(error.contains("no newer wrath has it"), "{error}");
+        let matched = |_: &Source, _: Pinned| Ok(12);
+        assert_eq!(matching_wrath(&sources, true, matched, newest), Ok(None));
+        let only_grapes = BTreeMap::from([(GRAPES_SOURCE.to_owned(), pin("grapes"))]);
+        assert_eq!(matching_wrath(&only_grapes, false, api, newest), Ok(None));
+        // `wrath check` only says so.
+        let apart = pinned_apart(&sources, api).unwrap().unwrap();
+        assert!(apart.contains("for host API 12, and wrath"), "{apart}");
+        assert_eq!(pinned_apart(&sources, matched), Ok(None));
+        assert_eq!(pinned_apart(&only_grapes, api), Ok(None));
+    }
+
+    #[test]
+    fn the_running_systems_grapes_builds_wrath_when_its_whole_and_made_for_this_wrath() {
+        let system = tempfile::tempdir().unwrap();
+        let grapes = system.path().join(GRAPES_LINK);
+        assert_eq!(running_grapes(system.path()), None);
+        for sub in ["recipes", "styles", "modules"] {
+            std::fs::create_dir_all(grapes.join(sub)).unwrap();
+        }
+        std::fs::write(grapes.join("seed.pin"), "").unwrap();
+        std::fs::write(grapes.join(SET_FILE), format!("api = {}\n", HOST_API + 1)).unwrap();
+        assert_eq!(running_grapes(system.path()), None);
+        std::fs::write(grapes.join(SET_FILE), format!("api = {HOST_API}\n")).unwrap();
+        assert_eq!(running_grapes(system.path()), Some(grapes.clone()));
+        std::fs::remove_file(grapes.join("seed.pin")).unwrap();
+        assert_eq!(running_grapes(system.path()), None);
     }
 
     #[test]

@@ -1,0 +1,33 @@
+title = "a machine moves to a wrath with a newer host API that no cache has, by building it with the grapes it runs"
+notes = "The VM makes a copy of its own wrath that says the next host API, and of its grapes that needs it, and pins both. The wrath it runs can't read that grapes, so it builds the pinned wrath with the grapes the running system was built with, and hands the command to it."
+
+[vm]
+config = "scenarios/fixtures/native-api-step"
+store = "wrath"
+cache = true
+# Room to build wrath, and what building it needs.
+disk = "40G"
+# The crates building wrath needs, from crates.io.
+internet = true
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = '''
+    set -e
+    tree=$(dirname "$(readlink -f /run/system/bin/wrath)")/../share/wrath
+    api=crates/starlark/src/lib.rs
+    n=$(sed -n 's/^pub const HOST_API: u32 = \([0-9]*\);$/\1/p' "$tree/$api")
+    cp -rL "$tree" /srv/wrath && cp -rL /run/system/grapes /srv/grapes && chmod -R u+w /srv/wrath /srv/grapes
+    mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-api-step /srv/m/box
+    cat /run/wrath-share/cache.toml >> /srv/m/box/system.toml
+    printf '\n[sources.grapes]\nurl = "path:/srv/grapes"\n\n[sources.wrath]\nurl = "path:/srv/wrath"\n' >> /srv/m/box/system.toml
+    # The lock is written where the configuration is edited, by a wrath that reads both.
+    wrath -C /srv/m/box update > /srv/update.log 2>&1 || { cat /srv/update.log; exit 1; }
+    sed -i "s/^pub const HOST_API: u32 = $n;$/pub const HOST_API: u32 = $((n + 1));/" /srv/wrath/$api
+    sed -i "s/^api = $n$/api = $((n + 1))/" /srv/wrath/crates/starlark/host-api.txt /srv/grapes/set.toml
+    grep -c "^api = $((n + 1))$" /srv/grapes/set.toml
+  ''', stdout_contains = "1" },
+  # The wrath it runs can't read the pinned grapes, so the pinned wrath is built with its own,
+  # and it evaluates the configuration with the grapes made for it.
+  { run = "wrath -C /srv/m/box check 2>&1 | tail -4 | cut -c1-160", stdout_contains = "no errors" },
+]
+timeout_secs = 3600

@@ -488,7 +488,12 @@ that version into their next system, or fetch it from a cache, so the wrath on a
 one its lock says. Until the lock pins wrath, a machine keeps the wrath it runs. When the lock
 pins a different wrath than the one running, `apply`, `plan` and the other commands that read the
 configuration first fetch or build that wrath and run it instead, since the grapes it pins may
-need it.
+need it. A machine whose wrath is too old to read the new grapes builds the new wrath with the
+grapes it runs, so it gets there even when no cache has it.
+
+The wrath and grapes a lock pins always go together: `wrath update grapes` moves wrath too when
+the new grapes needs a newer one, and `wrath check` refuses a lock whose wrath can't read its
+grapes.
 
 With `automatic`, `switch` says what an upgrade does: `auto`, the default, switches when every
 change takes effect right away or at the next login, and otherwise makes the new system the one

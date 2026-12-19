@@ -1941,6 +1941,11 @@ fn check_config(config: &Path, modules: &Path) -> Result<ExitCode, String> {
             None => return Ok(ExitCode::FAILURE),
         }
     }
+    if let Some(lock) = read_lock(config)?
+        && let Some(apart) = places::pinned_apart(&lock.sources, places::pinned_api)?
+    {
+        return Err(apart);
+    }
     let mut unpinned = false;
     for model in &models {
         unpinned |= generations::needs_locking(config, model)?;
@@ -2430,11 +2435,11 @@ fn evaluates_here(command: &Command) -> bool {
 /// when that can't be done.
 fn hand_over(config: &Path, pin: &Source) -> ExitCode {
     use std::os::unix::process::CommandExt;
-    let rev = pin.rev.as_deref().unwrap_or_default();
-    eprintln!(
-        "the lock pins wrath {}, which this isn't; running that one",
-        &rev[..12.min(rev.len())]
-    );
+    let named = match pin.rev.as_deref() {
+        Some(rev) => &rev[..12.min(rev.len())],
+        None => pin.url.as_str(),
+    };
+    eprintln!("the lock pins wrath {named}, which this isn't; running that one");
     // Caches are known once the configuration is evaluated, which the lock's wrath does, so the
     // ones it declares are read first: a machine that can't build gets that wrath from them.
     let declared = wrath_eval::declared_caches(&wrath_eval::DirFs::new(config), None);
@@ -2448,7 +2453,7 @@ fn hand_over(config: &Path, pin: &Source) -> ExitCode {
         .flatten();
     let wrath = match fetched {
         Some(wrath) => Ok(wrath),
-        None => places::grapes().and_then(|grapes| {
+        None => places::grapes_for_wrath().and_then(|grapes| {
             let built = wrath_build::graph::packages(&grapes, &work, &["wrath"])?;
             built
                 .into_iter()

@@ -1,0 +1,7 @@
+# A machine whose configuration moves to a wrath and grapes made for a newer host API than the
+# ones it runs, with no cache that has that wrath.
+[system]
+hostname = "native-api-step"
+
+[networking]
+dhcp = true
