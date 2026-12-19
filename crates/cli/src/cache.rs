@@ -299,6 +299,12 @@ fn current_keys(
             );
         }
         keys.extend(wrath.iter().map(|(_, (key, _))| key.clone()));
+    } else {
+        crate::style::warning(
+            "with no configuration, the cache doesn't say which build is wrath, so machines on \
+             an older wrath can't move to a newer one from it; `-C CONFIG` says which build is \
+             the wrath its lock pins",
+        );
     }
     Ok((keys, wrath))
 }
