@@ -763,9 +763,10 @@ fn initrd_ssh_key(target: &Path, system: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Records the machine's role, name, hardware and disks on it.
+/// Records the machine's role, name, hardware and disks on it, with what its entry in
+/// `machines.toml` gives it, such as its address, so its first boot already has them.
 fn record_machine(how: &Install) -> Result<(), String> {
-    let given = machine::Given {
+    let installed = machine::Given {
         role: how.role.map(str::to_owned),
         name: how.name.map(str::to_owned),
         hardware: how.hardware.map(str::to_owned),
@@ -775,6 +776,11 @@ fn record_machine(how: &Install) -> Result<(), String> {
             .iter()
             .map(|(disk, devices)| (disk.clone(), devices.iter().map(|d| stable(d)).collect()))
             .collect(),
+    };
+    let listed = how.name.and_then(|name| machine::listed(how.config, name));
+    let given = match machine::role(&installed, listed.as_ref()) {
+        Some(role) => machine::merge(installed, listed, &role)?,
+        None => installed,
     };
     let file = how
         .target
@@ -954,6 +960,47 @@ fn run_within(command: &mut Command, timeout: Duration) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_records_what_machines_toml_gives_the_machine() {
+        let config = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::write(
+            config.path().join("machines.toml"),
+            "w1 = { role = \"worker\", address = \"10.0.0.4\" }\n",
+        )
+        .unwrap();
+        let mut how = Install {
+            config: config.path(),
+            disks: BTreeMap::new(),
+            name: Some("w1"),
+            role: None,
+            hardware: Some("box"),
+            passphrase: None,
+            identity: None,
+            key_passphrase: None,
+            target: target.path(),
+            wipe: false,
+            yes: true,
+            prebuilt: None,
+            test: false,
+            answers: None,
+        };
+        record_machine(&how).unwrap();
+        let file = target
+            .path()
+            .join(machine::MACHINE_FILE.trim_start_matches('/'));
+        let given = machine::Given::read(&file).unwrap();
+        assert_eq!(given.role.as_deref(), Some("worker"));
+        assert_eq!(given.hardware.as_deref(), Some("box"));
+        assert_eq!(
+            given.values.get("address").map(String::as_str),
+            Some("10.0.0.4")
+        );
+        how.role = Some("control-plane");
+        let error = record_machine(&how).unwrap_err();
+        assert!(error.contains("lists w1 as worker"), "{error}");
+    }
 
     #[test]
     fn a_tool_that_hangs_is_stopped_and_one_that_fails_says_why() {
