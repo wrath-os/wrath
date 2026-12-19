@@ -558,8 +558,13 @@ pub fn say_nothing_of_how() {
     SILENT.store(true, Ordering::Relaxed);
 }
 
+/// Says how a machine is reached, once per command however often it's reached.
 fn say_how(how: &str) {
-    if !SILENT.load(Ordering::Relaxed) {
+    static SAID: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+    let first = SAID
+        .lock()
+        .map_or(true, |mut said| said.insert(how.to_owned()));
+    if first && !SILENT.load(Ordering::Relaxed) {
         eprintln!("{how}");
     }
 }
