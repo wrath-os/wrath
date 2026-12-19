@@ -8,8 +8,9 @@
 #   wrath install -C github:you/machines//NAME
 #
 # What gets installed is fetched from the caches that configuration names, so the stick carries
-# none of it. It logs root in on the screen by itself: copy this directory and set
-# `services.ssh` with your key to install over SSH instead.
+# none of it. It logs root in on the screen by itself. To install over SSH instead, copy this
+# directory, enable `services.ssh`, and put your key in `/etc/ssh/authorized_keys.d/root` with
+# `[files]`.
 
 packages = [
   "cryptsetup", "btrfs-progs", "dosfstools", "age", "parted", "smartmontools", "hwdata", "git",

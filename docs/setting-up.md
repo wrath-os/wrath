@@ -452,6 +452,33 @@ is filled in on each machine when it switches. A machine knows its role from whe
 installed, and `--role` picks another, such as `wrath build --role worker` to see that it still
 builds. `wrath check` checks every role.
 
+Anything else in a machine's entry is a value of its own, such as its address. Say what values
+machines have, and use them as `${machine.NAME}`:
+
+```toml
+# machines.toml
+w-01 = { role = "worker", address = "10.0.0.11" }
+w-02 = { role = "worker", address = "10.0.0.12" }
+```
+
+```toml
+# common.toml
+[machine.values]
+address = { type = "string" }
+
+[networking.networks.cluster]
+match = ["eth1"]
+dhcp = "no"
+addresses = ["${machine.address}/24"]
+```
+
+Install records a machine's values on it, and `apply` takes in a changed entry. A machine its
+entry gives a `hardware = "NAME"` is built for `hardware/NAME.toml`, also with `--host` from
+another machine.
+
+`--host NAME` reaches a machine through starmole when it can, and otherwise with `ssh NAME`. Set
+`WRATH_SSH` to give ssh options of your own, as `WRATH_SSH="ssh -F ~/lab/ssh_config"`.
+
 ## Upgrading from a repository
 
 Keep the configuration in a repository and say where machines running it upgrade from:

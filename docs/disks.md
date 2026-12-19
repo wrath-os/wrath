@@ -12,7 +12,7 @@ Disks go in the configuration like everything else:
 ```toml
 # One encrypted disk: a boot partition and a btrfs filesystem on the rest.
 [disks.main]
-partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.esp = { size = "1G", format = "vfat", mount = "/boot" }
 partitions.system = { size = "rest", encrypt = true }
 
 [filesystems.root]
@@ -98,7 +98,7 @@ subvolumes. Here the root is on a mirror across two encrypted disks:
 ```toml
 [disks.main]
 devices.count = 2
-partitions.esp = { size = "512M", format = "vfat", mount = "/boot", on = "first" }
+partitions.esp = { size = "1G", format = "vfat", mount = "/boot", on = "first" }
 partitions.system = { size = "rest", encrypt = true }
 
 [filesystems.rpool]

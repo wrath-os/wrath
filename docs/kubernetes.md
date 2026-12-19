@@ -383,6 +383,28 @@ network = "none"
 services = "none"
 ```
 
+The firewall opens only what the node's own parts use, so let in what the network you install
+needs between nodes. For Cilium that's its health checks, Hubble and VXLAN:
+
+```toml
+[networking.firewall.zones.cilium]
+sources = ["10.0.0.0/24"]   # the node_networks
+tcp = [4240, 4244]
+udp = [8472]
+```
+
+Point it at the node's own way to the API, which every node has at `localhost:7445`, and at the
+cgroups the system has mounted already:
+
+```sh
+cilium install --set kubeProxyReplacement=true --set ipam.mode=kubernetes \
+  --set k8sServiceHost=localhost --set k8sServicePort=7445 \
+  --set cgroup.autoMount.enabled=false --set cgroup.hostRoot=/sys/fs/cgroup
+```
+
+Switching a running cluster from flannel to `none`, or from kube-proxy, clears what they left on
+each node, such as flannel's interfaces, before pods start again.
+
 On each node, DNS for pods and the way to the API are local: a node finds a control plane that
 answers by itself, so the cluster needs no load balancer or shared address.
 

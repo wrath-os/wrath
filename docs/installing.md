@@ -82,7 +82,7 @@ encrypted disk with btrfs on it:
 
 ```toml
 [disks.main]
-partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.esp = { size = "1G", format = "vfat", mount = "/boot" }
 partitions.system = { size = "rest", encrypt = true }
 
 [filesystems.root]
@@ -122,12 +122,20 @@ wrath install -C github:you/machines//framework --disk /dev/nvme0n1
 The configuration is fetched, and the system with it from the caches it names (`[caches]`, see
 [How it works](how-it-works.md)), so the stick carries none of it. The machine records the
 repository as where it came from, and upgrades from there, with `[updates]`, from its first
-boot. A private repository asks for a GitHub token that can read it. The installer can't
-build what the caches don't have, so build the configuration where the cache is filled, and push
-it, first.
+boot. A private repository asks for a GitHub token that can read it. What the caches don't have,
+the installer builds, which is slow on a small machine, so build the configuration where the cache
+is filled, and push it, first.
 
-To install over SSH instead, copy `installer/` from wrath's repository, add your key under
-`[services.ssh]`, and build that.
+To install over SSH instead, copy `installer/` from wrath's repository, let root in with your key,
+and build that:
+
+```toml
+[services.ssh]
+enable = true
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAA... you@laptop\n"
+```
 
 ## From an image of the machine
 
