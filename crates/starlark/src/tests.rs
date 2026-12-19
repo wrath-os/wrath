@@ -340,6 +340,9 @@ fn networks_and_dns_render_for_networkd_and_resolved() {
     Name=wlan*
     Name=wlp*
 
+    [DHCPv4]
+    UseHostname=no
+
     [Network]
     DHCP=yes
     IPv6AcceptRA=yes
