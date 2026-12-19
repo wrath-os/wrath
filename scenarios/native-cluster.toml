@@ -64,6 +64,14 @@ done
 kubectl expose pod web --port 80 --target-port 8080
 ''', stdout_contains = "service/web exposed" },
   { until = "kubectl --kubeconfig /run/kubernetes/admin.kubeconfig logs ask | grep -w OK" },
+  # Each node pings the others' probe pods. With the port pods' packets go between nodes by dropped
+  # on w1, the nodes say whose pods don't answer them, and so does the cluster's health.
+  { until = "[ $(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get endpoints wrath-probe -o json | jq '[.subsets[].addresses[]] | length') = 4 ] && wrath kube health" },
+  { on = "w1", run = "nft add table inet cut && nft 'add chain inet cut in { type filter hook input priority -10; }' && nft add rule inet cut in udp dport 8472 drop && echo cut", stdout_contains = "cut" },
+  { until = "wrath kube health 2>&1 | grep \"cp1: pods on w1 don't answer\"" },
+  { on = "w1", until = "jq -r .message /run/wrath/status/kubernetes/status.json | grep \"ready, but pods on cp1, cp2 and cp3 don't answer\"" },
+  { on = "w1", run = "nft delete table inet cut && echo whole", stdout_contains = "whole" },
+  { until = "wrath kube health" },
   # With one control plane gone, the others go on, and nodes reach them where they reached it.
   { on = "cp3", run = "systemctl stop kubernetes.service && ! systemctl is-active etcd kube-apiserver", stdout_contains = "inactive\ninactive" },
   { on = "w1", run = "for i in 1 2 3 4 5 6; do kubectl --kubeconfig /var/lib/kubelet/kubeconfig --request-timeout 10s get node w1 --no-headers || exit 1; done; echo reached", stdout_contains = "reached" },
@@ -86,4 +94,4 @@ kubectl expose pod web --port 80 --target-port 8080
   { run = "test -e /var/lib/kubernetes/bootstrap || echo no marker", stdout_contains = "no marker" },
   { on = "w1", run = "systemctl --failed --no-legend; test -z \"$(systemctl --failed --no-legend)\" && echo none failed", stdout_contains = "none failed" },
 ]
-timeout_secs = 900
+timeout_secs = 1200

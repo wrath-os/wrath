@@ -190,6 +190,18 @@ $ wrath --host cp1 kube status --json | jq -c '{healthy, message, votes, leader,
 `--host` runs the command on that machine through its agent, for a caller whose rule in
 `[agent] allow` has `command:kube status`, or over SSH.
 
+A node being ready doesn't mean pods can reach each other. Every node runs a small probe pod, and
+each half minute a node pings the probe pods on up to eight others, plus any that didn't answer
+last time. A node whose pods can't reach some others says which, and `kube health` lists it:
+
+```console
+$ wrath --host cp1 kube health
+cp1: pods on w1 don't answer
+w1: pods on cp1, cp2 and cp3 don't answer
+```
+
+Here it's w1, such as a firewall in front of it dropping the network's tunnel port.
+
 ## Look after it
 
 Other commands are for now and then, on a control plane:

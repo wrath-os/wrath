@@ -15,6 +15,7 @@ use crate::exit::Exit;
 use crate::health::out_of_space;
 use crate::input::Input;
 use crate::paths::Layout;
+use crate::reach;
 use crate::record::{Membership, Part};
 use crate::system::{active, failed, output, read_text, readable, systemctl};
 use crate::turns::UPGRADE;
@@ -201,7 +202,8 @@ fn how(record: &Membership, fields: &mut Map<String, Value>) -> (Option<bool>, S
     if !active("kubelet.service") {
         return (Some(false), format!("the kubelet isn't running{etcd}"));
     }
-    let node = match Api::node().json(&["get", "node", &record.name]) {
+    let api = Api::node();
+    let node = match api.json(&["get", "node", &record.name]) {
         Ok(node) => node,
         Err(why) => {
             let said = format!("can't ask the API about this node{etcd}: {why}");
@@ -221,6 +223,14 @@ fn how(record: &Membership, fields: &mut Map<String, Value>) -> (Option<bool>, S
     if record.controls() && failed("kubernetes-snapshot.service") {
         let said = format!("ready{etcd}, but saving the cluster's state failed");
         return (Some(false), said);
+    }
+    if let Some(silent) = reach::unanswered(&api, &record.name, &node)
+        && !silent.is_empty()
+    {
+        return (
+            Some(false),
+            format!("ready{etcd}, but {}", reach::said(&silent)),
+        );
     }
     (Some(true), format!("ready{etcd}"))
 }

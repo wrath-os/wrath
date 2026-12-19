@@ -11,6 +11,7 @@ use crate::cluster::{Api, Etcd, Member};
 use crate::exit::Exit;
 use crate::input::Input;
 use crate::paths::Layout;
+use crate::reach::CONDITION;
 use crate::record::Membership;
 use crate::system::unix_now;
 use crate::turns::Turns;
@@ -126,18 +127,24 @@ pub fn out_of_space(etcd: &Etcd, members: &[Member]) -> Vec<String> {
         .collect()
 }
 
-/// The nodes that aren't ready, or take no new pods.
+/// The nodes that aren't ready, take no new pods, or say other nodes' pods don't answer them.
 fn nodes_wrong(nodes: &Value) -> Vec<String> {
     let mut found = Vec::new();
     for node in nodes["items"].as_array().into_iter().flatten() {
         let name = node["metadata"]["name"].as_str().unwrap_or_default();
         let conditions = node["status"]["conditions"]
             .as_array()
-            .into_iter()
-            .flatten();
-        for condition in conditions.filter(|c| c["type"] == "Ready" && c["status"] != "True") {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let not_ready = conditions.iter();
+        for condition in not_ready.filter(|c| c["type"] == "Ready" && c["status"] != "True") {
             let message = condition["message"].as_str().unwrap_or_default();
             found.push(format!("{name} isn't ready: {message}"));
+        }
+        let unreached = conditions.iter();
+        for condition in unreached.filter(|c| c["type"] == CONDITION && c["status"] == "False") {
+            let message = condition["message"].as_str().unwrap_or_default();
+            found.push(format!("{name}: {message}"));
         }
         if node["spec"]["unschedulable"] == true {
             found.push(format!("{name} takes no new pods"));
@@ -153,19 +160,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nodes_that_arent_ready_or_take_no_pods_are_wrong() {
+    fn nodes_not_ready_taking_no_pods_or_unreached_are_wrong() {
         let nodes = json!({ "items": [
             { "metadata": { "name": "cp1" },
               "status": { "conditions": [{ "type": "Ready", "status": "True" }] } },
             { "metadata": { "name": "w1" }, "spec": { "unschedulable": true },
               "status": { "conditions": [{ "type": "Ready", "status": "False",
                 "message": "the kubelet stopped posting" }] } },
+            { "metadata": { "name": "w2" },
+              "status": { "conditions": [{ "type": "Ready", "status": "True" },
+                { "type": "PodNetwork", "status": "False",
+                  "message": "pods on cp1 don't answer" }] } },
         ]});
         assert_eq!(
             nodes_wrong(&nodes),
             [
                 "w1 isn't ready: the kubelet stopped posting",
-                "w1 takes no new pods"
+                "w1 takes no new pods",
+                "w2: pods on cp1 don't answer",
             ]
         );
     }

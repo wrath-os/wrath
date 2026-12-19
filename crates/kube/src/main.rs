@@ -21,6 +21,7 @@ mod machine;
 mod operator;
 mod paths;
 mod pki;
+mod reach;
 mod record;
 mod report;
 mod system;
