@@ -15,8 +15,14 @@ use crate::system::{now_text, output, remove, retry, systemctl};
 /// Takes this machine out of its cluster: moves its pods to other nodes, gives up its vote if it's
 /// a control plane, stops what's left, and removes what it had of the cluster, its keys too. With
 /// `force`, it doesn't wait for pods to move. With `erase`, the last control plane goes as well,
-/// and the cluster with it. Snapshots stay.
-pub fn leave(layout: &Layout, force: bool, erase: bool) -> Result<String, String> {
+/// and the cluster with it. Snapshots stay. A machine its configuration doesn't name a cluster for
+/// then waits to be given one, as it does when it starts.
+pub fn leave(
+    layout: &Layout,
+    assignable: bool,
+    force: bool,
+    erase: bool,
+) -> Result<String, String> {
     // Nothing else changes the node meanwhile, such as `kube prepare` writing back what this
     // removes.
     let _lock = Lock::take(layout)?;
@@ -102,6 +108,11 @@ pub fn leave(layout: &Layout, force: bool, erase: bool) -> Result<String, String
     }
     for file in kept {
         remove(&state.join(file))?;
+    }
+    // It waits to be given a cluster again, as it would once it starts, unless its configuration
+    // names the cluster, which it would join again at once.
+    if assignable {
+        systemctl("start", &["--no-block", "kubernetes.target"])?;
     }
     Ok(if erase {
         format!("{name} left {cluster}, which is gone")

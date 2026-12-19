@@ -198,7 +198,9 @@ fn main() -> ExitCode {
                 }
                 admission::create(&layout, &input, &cluster, &keys_for, keys.as_deref())?
             }
-            Verb::Leave { force, erase } => leaving::leave(&layout, force || erase, erase)?,
+            Verb::Leave { force, erase } => {
+                leaving::leave(&layout, input.assignable, force || erase, erase)?
+            }
             Verb::Forget { name } => leaving::forget(&layout, &name)?,
             Verb::Approve => access::approve(&layout).map(|()| String::new())?,
             Verb::Access => access::access(&layout).map(|()| String::new())?,
