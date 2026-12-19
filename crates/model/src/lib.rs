@@ -7,6 +7,7 @@
 mod configuration;
 mod hardware;
 mod lock;
+mod networks;
 mod plan;
 mod read;
 

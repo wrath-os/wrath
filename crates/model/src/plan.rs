@@ -5,7 +5,7 @@ use std::fmt;
 
 use wrath_eval::{READ_AT_START, Template, Unit, UnitAction, Value, Wrapper, home_path};
 
-use crate::{Cache, File, Model, Secret, Source};
+use crate::{Cache, File, Model, Secret, Source, networks};
 
 /// How much applying a change disrupts the running system, least first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +75,8 @@ pub struct Plan {
     pub files_are_settings: bool,
     /// Whether it plans a system from nothing, whose options are all new and shown as a count.
     pub fresh: bool,
+    /// What the change takes away that could cut the machine off, such as an interface's address.
+    pub warnings: Vec<String>,
 }
 
 /// The system's units a switch stops, starts, restarts or reloads, by name. Users' units are
@@ -248,6 +250,10 @@ impl Plan {
         if let Some(tier) = self.tier() {
             plan.insert("tier".to_owned(), Value::Str(tier.to_string()));
         }
+        if !self.warnings.is_empty() {
+            let warnings = self.warnings.iter().cloned().map(Value::Str).collect();
+            plan.insert("warnings".to_owned(), Value::List(warnings));
+        }
         Value::Table(plan)
     }
 
@@ -342,6 +348,9 @@ impl Plan {
                     }
                 }
             }
+        }
+        for warning in &self.warnings {
+            writeln!(f, "{} {warning}", paint("1;33", "careful:"))?;
         }
         let noun = if count == 1 { "change" } else { "changes" };
         match self.tier() {
@@ -471,6 +480,7 @@ pub fn plan(before: &Model, after: &Model) -> Plan {
     Plan {
         files_are_settings,
         fresh,
+        warnings: networks::cut_off(&before.files, &after.files),
         options: diff_with_names(&before.options, &after.options, |name, before, after| {
             // A password hash is as good as the password to anyone with time; plans don't show it.
             let details = if name.ends_with("hashed_password") {

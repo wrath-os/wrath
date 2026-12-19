@@ -1563,3 +1563,26 @@ fn removing_a_file_a_service_reads_reloads_it() {
         "a service the system no longer has isn't"
     );
 }
+
+#[test]
+fn a_plan_that_takes_an_interfaces_configuration_says_to_be_careful() {
+    let mut before = Model::default();
+    before.files.insert(
+        "/etc/systemd/network/50-nat.network".into(),
+        File {
+            mode: 0o644,
+            text: "[Match]\nName=eth0\n\n[Network]\nDHCP=yes\n".into(),
+        },
+    );
+    let after = Model::default();
+
+    let plan = plan(&before, &after);
+    assert_eq!(plan.warnings.len(), 1);
+    let shown = plan.to_string();
+    assert!(
+        shown.contains("careful: eth0 loses its network configuration."),
+        "{shown}"
+    );
+    assert!(shown.ends_with("1 change, tier: live\n"), "{shown}");
+    assert!(super::plan(&after, &before).warnings.is_empty());
+}
