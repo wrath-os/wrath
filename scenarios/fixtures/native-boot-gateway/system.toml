@@ -1,0 +1,7 @@
+# A machine whose boot is good only once the gateway of its default route answers.
+[system]
+hostname = "native"
+
+[boot.health]
+gateway = true
+within = "5min"

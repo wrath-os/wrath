@@ -327,6 +327,7 @@ from = "github:you/machines//web-1"
 automatic = "daily"
 
 [boot.health]
+gateway = true
 http = ["http://localhost/health"]
 
 [services.ssh]

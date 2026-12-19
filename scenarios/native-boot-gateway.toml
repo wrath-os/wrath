@@ -1,0 +1,19 @@
+title = "a boot is good only once the gateway of the default route answers"
+
+[vm]
+config = "scenarios/fixtures/native-boot-gateway"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  # Only a boot the boot loader counts tries for waits for the check; here it's started by hand.
+  { run = "systemctl start wrath-boot-health && systemctl is-active wrath-boot-health", stdout_contains = "active" },
+  # Without a default route the check fails, and with it back it passes again.
+  { run = '''
+gw=$(ip route show default | cut -d' ' -f3)
+ip route del default
+sh /etc/wrath/boot-health.sh 6 /etc/wrath/boot-health.json 2>&1; echo exit=$?
+ip route add default via "$gw"
+sh /etc/wrath/boot-health.sh 30 /etc/wrath/boot-health.json && echo good again
+''', stdout_contains = "boot health check failed: gateway default;\nexit=1\ngood again" },
+]
+timeout_secs = 600

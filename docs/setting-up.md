@@ -362,6 +362,7 @@ for more, so a generation that boots but can't do its job goes back on its own t
 [boot.health]
 checks = ["unbound.service"]          # units that must be running, or have finished fine
 ping = ["192.0.2.1"]
+gateway = true                        # the default route's gateway, set here or by DHCP
 resolve = ["example.com"]
 tcp = ["192.0.2.1:53"]                # host:port that must accept a connection
 http = ["http://localhost:8080/health"]
@@ -372,6 +373,10 @@ A boot that fails a check, or doesn't pass them in time, reboots and uses up one
 `no_failed_units = true` fails the boot on any failed unit, which is strict, so it's off unless
 you ask. A kernel panic reboots after 10 seconds (`boot.reboot_after_panic`), and
 `boot.watchdog = "30s"` has the hardware watchdog reset a machine that hangs.
+
+`gateway = true` is a good one for a machine you reach over the network: a change that takes its
+address or route goes back by itself at the next boot. `wrath plan` also says when a change takes
+an interface's configuration, an address or DHCP, so you can use `wrath try` instead.
 
 Some services can be a check by themselves, such as `services.ssh.boot_health = true`, which
 makes a boot good only once SSH runs. `services.tailscale` and each `services.nginx` instance
