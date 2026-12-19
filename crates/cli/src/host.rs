@@ -772,7 +772,6 @@ pub fn apply(
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
 
     /// A machine at a temporary root, running a system whose wrath says its arguments and exits
@@ -909,13 +908,9 @@ mod tests {
     fn starmoles_reason_for_not_reaching_a_machine_is_passed_on() {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("starmole");
-        fs::write(
-            &fake,
-            "#!/bin/sh\necho 'unknown peer \"w-09\"' >&2\nexit 1\n",
-        )
-        .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-        let starmole = [fake.to_string_lossy().into_owned()];
+        fs::write(&fake, "echo 'unknown peer \"w-09\"' >&2\nexit 1\n").unwrap();
+        // Run by sh: a file just written can't be executed while another test is forking.
+        let starmole = ["/bin/sh".to_owned(), fake.to_string_lossy().into_owned()];
         assert_eq!(
             offers_agent(&starmole, "w-09"),
             Err(Some("starmole says: unknown peer \"w-09\"".into()))
