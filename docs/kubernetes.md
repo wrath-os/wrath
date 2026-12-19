@@ -122,7 +122,9 @@ node_networks = ["10.0.0.0/24"]
 control_planes = { cp1 = "10.0.0.1", cp2 = "10.0.0.2", cp3 = "10.0.0.3" }
 ```
 
-`control_planes` names them by hostname. Workers aren't listed anywhere, so another machine with the
+`control_planes` names them by hostname. A role's machines are only named once they run, so each
+role says what its machines are: `control_plane = true` for the control planes' role, as above, and
+`control_plane = false` for the workers'. Workers aren't listed anywhere, so another machine with the
 worker's role is another worker. Changing who's in the cluster means applying to every machine.
 `wrath cluster create`, `add` and `remove` aren't for these.
 

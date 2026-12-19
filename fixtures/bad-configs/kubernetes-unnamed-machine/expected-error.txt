@@ -1,0 +1,6 @@
+error: this configuration's machines are named only once they run, so say whether they're among `control_planes` with `control_plane = true`, or `false` for workers
+ --> fixtures/bad-configs/kubernetes-unnamed-machine/system.toml:9:26
+  |
+9 | control_planes = { cp1 = "10.0.0.1" }
+  |                          ^^^^^^^^^^ `services.kubernetes.control_planes` is set here
+  = reported by modules/kubernetes.star

@@ -1,0 +1,9 @@
+# A role's machines are named only once they run, so it says whether they're control planes.
+[system]
+secret_recipients = ["age1752tz55mdpnqrasdfja6pzw76jhqf532f2dhr5jpkngrfhz5ec0sax8ykl"]
+
+[services.kubernetes]
+enable = true
+version = "1.37"
+node_networks = ["10.0.0.0/24"]
+control_planes = { cp1 = "10.0.0.1" }
