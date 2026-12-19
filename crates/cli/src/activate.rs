@@ -1202,7 +1202,7 @@ fn switch_steps(
     steps.time("reload", || {
         systemctl("try-reload-or-restart", &activation.reload)
     })?;
-    steps.time("start", || systemctl("start", &start))?;
+    steps.time("start", || start_units(&start))?;
     steps.time("user-managers", || {
         switch_user_managers(root, &before, &after, units_as_they_were)
     });
@@ -1770,6 +1770,92 @@ fn systemctl(verb: &str, units: &BTreeSet<String>) -> Result<(), String> {
     run(Command::new("systemctl").arg(verb).args(units))
 }
 
+/// How long a switch waits for units to start before leaving them to it.
+const STARTING: Duration = Duration::from_secs(90);
+
+/// Starts `units`, and waits for them up to [`STARTING`]. One that takes longer, as etcd waiting
+/// for the cluster it joins, goes on starting by itself and is said; one that fails fails the
+/// switch.
+fn start_units(units: &BTreeSet<String>) -> Result<(), String> {
+    if units.is_empty() {
+        return Ok(());
+    }
+    run(Command::new("systemctl")
+        .arg("start")
+        .arg("--no-block")
+        .args(units))?;
+    let ends = Instant::now() + STARTING;
+    loop {
+        let jobs = Command::new("systemctl")
+            .args(["list-jobs", "--plain", "--no-legend"])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default();
+        let pending: BTreeSet<String> = jobs
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .map(str::to_owned)
+            .collect();
+        let failed = |unit: &&String| {
+            Command::new("systemctl")
+                .args(["is-failed", "--quiet", unit])
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        let failed: BTreeSet<String> = units.iter().filter(failed).cloned().collect();
+        match started(units, &pending, &failed, Instant::now() > ends) {
+            Started::Waiting => std::thread::sleep(Duration::from_millis(250)),
+            Started::Yes => return Ok(()),
+            Started::Still(message) => {
+                eprintln!("{message}");
+                return Ok(());
+            }
+            Started::Failed(message) => return Err(message),
+        }
+    }
+}
+
+/// How starting units is going.
+#[derive(Debug, PartialEq, Eq)]
+enum Started {
+    Waiting,
+    Yes,
+    /// Some are still starting, as the message says.
+    Still(String),
+    Failed(String),
+}
+
+/// How starting `units` is going, with the units systemd has jobs for still `pending`, those that
+/// `failed`, and whether it's `overdue`.
+fn started(
+    units: &BTreeSet<String>,
+    pending: &BTreeSet<String>,
+    failed: &BTreeSet<String>,
+    overdue: bool,
+) -> Started {
+    let list = |units: &[&String]| {
+        let names: Vec<&str> = units.iter().map(|unit| unit.as_str()).collect();
+        names.join(", ")
+    };
+    let failed: Vec<&String> = units.intersection(failed).collect();
+    if let Some(first) = failed.first() {
+        return Started::Failed(format!(
+            "{} failed to start; `systemctl status {first}` says why",
+            list(&failed)
+        ));
+    }
+    let pending: Vec<&String> = units.intersection(pending).collect();
+    match (pending.is_empty(), overdue) {
+        (true, _) => Started::Yes,
+        (false, false) => Started::Waiting,
+        (false, true) => Started::Still(format!(
+            "still starting, and left to it: {}; `systemctl status {}` says what it waits for",
+            list(&pending),
+            pending[0]
+        )),
+    }
+}
+
 /// Runs `command`, or says why it failed.
 pub(crate) fn run(command: &mut Command) -> Result<(), String> {
     let program = command.get_program().to_string_lossy().into_owned();
@@ -1783,6 +1869,26 @@ mod tests {
     use wrath_eval::UnitAction;
 
     use super::*;
+
+    #[test]
+    fn a_switch_waits_for_units_to_start_but_not_forever() {
+        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let units = set(&["etcd.service", "kubelet.service"]);
+        let none = BTreeSet::new();
+        assert_eq!(started(&units, &none, &none, false), Started::Yes);
+        let etcd = set(&["etcd.service"]);
+        let others = set(&["other.service"]);
+        assert_eq!(started(&units, &etcd, &none, false), Started::Waiting);
+        assert_eq!(started(&units, &others, &others, false), Started::Yes);
+        assert!(matches!(
+            started(&units, &etcd, &none, true),
+            Started::Still(message) if message.contains("etcd.service")
+        ));
+        assert!(matches!(
+            started(&units, &etcd, &set(&["kubelet.service"]), false),
+            Started::Failed(message) if message.contains("kubelet.service failed")
+        ));
+    }
 
     #[test]
     fn a_service_reloads_when_a_file_it_reads_is_filled_in_differently() {
