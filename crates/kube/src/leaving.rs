@@ -72,9 +72,13 @@ pub fn leave(layout: &Layout, force: bool, erase: bool) -> Result<String, String
         eprintln!("some pods didn't stop; a reboot ends them");
     }
     systemctl("stop", &["kubernetes.service", "kubernetes.target"])?;
-    // The next cluster gives this node other addresses for its pods.
-    for link in ["cni0", "flannel.1", "flannel-wg"] {
+    // The next cluster gives this node other addresses for its pods, and may connect them with
+    // another network, so what a network installed in the cluster left goes too.
+    for link in NETWORK_LINKS {
         let _ = output("ip", &["link", "delete", link]);
+    }
+    for config in unmanaged(Path::new(CNI_CONFIGS)) {
+        remove(&config)?;
     }
     let state = layout.state();
     let mut gone = vec![
@@ -107,6 +111,27 @@ pub fn leave(layout: &Layout, force: bool, erase: bool) -> Result<String, String
              name"
         )
     })
+}
+
+/// The interfaces networks that connect pods make on a node: flannel's, and Cilium's.
+const NETWORK_LINKS: [&str; 6] = [
+    "cni0",
+    "flannel.1",
+    "flannel-wg",
+    "cilium_host",
+    "cilium_vxlan",
+    "cilium_geneve",
+];
+
+/// Where the container runtime finds how pods are connected.
+const CNI_CONFIGS: &str = "/etc/cni/net.d";
+
+/// The files in `dir` the system didn't put there, as a network installed in the cluster writes
+/// its configuration. The system's own are links to where it keeps its files.
+fn unmanaged(dir: &Path) -> Vec<std::path::PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let theirs = entries.filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_symlink()));
+    theirs.map(|entry| entry.path()).collect()
 }
 
 /// Keeps new pods off `name`, and evicts those it has, but for a DaemonSet's and the node's own,
@@ -258,6 +283,22 @@ mod tests {
             voters_besides(&members, "https://10.0.0.1:2380"),
             "https://10.0.0.2:2379"
         );
+    }
+
+    #[test]
+    fn what_a_network_in_the_cluster_wrote_goes_and_the_systems_own_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("05-cilium.conflist"), "{}").unwrap();
+        std::os::unix::fs::symlink(
+            "/etc/.wrath/cni/net.d/10-flannel.conflist",
+            dir.path().join("10-flannel.conflist"),
+        )
+        .unwrap();
+        assert_eq!(
+            unmanaged(dir.path()),
+            [dir.path().join("05-cilium.conflist")]
+        );
+        assert!(unmanaged(&dir.path().join("none")).is_empty());
     }
 
     #[test]
