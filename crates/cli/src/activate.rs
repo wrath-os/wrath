@@ -1138,6 +1138,17 @@ fn switch_steps(
     steps: &mut Steps,
 ) -> Result<(), String> {
     let (before, after, mut activation) = steps.time("compare", || compare(old, system))?;
+    // Restarting the unit this switch runs in, such as `wrath-upgrade.service`, would end the
+    // switch halfway; it runs as it now is the next time it starts.
+    let own = fs::read_to_string("/proc/self/cgroup").ok();
+    let own = own.as_deref().and_then(running_in);
+    if spare(&mut activation, own.as_deref()) {
+        eprintln!(
+            "wrath: {} runs this switch, so it's left running; its changes take effect when it \
+             next starts",
+            own.unwrap_or_default()
+        );
+    }
     let units_as_they_were =
         old.is_some_and(|old| units_as_they_were(old, system, &before, &after));
     let passwd = fs::read_to_string(system.join("etc/passwd")).unwrap_or_default();
@@ -1207,6 +1218,28 @@ fn switch_steps(
         switch_user_managers(root, &before, &after, units_as_they_were)
     });
     steps.time("foreign", || link_foreign(root, system))
+}
+
+/// The service a process runs in, from its `/proc/self/cgroup`, or `None` outside one, as in a
+/// login session's scope.
+fn running_in(cgroup: &str) -> Option<String> {
+    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let unit = path.rsplit('/').next()?;
+    unit.ends_with(".service").then(|| unit.to_owned())
+}
+
+/// Takes `own` out of what `activation` stops, restarts or reloads, saying whether it was in any.
+fn spare(activation: &mut Activation, own: Option<&str>) -> bool {
+    let Some(own) = own else {
+        return false;
+    };
+    let sets = [
+        &mut activation.stop,
+        &mut activation.restart,
+        &mut activation.reload,
+    ];
+    sets.into_iter()
+        .fold(false, |any, set| set.remove(own) | any)
 }
 
 /// What switching from `old` to `system` compares, and does to the units.
@@ -2801,6 +2834,45 @@ mod tests {
                 mine + 1
             )]
         );
+    }
+
+    #[test]
+    fn the_unit_a_switch_runs_in_is_named_from_its_cgroup() {
+        let unit = |cgroup: &str| running_in(cgroup);
+        assert_eq!(
+            unit("0::/system.slice/wrath-upgrade.service\n").as_deref(),
+            Some("wrath-upgrade.service")
+        );
+        assert_eq!(
+            unit("0::/system.slice/system-wrath.slice/wrath-apply@n1.service\n").as_deref(),
+            Some("wrath-apply@n1.service")
+        );
+        assert_eq!(
+            unit("0::/user.slice/user-1000.slice/session-3.scope\n"),
+            None
+        );
+        assert_eq!(unit("0::/init.scope\n"), None);
+        assert_eq!(unit(""), None);
+    }
+
+    #[test]
+    fn a_switch_leaves_the_unit_it_runs_in_alone() {
+        let mut activation = Activation::default();
+        for set in [
+            &mut activation.restart,
+            &mut activation.stop,
+            &mut activation.reload,
+        ] {
+            set.insert("wrath-upgrade.service".to_owned());
+            set.insert("kubelet.service".to_owned());
+        }
+        assert!(spare(&mut activation, Some("wrath-upgrade.service")));
+        for set in [&activation.restart, &activation.stop, &activation.reload] {
+            assert_eq!(set.iter().collect::<Vec<_>>(), ["kubelet.service"]);
+        }
+        assert!(!spare(&mut activation, Some("wrath-upgrade.service")));
+        assert!(!spare(&mut activation, None));
+        assert_eq!(activation.restart.len(), 1);
     }
 
     #[test]
