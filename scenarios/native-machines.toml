@@ -25,7 +25,7 @@ until HOME=/root ssh stick true 2>/dev/null; do sleep 1; done; echo reached
   # A fleet's configuration with one role and no machines yet.
   { run = "mkdir -p /tmp/fleet/roles && printf '[system]\\nhostname = \"server\"\\n' > /tmp/fleet/roles/server.toml && wrath -C /tmp/fleet machines pending", stdout_contains = "no pending machines" },
   { run = '''
-starmole invite --uses 5 --prefix pending --tags pending > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
+starmole invite --uses 5 --prefix pending --tags pending --renew-until 7d > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
 HOME=/root ssh stick 'starmole join -' < /tmp/invite 2>&1; echo joined
 ''', stdout_contains = "joined" },
   { until = "starmole status --json | grep -q '\"pending-'" },

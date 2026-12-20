@@ -337,8 +337,11 @@ For a fleet, installers can join starmole by themselves with one invite for seve
 which names each `pending-` and its node id:
 
 ```sh
-starmole invite --uses 50 --prefix pending --tags pending --expires 7d
+starmole invite --uses 50 --prefix pending --tags pending --renew-until 7d --expires 7d
 ```
+
+A machine that joins with it renews its certificate for 7 days at most, so one nobody accepts drops
+off by itself.
 
 Then see what turned up, give one a name and a role, and install it:
 

@@ -19,6 +19,8 @@ const MACHINES: &str = "machines.toml";
 /// The start of the names starmole gives machines that joined with an enrolment invite made with
 /// `--prefix pending`.
 const PENDING: &str = "pending-";
+/// The tag an enrolment invite made with `--tags pending` gives each machine.
+const PENDING_TAG: &str = "pending";
 
 /// Lists the pending machines the local starmole knows, each with its hardware in a line and the
 /// machine in `machines.toml` it looks like, when its UUID is listed there.
@@ -177,8 +179,9 @@ pub fn listed_by_uuid(config: &Path, remote: &Remote) -> Result<Option<String>, 
         .map(str::to_owned))
 }
 
-/// The machines `starmole status --json` lists whose names say they're pending, each with when
-/// it was last seen.
+/// The machines `starmole status --json` lists as pending, each with when it was last seen: named
+/// `pending-` and with the tag `pending`, the way an enrolment invite makes them. A starmole
+/// before 0.3.4 says no tags, and then the name alone has to do.
 fn pending_names(status: &str) -> Result<Vec<(String, Option<u64>)>, String> {
     let status: Value = serde_json::from_str(status)
         .map_err(|e| format!("`starmole status --json` isn't JSON: {e}"))?;
@@ -186,7 +189,13 @@ fn pending_names(status: &str) -> Result<Vec<(String, Option<u64>)>, String> {
     let mut pending: Vec<(String, Option<u64>)> = peers
         .filter_map(|peer| {
             let name = peer["name"].as_str()?;
-            name.starts_with(PENDING)
+            // Neither proves anything: whoever may issue such a name can make one up. The
+            // hardware the machine reports is what's checked.
+            let tagged = match peer["tags"].as_array() {
+                Some(tags) => tags.iter().any(|tag| tag == PENDING_TAG),
+                None => true,
+            };
+            (name.starts_with(PENDING) && tagged)
                 .then(|| (name.to_owned(), peer["last_seen"].as_u64()))
         })
         .collect();
@@ -311,6 +320,16 @@ mod tests {
             ])
         );
         assert!(pending_names("not json").is_err());
+        // Where starmole says tags, a pending machine has the tag too.
+        let status = json!({ "peers": [
+            { "name": "pending-3f9a12bc04", "tags": ["pending"], "last_seen": 20 },
+            { "name": "pending-lookalike", "tags": ["worker"], "last_seen": 20 },
+            { "name": "pending-0a1b2c3d4e", "tags": [], "last_seen": 20 },
+        ]});
+        assert_eq!(
+            pending_names(&status.to_string()),
+            Ok(vec![("pending-3f9a12bc04".to_owned(), Some(20))])
+        );
     }
 
     #[test]
