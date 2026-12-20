@@ -203,6 +203,7 @@ wrath install [OPTIONS]
 - `--passphrase-file <FILE>`: A file with the disks' passphrase, instead of asking for it
 - `--identity <FILE>`: An age identity that decrypts the machine's keys under `secrets/machines/NAME`; without it, install asks for the passphrase `wrath secret machine` encrypted them to
 - `--key-passphrase-file <FILE>`: A file with that passphrase, instead of asking for it
+- `--join <FILE>`: A starmole invite, from `starmole invite --name NAME --replace`, that the new system joins its network with when it first starts
 - `--target <TARGET>`: Where the new system is mounted while it's installed
 - `--wipe`: Erase disks that have partitions already
 - `--built <PATH>`: A system already built and in /wrath/store, to install instead of building one [default: the one an image of a configuration with disks carries to install]
