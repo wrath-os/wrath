@@ -286,6 +286,7 @@ such as `reaching framework over SSH: it doesn't offer you the wrath agent`, and
 | `reboot` | Reboot, or soft reboot, into what's already chosen |
 | `command:NAME` | Run one command a module adds; `command:*` for all |
 | `push` | Send any system and switch to it, keep or roll back: an admin |
+| `install` | On a live system: be sent a system and install it onto the disks |
 
 `push` is root on the machine, so give it to people, by `node:` or a `group:` someone signs in
 to, never to a `tag:` that whoever hands out tags could give anyone; the plan warns when a tag
@@ -311,6 +312,26 @@ failed and what catching up would change. With `follow`, `push` or `reboot`, the
 to catch up, switch to another generation and reboot, and shows what they do as they do it. With
 `logs`, it shows the journal of a unit or of everything, as it's written or from the boot before.
 It reads them from the machine, which keeps them, so it has to be up.
+
+## Installing from somewhere else
+
+A machine booted from a live system with the agent, such as the installer with SSH or starmole,
+can be installed from wherever you have the configuration:
+
+```sh
+wrath install -C ~/machines --host stick --name n1 --role server --disk /dev/nvme0n1 --wipe
+```
+
+That builds the system locally, decrypts the machine's keys there with `--identity` or their
+passphrase, and sends both through the agent, with the configuration, the disks' passphrase and
+an invite from `--join`. The live system lays out its disks and installs, as `wrath install` would
+run there, and keeps what it was given readable only by root until install ends. Nothing is
+asked on the machine itself, so without `--disk` it matches its disks to the configuration on
+its own. When the configuration names no hardware profile, one is made from what the machine
+reports. Reboot it when install is done, and it starts from its disks.
+
+Through starmole, the live system's `[agent] allow` needs to give you `install`. It's for live
+systems only: an installed machine refuses it.
 
 ## What's missing
 

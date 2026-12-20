@@ -84,6 +84,10 @@ pub enum Step {
     /// as root with a key made for the run, and leaves the configuration in
     /// `/run/wrath-share/configs/<name>`. The VM's configuration needs SSH and DHCP.
     ApplyHost { config: String },
+    /// Installs `config` on the VM's disks from the host with `wrath install --host`, over SSH as
+    /// `ApplyHost` reaches it, with `args` for install too, such as `--disk`. The VM runs a live
+    /// system with SSH, DHCP and the tools install needs; `boot_installed` boots what it installed.
+    InstallHost { config: String, args: Vec<String> },
     /// Builds `config` on the host and copies it into the guest's store, leaving its path in
     /// `/run/wrath-share/system` and the configuration in `/run/wrath-share/configs/<name>`,
     /// for a step that installs it.
@@ -204,11 +208,13 @@ impl TryFrom<RawVmSpec> for VmSpec {
 }
 
 /// Every field a step may have, so scenarios using steps from later milestones can wait for them.
-pub const STEP_FIELDS: [&str; 21] = [
+pub const STEP_FIELDS: [&str; 23] = [
     "run_as",
     "on",
     "apply_config",
     "apply_host",
+    "install_host",
+    "args",
     "prepare_build",
     "boot_installed",
     "passphrase",
@@ -233,6 +239,9 @@ pub const STEP_FIELDS: [&str; 21] = [
 struct RawStep {
     apply_config: Option<String>,
     apply_host: Option<String>,
+    install_host: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
     prepare_build: Option<String>,
     boot_installed: Option<bool>,
     passphrase: Option<String>,
@@ -297,6 +306,12 @@ impl TryFrom<RawStep> for Step {
         if let Some(config) = raw.apply_host {
             return Ok(Self::ApplyHost { config });
         }
+        if let Some(config) = raw.install_host {
+            return Ok(Self::InstallHost {
+                config,
+                args: raw.args,
+            });
+        }
         let run_fields = raw.exit != 0 || raw.stdout_contains.is_some();
         let apply_fields = !raw.expect_plan.is_empty() || raw.try_for.is_some();
         match (raw.apply_config, raw.run, raw.expect_no_reboot) {
@@ -318,7 +333,8 @@ impl TryFrom<RawStep> for Step {
             (None, None, Some(true)) if !run_fields && !apply_fields => Ok(Self::ExpectNoReboot),
             _ => Err(
                 "a step is one of `apply_config` (with `expect_plan`, `try_for` and `exit`), \
-                 `apply_host`, `run` (with `run_as`, `exit` and `stdout_contains`), \
+                 `apply_host`, `install_host` (with `args`), `run` (with `run_as`, `exit` and \
+                 `stdout_contains`), \
                  `until`, `reboot = true` or `expect_no_reboot = true`"
                     .into(),
             ),
@@ -1127,6 +1143,10 @@ impl VmRun<'_> {
                     self.apply_host(agent, config, ssh_port(cid), deadline)?;
                     current = config;
                 }
+                Step::InstallHost { config, args } => {
+                    self.install_host(agent, config, args, ssh_port(cid), deadline)?;
+                    current = config;
+                }
                 Step::PrepareBuild { config } => self.prepare_build(agent, config, deadline)?,
                 Step::BootInstalled {
                     passphrase,
@@ -1526,11 +1546,10 @@ impl VmRun<'_> {
         self.spec
             .steps
             .iter()
-            .any(|step| matches!(step, Step::ApplyHost { .. }))
+            .any(|step| matches!(step, Step::ApplyHost { .. } | Step::InstallHost { .. }))
     }
 
-    /// Switches the VM to `config` from the host with `wrath apply --host`, over SSH on `port`,
-    /// giving root a key made for the run first.
+    /// Switches the VM to `config` from the host with `wrath apply --host`, over SSH on `port`.
     fn apply_host(
         &self,
         agent: &mut Client<VsockStream>,
@@ -1538,6 +1557,57 @@ impl VmRun<'_> {
         port: u16,
         deadline: Instant,
     ) -> Result<(), String> {
+        let ssh = self.ssh_as_root(agent, port, deadline)?;
+        host_command(
+            self.host
+                .command(&[
+                    "apply",
+                    "--config",
+                    config,
+                    "--host",
+                    "root@127.0.0.1",
+                    "-y",
+                ])
+                .env("WRATH_SSH", ssh),
+        )
+        .map_err(|e| format!("applying `{config}` over SSH failed: {e}"))?;
+        self.share_config(config)
+    }
+
+    /// Installs `config` on the VM's disks from the host with `wrath install --host`, over SSH
+    /// on `port`, as a test generation the harness reaches once it boots.
+    fn install_host(
+        &self,
+        agent: &mut Client<VsockStream>,
+        config: &str,
+        args: &[String],
+        port: u16,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let ssh = self.ssh_as_root(agent, port, deadline)?;
+        let mut words = vec![
+            "install",
+            "--config",
+            config,
+            "--host",
+            "root@127.0.0.1",
+            "--test",
+            "-y",
+        ];
+        words.extend(args.iter().map(String::as_str));
+        host_command(self.host.command(&words).env("WRATH_SSH", ssh))
+            .map_err(|e| format!("installing `{config}` over SSH failed: {e}"))?;
+        self.share_config(config)
+    }
+
+    /// How the host reaches root on the VM over SSH on `port`, as `WRATH_SSH` says it: with a
+    /// key made for the run, which root is given the first time.
+    fn ssh_as_root(
+        &self,
+        agent: &mut Client<VsockStream>,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<String, String> {
         let key = self.dir.join("ssh-host-key");
         if !key.exists() {
             host_command(
@@ -1557,25 +1627,11 @@ impl VmRun<'_> {
                 return Err(format!("giving root the SSH key failed: {}", stderr.trim()));
             }
         }
-        let ssh = format!(
+        Ok(format!(
             "ssh -p {port} -i {} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
              -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=10",
             key.display()
-        );
-        host_command(
-            self.host
-                .command(&[
-                    "apply",
-                    "--config",
-                    config,
-                    "--host",
-                    "root@127.0.0.1",
-                    "-y",
-                ])
-                .env("WRATH_SSH", ssh),
-        )
-        .map_err(|e| format!("applying `{config}` over SSH failed: {e}"))?;
-        self.share_config(config)
+        ))
     }
 
     /// Builds `config` on the host as a test generation, copies it into the guest's store and

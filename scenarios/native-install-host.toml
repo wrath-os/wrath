@@ -1,0 +1,27 @@
+title = "a machine booted from a live system is installed from the host through its agent"
+notes = "The host builds the configuration, decrypts the machine's key with its passphrase and sends both, with the configuration and the disks' passphrase, through the live system's agent, whose install lays out the blank disk. Nothing it was given is left behind."
+
+[vm]
+config = "scenarios/fixtures/native-install-host"
+store = "wrath"
+tpm = true
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+steps = [
+  { run = "test -e /var/lib/wrath/machine.toml && echo installed || echo live", stdout_contains = "live" },
+  { install_host = "scenarios/fixtures/native-install", args = [
+    "--disk", "/dev/vdb",
+    "--passphrase-file", "scenarios/fixtures/native-install-host/passphrase",
+    "--key-passphrase-file", "scenarios/fixtures/native-install-host/key-passphrase",
+  ] },
+  # What install was given went with its operation, and its record never had it.
+  { run = "ls /run/wrath | grep -c install- || true", stdout_contains = "0" },
+  { run = "grep -rqe 'correct horse' -e 'BEGIN OPENSSH' /wrath/operations && echo kept || echo gone", stdout_contains = "gone" },
+  # No passphrase typed: the TPM unlocked the disk the stick laid out.
+  { boot_installed = true },
+  { run = "findmnt -no SOURCE /", stdout_contains = "/dev/mapper/main0-system" },
+  # The host key it boots with is the one made ahead, which the host decrypted.
+  { run = "cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub | grep -qxF \"$(cut -d' ' -f2 /etc/wrath/secrets/machines/t-01/ssh_host_ed25519_key.pub)\" && echo same", stdout_contains = "same" },
+  { run = "hostname", stdout_contains = "t-01" },
+]
+timeout_secs = 1800

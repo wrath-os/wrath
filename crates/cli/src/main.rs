@@ -148,6 +148,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Made once per run, so a big variant costs nothing.
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Show what's running and whether it matches the configuration
     Status {
@@ -373,6 +375,13 @@ enum Command {
         /// joins its network with when it first starts
         #[arg(long, value_name = "FILE")]
         join: Option<PathBuf>,
+        /// Install another machine, booted from a live system and reached through starmole or
+        /// `ssh NAME`: the system is built here and sent with the machine's keys, decrypted here
+        #[arg(long, value_name = "NAME", conflicts_with_all = ["answers", "system", "release"])]
+        host: Option<String>,
+        /// The machine's keys, decrypted already, each in a file named as the key
+        #[arg(long, value_name = "DIR", hide = true, conflicts_with = "host")]
+        keys: Option<PathBuf>,
         /// Where the new system is mounted while it's installed
         #[arg(long, default_value = "/mnt")]
         target: PathBuf,
@@ -1323,12 +1332,47 @@ fn run() -> ExitCode {
             install_answers(&answers, &modules, how)
         }),
         Command::Install {
+            host: Some(host),
             disks,
             name,
             passphrase_file,
             identity,
             key_passphrase_file,
             join,
+            wipe,
+            yes,
+            test,
+            ..
+        } => machine().and_then(|config| {
+            let remote = host::Remote::new(&host)?;
+            let config = with_hardware(config, name.as_deref(), &|| remote.hardware())?;
+            let Some(model) = model(&config, &modules) else {
+                return Ok(ExitCode::FAILURE);
+            };
+            let model = generations::locked(&config, model)?;
+            let how = host::Installing {
+                name: name.as_deref(),
+                role: given_role(),
+                hardware: given_hardware(),
+                disks: &disks,
+                wipe,
+                passphrase: passphrase_file.as_deref(),
+                identity: identity.as_deref(),
+                key_passphrase: key_passphrase_file.as_deref(),
+                join: join.as_deref(),
+                yes,
+                test,
+            };
+            host::install(&config, model, &remote, &how)
+        }),
+        Command::Install {
+            disks,
+            name,
+            passphrase_file,
+            identity,
+            key_passphrase_file,
+            join,
+            keys,
             target,
             wipe,
             yes,
@@ -1338,24 +1382,10 @@ fn run() -> ExitCode {
             ..
         } => machine().and_then(|config| {
             let system = system.or_else(|| fs::read_link(Path::new("/").join(INSTALL)).ok());
-            // A configuration that doesn't say what hardware it's for gets a profile of what
-            // this machine has, unless what's installed is built already. The machine's entry in
-            // `machines.toml` names it, or else its name does.
-            let listed = name
-                .as_deref()
-                .and_then(|name| machine::listed(&config, name))
-                .and_then(|listed| listed.hardware)
-                .filter(|_| HARDWARE.get().and_then(Option::as_deref).is_none());
-            let config = match listed {
-                _ if system.is_some() || names_hardware(&config) => config,
-                Some(listed) if config.join(format!("hardware/{listed}.toml")).is_file() => {
-                    MADE_HARDWARE.set(Some(listed)).expect("made once");
-                    config
-                }
-                Some(listed) => with_made_profile(&config, &listed, true)?,
-                None => {
-                    with_made_profile(&config, name.as_deref().unwrap_or("this-machine"), false)?
-                }
+            // What's built already says its own hardware.
+            let config = match system {
+                Some(_) => config,
+                None => with_hardware(config, name.as_deref(), &|| Ok(hardware::inventory()))?,
             };
             if release && !release::follow::chosen() {
                 return Err("`--release` installs from a URL; give it with `-C URL`".to_owned());
@@ -1403,6 +1433,7 @@ fn run() -> ExitCode {
                     test,
                     answers: None,
                     join: join.as_deref(),
+                    keys: keys.as_deref(),
                 },
             )
         }),
@@ -1548,13 +1579,16 @@ fn run() -> ExitCode {
         },
         Command::Agent {
             ended: Some(id), ..
-        } => agent::operation::end(
-            Path::new("/"),
-            &id,
-            std::env::var("SERVICE_RESULT").ok().as_deref(),
-            std::env::var("EXIT_STATUS").ok().as_deref(),
-        )
-        .map(|()| ExitCode::SUCCESS),
+        } => {
+            agent::forget_install(Path::new("/"), &id);
+            agent::operation::end(
+                Path::new("/"),
+                &id,
+                std::env::var("SERVICE_RESULT").ok().as_deref(),
+                std::env::var("EXIT_STATUS").ok().as_deref(),
+            )
+            .map(|()| ExitCode::SUCCESS)
+        }
         Command::Agent { front, .. } => match &cli.on {
             Some(host) => {
                 host::say_nothing_of_how();
@@ -1661,6 +1695,7 @@ fn asks_for_answers(command: &Command, configured: bool) -> bool {
     let Command::Install {
         answers: None,
         system: None,
+        host: None,
         ..
     } = command
     else {
@@ -1706,6 +1741,7 @@ fn install_answers(
             test,
             answers: Some(answers),
             join: None,
+            keys: None,
         },
     )
 }
@@ -1761,10 +1797,38 @@ fn names_hardware(config: &Path) -> bool {
     named || hardware(config).is_some()
 }
 
+/// `config`, or when it doesn't say what hardware it's for, a copy with a profile of what the
+/// machine being installed has, from its `inventory`. The machine's entry in `machines.toml`
+/// names the profile, or else its `name` does.
+fn with_hardware(
+    config: PathBuf,
+    name: Option<&str>,
+    inventory: &dyn Fn() -> Result<serde_json::Value, String>,
+) -> Result<PathBuf, String> {
+    let listed = name
+        .and_then(|name| machine::listed(&config, name))
+        .and_then(|listed| listed.hardware)
+        .filter(|_| HARDWARE.get().and_then(Option::as_deref).is_none());
+    match listed {
+        _ if names_hardware(&config) => Ok(config),
+        Some(listed) if config.join(format!("hardware/{listed}.toml")).is_file() => {
+            MADE_HARDWARE.set(Some(listed)).expect("made once");
+            Ok(config)
+        }
+        Some(listed) => with_made_profile(&config, &listed, true, inventory),
+        None => with_made_profile(&config, name.unwrap_or("this-machine"), false, inventory),
+    }
+}
+
 /// A copy of `config` with the hardware profile `name` for this machine, made from what grapes has
 /// for its parts, for install to build with and copy to the machine. `listed` is when its entry in
 /// `machines.toml` names the profile already.
-fn with_made_profile(config: &Path, name: &str, listed: bool) -> Result<PathBuf, String> {
+fn with_made_profile(
+    config: &Path,
+    name: &str,
+    listed: bool,
+    inventory: &dyn Fn() -> Result<serde_json::Value, String>,
+) -> Result<PathBuf, String> {
     let copy = std::env::temp_dir().join(format!("wrath-install-{}", std::process::id()));
     let copied = std::process::Command::new("cp")
         .arg("-rT")
@@ -1780,7 +1844,7 @@ fn with_made_profile(config: &Path, name: &str, listed: bool) -> Result<PathBuf,
     }
     let file = copy.join(format!("hardware/{name}.toml"));
     if !file.exists() {
-        let profile = hardware::profile(&hardware::inventory(), &places::grapes()?)?;
+        let profile = hardware::profile(&inventory()?, &places::grapes()?)?;
         std::fs::create_dir_all(copy.join("hardware")).map_err(|e| e.to_string())?;
         wrath_build::whole::write(&file, profile)
             .map_err(|e| format!("{}: {e}", file.display()))?;

@@ -127,6 +127,9 @@ pub struct Install<'a> {
     pub answers: Option<&'a crate::answers::Answers>,
     /// A starmole invite the new system joins its network with when it first starts.
     pub join: Option<&'a Path>,
+    /// The machine's keys, decrypted already, each in a file named as the key: what
+    /// `install --host` sent.
+    pub keys: Option<&'a Path>,
 }
 
 /// The devices given with `--disk`, by the disk of the layout they're for. One given without a
@@ -608,21 +611,35 @@ fn lay_out(
 /// decrypted, with the file each goes to in the new system: with the identity install was given,
 /// which isn't copied anywhere, or else with the passphrase they were also encrypted to, from
 /// `--key-passphrase-file` or asked for. Done before anything is written to the disks, so a key
-/// that can't be decrypted stops install while nothing has changed.
+/// that can't be decrypted stops install while nothing has changed. Keys `install --host` sent
+/// are decrypted already.
 fn machine_keys(how: &Install, name: Option<&str>) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    match how.keys {
+        Some(given) => given_keys(given),
+        None => decrypt_keys(how.config, name, how.identity, how.key_passphrase),
+    }
+}
+
+/// The keys made ahead for machine `name` in the configuration at `config`, decrypted with
+/// `identity`, or else with the passphrase in the file `key_passphrase` or asked for.
+pub fn decrypt_keys(
+    config: &Path,
+    name: Option<&str>,
+    identity: Option<&Path>,
+    key_passphrase: Option<&Path>,
+) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let Some(name) = name else {
         return Ok(Vec::new());
     };
-    let dir = crate::machine_keys::dir(how.config, name);
-    let mut passphrase = how
-        .key_passphrase
+    let dir = crate::machine_keys::dir(config, name);
+    let mut passphrase = key_passphrase
         .map(crate::machine_keys::read_passphrase)
         .transpose()?;
     let mut keys = Vec::new();
     for (key, file) in crate::machine_keys::KEYS {
         let encrypted = crate::machine_keys::to_recipients(&dir, key);
         let locked = crate::machine_keys::to_passphrase(&dir, key);
-        let decrypted = match how.identity {
+        let decrypted = match identity {
             Some(identity) if encrypted.is_file() => decrypt(&encrypted, identity)?,
             _ if locked.is_file() => unlock(&locked, name, &mut passphrase)?,
             _ if encrypted.is_file() => {
@@ -634,6 +651,20 @@ fn machine_keys(how: &Install, name: Option<&str>) -> Result<Vec<(&'static str, 
             _ => continue,
         };
         keys.push((file, decrypted));
+    }
+    Ok(keys)
+}
+
+/// The decrypted keys in `dir`, each in a file named as the key, with the file each goes to.
+fn given_keys(dir: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    let mut keys = Vec::new();
+    for (key, file) in crate::machine_keys::KEYS {
+        let path = dir.join(key);
+        match std::fs::read(&path) {
+            Ok(secret) => keys.push((file, secret)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
     }
     Ok(keys)
 }
@@ -745,7 +776,7 @@ const JOIN: &str = "etc/starmole/join";
 /// The starmole invite in `file`, for a configuration that runs starmole: the file can be all
 /// that `starmole invite` printed. Read before anything is written to the disks, so a wrong file
 /// stops install while nothing has changed.
-fn invite(file: &Path, model: &Model) -> Result<String, String> {
+pub fn invite(file: &Path, model: &Model) -> Result<String, String> {
     if !model.units.contains_key("starmole-join.service") {
         return Err(
             "the configuration doesn't run starmole, so nothing would join with the \
@@ -1094,6 +1125,7 @@ mod tests {
             test: false,
             answers: None,
             join: None,
+            keys: None,
         };
         record_machine(&how).unwrap();
         let file = target
@@ -1215,6 +1247,7 @@ mod tests {
             test: false,
             answers: None,
             join: None,
+            keys: None,
         };
 
         // No keys made ahead, or no name to find them by: nothing to place.
@@ -1233,6 +1266,19 @@ mod tests {
         );
         let err = machine_keys(&install(Some(&wrong)), Some("w-01")).unwrap_err();
         assert!(err.contains("doesn't decrypt"), "{err}");
+        // Keys `install --host` decrypted elsewhere are taken as they are, whatever the
+        // configuration has.
+        let given = dir.path().join("given");
+        std::fs::create_dir_all(&given).unwrap();
+        std::fs::write(given.join("initrd_ed25519_key"), "initrd key").unwrap();
+        let how = Install {
+            keys: Some(&given),
+            ..install(Some(&wrong))
+        };
+        assert_eq!(
+            machine_keys(&how, Some("w-01")),
+            Ok(vec![("etc/ssh/initrd_ed25519_key", b"initrd key".to_vec())])
+        );
     }
 
     const LSBLK: &str = r#"{"blockdevices": [

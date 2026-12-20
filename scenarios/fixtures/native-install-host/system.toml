@@ -1,0 +1,12 @@
+# A live system another machine installs onto its disks with `wrath install --host`, over SSH:
+# it has the tools install needs and nothing to install of its own.
+packages = ["cryptsetup", "btrfs-progs", "dosfstools"]
+
+[system]
+hostname = "stick"
+
+[networking]
+dhcp = true
+
+[services.ssh]
+enable = true

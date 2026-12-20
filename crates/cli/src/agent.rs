@@ -57,10 +57,13 @@ const READING: &[&str] = &[
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
     "have", "send", "apply", "keep", "rollback", "follow", "reboot", "provide", "store", "command",
+    "install",
 ];
 /// The verbs that run whatever system the caller chooses, and follow what they started. The
 /// grant `push` gives them together, since whoever may do one of them is the machine's admin.
 const PUSHING: &[&str] = &["have", "send", "apply", "keep", "rollback", "operation"];
+/// The verbs the grant `install` gives besides itself: a live machine is sent what it installs.
+const INSTALLING: &[&str] = &["have", "send"];
 
 /// What a rule names to allow `verb`.
 fn grant(verb: &str) -> &str {
@@ -331,6 +334,81 @@ fn strings(value: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Where install operation `id` keeps what its request carries, under the machine's root.
+fn install_dir(id: &str) -> String {
+    format!("run/wrath/install-{id}")
+}
+
+/// Removes what install operation `id` was given, when it was one.
+pub fn forget_install(root: &Path, id: &str) {
+    let _ = fs::remove_dir_all(root.join(install_dir(id)));
+}
+
+/// The fields of an `install` request that are secret, or too big for its record.
+const INSTALL_GIVEN: &[&str] = &["config", "keys", "passphrase", "join"];
+
+/// `request` as its operation's record keeps it: an install's without what it was given.
+fn without_secrets(request: &Value) -> Value {
+    let mut recorded = request.clone();
+    if request["verb"] == "install"
+        && let Some(fields) = recorded.as_object_mut()
+    {
+        for field in INSTALL_GIVEN {
+            fields.remove(*field);
+        }
+    }
+    recorded
+}
+
+/// Writes what an `install` request carries into `dir`, which only root reads: the configuration
+/// unpacked, each of the machine's keys install knows under its name, the disks' passphrase and
+/// the invite.
+fn write_install(dir: &Path, request: &Value) -> Result<(), String> {
+    use base64::Engine;
+    use std::os::unix::fs::DirBuilderExt;
+    let decode = |field: &str, text: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(text)
+            .map_err(|e| format!("`{field}` isn't base64: {e}"))
+    };
+    let shown = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    let parent = dir.parent().expect("under /run/wrath");
+    fs::create_dir_all(parent).map_err(|e| shown(parent, e))?;
+    let _ = fs::remove_dir_all(dir);
+    for each in [dir.to_path_buf(), dir.join("keys"), dir.join("config")] {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&each)
+            .map_err(|e| shown(&each, e))?;
+    }
+    let config = request["config"]
+        .as_str()
+        .ok_or("`install` carries the configuration")?;
+    let config = decode("config", config)?;
+    tar::Archive::new(flate2::read::GzDecoder::new(config.as_slice()))
+        .unpack(dir.join("config"))
+        .map_err(|e| format!("unpacking the configuration: {e}"))?;
+    let keys = request["keys"].as_object().into_iter().flatten();
+    for (key, secret) in keys {
+        if !crate::machine_keys::KEYS
+            .iter()
+            .any(|(known, _)| known == key)
+        {
+            return Err(format!("`{key}` isn't a key install places"));
+        }
+        let secret = decode(key, secret.as_str().unwrap_or_default())?;
+        let file = dir.join("keys").join(key);
+        whole::replace(&file, secret, 0o600).map_err(|e| shown(&file, e))?;
+    }
+    for field in ["passphrase", "join"] {
+        if let Some(text) = request[field].as_str() {
+            let file = dir.join(field);
+            whole::replace(&file, text, 0o600).map_err(|e| shown(&file, e))?;
+        }
+    }
+    Ok(())
+}
+
 /// The machine's wrath serving one stream.
 struct Agent {
     /// `/`, or a directory standing in for it in tests.
@@ -454,7 +532,9 @@ impl Agent {
                 let rest = io::copy(&mut chunks, &mut io::sink()).map_err(|e| e.to_string());
                 received.and(rest).map(|_| 0)
             }
-            "apply" | "keep" | "rollback" | "follow" => self.operate(verb, request, out),
+            "apply" | "keep" | "rollback" | "follow" | "install" => {
+                self.operate(verb, request, out)
+            }
             "operation" => match request["id"].as_str().filter(|id| operation::is_id(id)) {
                 Some(id) => {
                     let skip = request["skip"].as_u64().unwrap_or(0);
@@ -523,6 +603,7 @@ impl Agent {
                     && rule.verbs.iter().any(|allowed| {
                         allowed == "*"
                             || allowed == grant(verb)
+                            || (allowed == "install" && INSTALLING.contains(&verb))
                             // Whoever may start an operation may follow it again.
                             || (verb == "operation" && allowed == "follow")
                             // Whoever may run one command a module adds, or read one kind of
@@ -736,6 +817,8 @@ impl Agent {
             self.apply(request)?
         } else if verb == "command" {
             self.module_command(request)?.0
+        } else if verb == "install" {
+            self.install(id, request)?
         } else if verb == "follow" {
             // What the upgrade timer runs: catching up with what the machine follows, as its own
             // configuration says, whoever asks.
@@ -759,7 +842,11 @@ impl Agent {
         let wrath = fs::canonicalize(command.get_program())
             .map_err(|e| format!("{}: {e}", command.get_program().to_string_lossy()))?;
         let caller = self.caller.describe();
-        operation::write(&self.root, &operation::started(id, verb, &caller, request))?;
+        let recorded = without_secrets(request);
+        operation::write(
+            &self.root,
+            &operation::started(id, verb, &caller, &recorded),
+        )?;
         let mut run = self.systemd("systemd-run");
         run.args(["--quiet", "--collect", "--service-type=exec"])
             .arg(format!("--unit={}", operation::unit(id)))
@@ -782,9 +869,68 @@ impl Agent {
         if exit != 0 {
             // What never started isn't an operation: the same id may start it again.
             operation::forget(&self.root, id);
+            forget_install(&self.root, id);
             return Err(format!("operation {id} didn't start"));
         }
         Ok(())
+    }
+
+    /// The command that installs a system sent to this live machine onto its disks with its own
+    /// wrath. The configuration, the machine's keys, the disks' passphrase and the invite the
+    /// request carries go in a directory only root reads, removed when the operation ends.
+    fn install(&self, id: &str, request: &Value) -> Result<Command, String> {
+        if self.path(crate::machine::MACHINE_FILE).exists() {
+            return Err(
+                "this machine is installed already; `install` is for one booted from a \
+                        live system"
+                    .into(),
+            );
+        }
+        let name = request["system"]
+            .as_str()
+            .filter(|name| is_entry(name))
+            .ok_or("`install` names a system in the store")?;
+        let system = self.path(STORE_DIR).join(name);
+        let wrath = system.join("bin/wrath");
+        if !wrath.is_file() {
+            return Err(format!(
+                "{name} isn't a system in the store here; send it first"
+            ));
+        }
+        let dir = self.path(&install_dir(id));
+        if let Err(e) = write_install(&dir, request) {
+            forget_install(&self.root, id);
+            return Err(e);
+        }
+        let shown = format!("/{}", install_dir(id));
+        let mut command = self.wrath_at(wrath);
+        command
+            .args(["install", "--yes", "--config"])
+            .arg(format!("{shown}/config"))
+            .arg(format!("--built={STORE_DIR}/{name}"))
+            .arg(format!("--keys={shown}/keys"));
+        let text = |field: &str| request[field].as_str();
+        // Each as `--flag=VALUE`, so no value is taken for a flag.
+        for flag in ["name", "role", "hardware"] {
+            if let Some(value) = text(flag) {
+                command.arg(format!("--{flag}={value}"));
+            }
+        }
+        for disk in strings(&request["disks"]) {
+            command.arg(format!("--disk={disk}"));
+        }
+        if text("passphrase").is_some() {
+            command.arg(format!("--passphrase-file={shown}/passphrase"));
+        }
+        if text("join").is_some() {
+            command.arg(format!("--join={shown}/join"));
+        }
+        for flag in ["wipe", "test"] {
+            if request[flag] == true {
+                command.arg(format!("--{flag}"));
+            }
+        }
+        Ok(command)
     }
 
     /// `request` with the command its `words` start with as its `name`, and the words after it as
@@ -1976,6 +2122,142 @@ pub(crate) mod tests {
             let (_, ended) = call(&mut client, json!({ "verb": "apply", "system": system }));
             assert_eq!(ended.error.as_deref(), Some(error));
         }
+    }
+
+    /// A configuration of one file, packed as `install --host` sends it.
+    fn packed_config() -> String {
+        use base64::Engine;
+        let mut packed = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let text = b"[system]\nhostname = \"n1\"\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        packed
+            .append_data(&mut header, "system.toml", &text[..])
+            .unwrap();
+        let packed = packed.into_inner().unwrap().finish().unwrap();
+        base64::engine::general_purpose::STANDARD.encode(packed)
+    }
+
+    #[test]
+    fn an_install_runs_the_sent_systems_wrath_with_what_it_carries_where_only_root_reads_it() {
+        let root = machine();
+        let system = root.path().join("wrath/store").join(SYSTEM);
+        fake_wrath(&system, 0);
+        let mut client = connect(root.path(), Opened::Root, None);
+        let request = json!({
+            "verb": "install", "id": "in-1", "system": SYSTEM, "config": packed_config(),
+            "name": "n1", "disks": ["/dev/vda"], "wipe": true,
+            "keys": { "ssh_host_ed25519_key": "aG9zdCBrZXk=" },
+            "passphrase": "correct horse", "join": "starmole1:abc",
+        });
+        let (said, ended) = call(&mut client, request);
+        assert_eq!(ended.exit, 0, "{said:?}");
+        let wrath = fs::canonicalize(system.join("bin/wrath")).unwrap();
+        let given = "/run/wrath/install-in-1";
+        assert!(said.contains(&Said::Out(format!(
+            "{} install --yes --config {given}/config --built=/wrath/store/{SYSTEM} \
+             --keys={given}/keys --name=n1 --disk=/dev/vda --passphrase-file={given}/passphrase \
+             --join={given}/join --wipe",
+            wrath.display()
+        ))));
+        // What it was given is kept from everyone else, and out of the operation's record.
+        let dir = root.path().join(&given[1..]);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        let key = dir.join("keys/ssh_host_ed25519_key");
+        assert_eq!(fs::read_to_string(&key).unwrap(), "host key");
+        assert_eq!(mode(&key), 0o600);
+        assert_eq!(
+            fs::read_to_string(dir.join("passphrase")).unwrap(),
+            "correct horse"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.join("join")).unwrap(),
+            "starmole1:abc"
+        );
+        assert!(dir.join("config/system.toml").is_file());
+        let record = fs::read_to_string(root.path().join("wrath/operations/in-1.json")).unwrap();
+        for secret in [
+            "host key",
+            "aG9zdCBrZXk=",
+            "correct horse",
+            "starmole1",
+            "config",
+        ] {
+            assert!(!record.contains(secret), "{secret} in {record}");
+        }
+        // Its unit's end takes it away.
+        forget_install(root.path(), "in-1");
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn an_install_is_refused_on_an_installed_machine_and_for_a_key_install_doesnt_place() {
+        let root = machine();
+        let system = root.path().join("wrath/store").join(SYSTEM);
+        fake_wrath(&system, 0);
+        let mut client = connect(root.path(), Opened::Root, None);
+        let request = |id: &str, key: &str| {
+            json!({
+                "verb": "install", "id": id, "system": SYSTEM, "config": packed_config(),
+                "keys": { key: "aG9zdCBrZXk=" },
+            })
+        };
+        let (_, ended) = call(&mut client, request("in-2", "authorized_keys"));
+        assert_eq!(
+            ended.error.as_deref(),
+            Some("`authorized_keys` isn't a key install places")
+        );
+        assert!(!root.path().join("run/wrath/install-in-2").exists());
+        let (_, ended) = call(
+            &mut client,
+            json!({ "verb": "install", "system": "../bin" }),
+        );
+        assert_eq!(
+            ended.error.as_deref(),
+            Some("`install` names a system in the store")
+        );
+
+        let machine_file = root.path().join(&crate::machine::MACHINE_FILE[1..]);
+        fs::create_dir_all(machine_file.parent().unwrap()).unwrap();
+        fs::write(&machine_file, "name = \"n1\"\n").unwrap();
+        let (_, ended) = call(&mut client, request("in-3", "ssh_host_ed25519_key"));
+        assert!(
+            ended.error.unwrap().contains("installed already"),
+            "an installed machine is wiped some other way"
+        );
+    }
+
+    #[test]
+    fn the_install_grant_sends_and_installs_and_switches_nothing() {
+        let root = machine();
+        allow(
+            root.path(),
+            json!([{ "from": "group:ops", "verbs": ["install"] }]),
+        );
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
+        let (said, _) = call(&mut ops, json!({ "verb": "hello" }));
+        assert_eq!(
+            said,
+            [Said::Data(json!({
+                "protocol": PROTOCOL, "format": 1, "verbs": ["have", "send", "install"],
+            }))]
+        );
+        for verb in ["apply", "keep", "rollback", "reboot"] {
+            assert_eq!(call(&mut ops, json!({ "verb": verb })).1.exit, 1, "{verb}");
+        }
+        // push doesn't give it either.
+        allow(
+            root.path(),
+            json!([{ "from": "group:ops", "verbs": ["push"] }]),
+        );
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
+        let (_, ended) = call(&mut ops, json!({ "verb": "install" }));
+        assert!(ended.error.unwrap().contains("verbs = [\"install\"]"));
     }
 
     #[test]

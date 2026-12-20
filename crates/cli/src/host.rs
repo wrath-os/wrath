@@ -13,6 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use wrath_build::process;
 use wrath_build::store::{Lab, StorePath};
@@ -347,6 +349,11 @@ impl Remote {
     /// What the system the machine runs says it was built from, when it says.
     pub fn running_built_from(&self) -> Result<Option<String>, String> {
         self.fact("built_from")
+    }
+
+    /// The machine's hardware inventory.
+    pub fn hardware(&self) -> Result<Value, String> {
+        Ok(self.facts()?["hardware"].take())
     }
 
     /// Sends what the machine lacks of `system`, built in `lab`, to its agent, which puts it in
@@ -769,6 +776,122 @@ pub fn apply(
         println!("{note}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// How `install --host` installs another machine.
+pub struct Installing<'a> {
+    pub name: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub hardware: Option<&'a str>,
+    /// The disks given with `--disk`; without any, the machine matches its own.
+    pub disks: &'a [String],
+    pub wipe: bool,
+    /// Where the disks' passphrase is, instead of asking for it.
+    pub passphrase: Option<&'a Path>,
+    /// An age identity that decrypts the machine's keys here.
+    pub identity: Option<&'a Path>,
+    /// Where the passphrase the machine's keys are encrypted to is, instead of asking for it.
+    pub key_passphrase: Option<&'a Path>,
+    /// A starmole invite the new system joins its network with.
+    pub join: Option<&'a Path>,
+    pub yes: bool,
+    pub test: bool,
+}
+
+/// Builds `model` here and installs it on `remote`, a machine booted from a live system: what it
+/// lacks of the system, the configuration, the machine's keys decrypted here, the disks'
+/// passphrase and the invite go to its agent, whose own install lays out its disks. Everything is
+/// read and decrypted before the machine is asked to change anything.
+pub fn install(
+    config: &Path,
+    model: Model,
+    remote: &Remote,
+    how: &Installing,
+) -> Result<ExitCode, String> {
+    let storage = model
+        .base
+        .get("storage")
+        .ok_or("the configuration describes no disks to install on; add them under `[disks]`")?;
+    let invite = how
+        .join
+        .map(|file| crate::install::invite(file, &model))
+        .transpose()?;
+    let hostname = match model.options.get("system.hostname") {
+        Some(wrath_eval::Value::Str(hostname)) => Some(hostname.as_str()),
+        _ => None,
+    };
+    let name = how.name.or(hostname);
+    let keys = crate::install::decrypt_keys(config, name, how.identity, how.key_passphrase)?;
+    let encrypted = crate::install::partitions(storage)
+        .iter()
+        .any(|partition| partition.encrypt);
+    let passphrase = match how.passphrase {
+        _ if !encrypted => None,
+        Some(file) => Some(crate::machine_keys::read_passphrase(file)?),
+        None => Some(crate::machine_keys::new_passphrase("the disks")?),
+    };
+    let question = format!(
+        "install {} on {}{}?",
+        name.unwrap_or("the configuration"),
+        remote.name,
+        if how.wipe { ", erasing its disks" } else { "" }
+    );
+    if !generations::confirmed(how.yes, &question)? {
+        println!("nothing changed");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let built = generations::build_generation(&model, how.test)?;
+    let name_in_store = built
+        .file_name()
+        .ok_or("a generation has a name")?
+        .to_string_lossy()
+        .into_owned();
+    let system = StorePath::from_hash(&name_in_store);
+    remote.send(&Lab::new(crate::places::work()), &system)?;
+    let mut request = json!({
+        "verb": "install",
+        "system": system.hash(),
+        "config": BASE64.encode(pack_config(config)?),
+        "disks": how.disks,
+        "wipe": how.wipe,
+        "test": how.test,
+        "keys": keys
+            .iter()
+            .filter_map(|(file, secret)| {
+                let (key, _) = crate::machine_keys::KEYS.iter().find(|(_, f)| f == file)?;
+                Some((key.to_string(), json!(BASE64.encode(secret))))
+            })
+            .collect::<serde_json::Map<_, _>>(),
+    });
+    let given = [
+        ("name", how.name),
+        ("role", how.role),
+        ("hardware", how.hardware),
+        ("passphrase", passphrase.as_deref()),
+        ("join", invite.as_deref()),
+    ];
+    for (field, value) in given {
+        if let Some(value) = value {
+            request[field] = json!(value);
+        }
+    }
+    remote.operate(request, &mut |line| remote.say(line))?;
+    println!(
+        "installed on {}; it starts from its disks at the next boot",
+        remote.name
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The configuration at `config` as a compressed archive, without what version control keeps.
+fn pack_config(config: &Path) -> Result<Vec<u8>, String> {
+    process::output(
+        Command::new("tar")
+            .args(["--exclude=./.jj", "--exclude=./.git", "-czf", "-", "-C"])
+            .arg(config)
+            .arg("."),
+        &format!("cannot pack {}", config.display()),
+    )
 }
 
 #[cfg(test)]
