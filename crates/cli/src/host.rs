@@ -129,7 +129,7 @@ impl Drop for Watch {
 
 impl Remote {
     pub fn new(name: &str) -> Result<Self, String> {
-        let starmole = command_from("WRATH_STARMOLE", "starmole");
+        let starmole = starmole();
         let way = match offers_agent(&starmole, name) {
             Ok(()) => {
                 say_how(&format!("reaching {name} through starmole"));
@@ -151,6 +151,21 @@ impl Remote {
             name: name.to_owned(),
             way,
             quiet: false,
+            agent: RefCell::new(None),
+        })
+    }
+
+    /// `name`, reached only through starmole: a pending machine has no SSH to fall back on.
+    pub fn through_starmole(name: &str) -> Result<Self, String> {
+        let starmole = starmole();
+        offers_agent(&starmole, name).map_err(|why| {
+            let why = why.unwrap_or_else(|| "that's a name for SSH".to_owned());
+            format!("{name} can't be reached through starmole: {why}")
+        })?;
+        Ok(Self {
+            name: name.to_owned(),
+            way: Way::Starmole(starmole),
+            quiet: true,
             agent: RefCell::new(None),
         })
     }
@@ -572,6 +587,11 @@ fn say_how(how: &str) {
     if first && !SILENT.load(Ordering::Relaxed) {
         eprintln!("{how}");
     }
+}
+
+/// The local starmole, as `WRATH_STARMOLE` says, or else `starmole`.
+pub fn starmole() -> Vec<String> {
+    command_from("WRATH_STARMOLE", "starmole")
 }
 
 /// The command in the environment variable `variable`, with its options, or else `default`.

@@ -1,0 +1,46 @@
+title = "a machine that joins with an enrolment invite is pending, and accepting it lists it in machines.toml"
+notes = "Two VMs on a link of their own. home holds the network key, made for tests only, and makes an invite for several machines, which names each `pending-` and its node id. stick, as an installer boots, joins with it. home lists it with its hardware read through its agent, accepts it as n1 with the firmware UUID it reports, and removes it again. Decision 0070."
+
+[vm]
+config = "scenarios/fixtures/native-starmole-join-home"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [{ name = "stick", config = "scenarios/fixtures/native-machines-stick" }]
+steps = [
+  { run = '''
+k=/run/wrath-share/configs/native-starmole-join-home/test-keys
+install -m 600 $k/identity.key $k/network.key /etc/starmole/
+systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done
+starmole net sign --name home --tags admin | starmole cert install -
+starmole net sign-issuer --any | starmole cert install -
+starmole reload
+starmole id
+''', stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
+  { run = '''
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+install -m 600 /run/wrath-share/configs/native-starmole-join-home/operator.key /root/.ssh/id_ed25519
+printf 'Host stick\n  HostName 10.79.0.2\n  User root\n  StrictHostKeyChecking accept-new\n' > /root/.ssh/config
+until HOME=/root ssh stick true 2>/dev/null; do sleep 1; done; echo reached
+''', stdout_contains = "reached" },
+  # A fleet's configuration with one role and no machines yet.
+  { run = "mkdir -p /tmp/fleet/roles && printf '[system]\\nhostname = \"server\"\\n' > /tmp/fleet/roles/server.toml && wrath -C /tmp/fleet machines pending", stdout_contains = "no pending machines" },
+  { run = '''
+starmole invite --uses 5 --prefix pending --tags pending > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
+HOME=/root ssh stick 'starmole join -' < /tmp/invite 2>&1; echo joined
+''', stdout_contains = "joined" },
+  { until = "starmole status --json | grep -q '\"pending-'" },
+  { until = "n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1); timeout 10 starmole services $n --json | grep -q wrath" },
+  { run = "wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "seen" },
+  { run = '''
+n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1)
+wrath -C /tmp/fleet machines accept $n --as n1 2>&1 && cat /tmp/fleet/machines.toml
+''', stdout_contains = "n1 = { role = \"server\"" },
+  # Its UUID is listed now, so it looks like n1.
+  { run = "grep -q uuid /tmp/fleet/machines.toml && wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "looks like n1" },
+  # Accepting it again, under another name, says which machine has its UUID.
+  { run = "n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1); wrath -C /tmp/fleet machines accept $n --as n2 2>&1", exit = 1, stdout_contains = "which `machines.toml` gives n1" },
+  # starmole knows no n1 to revoke, so the entry stays, until the key is left alone.
+  { run = "wrath -C /tmp/fleet machines remove n1 2>&1; grep -c '^n1' /tmp/fleet/machines.toml", stdout_contains = "so it stays in `machines.toml`" },
+  { run = "wrath -C /tmp/fleet machines remove n1 --keep-key && grep -c '^n1' /tmp/fleet/machines.toml", exit = 1, stdout_contains = "0" },
+]
+timeout_secs = 900

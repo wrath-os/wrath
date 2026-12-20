@@ -48,6 +48,7 @@ mod kinds;
 mod known;
 mod machine;
 mod machine_keys;
+mod machines;
 mod notice;
 mod on_machine;
 mod options;
@@ -485,6 +486,11 @@ enum Command {
         #[command(subcommand)]
         command: cache::CacheCommand,
     },
+    /// The machines `machines.toml` lists, and the ones waiting to be
+    Machines {
+        #[command(subcommand)]
+        command: MachinesCommand,
+    },
     /// Commands for working on wrath itself
     Dev {
         #[command(subcommand)]
@@ -547,6 +553,29 @@ enum Command {
         /// The machine's root, such as a disk being installed
         #[arg(long, default_value = "/")]
         root: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum MachinesCommand {
+    /// List the machines that joined starmole with an enrolment invite, with their hardware and
+    /// the machine in `machines.toml` each looks like
+    Pending,
+    /// Give a machine a name and a role in `machines.toml`, with the firmware UUID its agent
+    /// reports; `--role` picks the role and `--hardware` adds a profile
+    Accept {
+        /// The machine, as starmole names it, such as `pending-3f9a12bc04`
+        machine: String,
+        /// Its name in `machines.toml`
+        #[arg(long = "as", value_name = "NAME")]
+        name: String,
+    },
+    /// Revoke a machine's starmole key and take it out of `machines.toml`
+    Remove {
+        name: String,
+        /// Leave its starmole key alone, for a machine starmole doesn't know
+        #[arg(long)]
+        keep_key: bool,
     },
 }
 
@@ -1344,15 +1373,25 @@ fn run() -> ExitCode {
             test,
             ..
         } => machine().and_then(|config| {
-            let remote = host::Remote::new(&host)?;
+            let remote = machines::reach(&host)?;
+            // Without `--name`, it's the machine `machines.toml` lists with its UUID, with the
+            // role given there.
+            let name = match name {
+                Some(name) => Some(name),
+                None => machines::listed_by_uuid(&config, &remote)?,
+            };
+            let listed = name
+                .as_deref()
+                .and_then(|name| machine::listed(&config, name));
+            let role = given_role().or(listed.as_ref().map(|listed| listed.role.as_str()));
             let config = with_hardware(config, name.as_deref(), &|| remote.hardware())?;
-            let Some(model) = model(&config, &modules) else {
+            let Some(model) = model_as(&config, &modules, role) else {
                 return Ok(ExitCode::FAILURE);
             };
             let model = generations::locked(&config, model)?;
             let how = host::Installing {
                 name: name.as_deref(),
-                role: given_role(),
+                role,
                 hardware: given_hardware(),
                 disks: &disks,
                 wipe,
@@ -1436,6 +1475,17 @@ fn run() -> ExitCode {
                     keys: keys.as_deref(),
                 },
             )
+        }),
+        Command::Machines { command } => config().and_then(|config| match command {
+            MachinesCommand::Pending => machines::pending(&config),
+            MachinesCommand::Accept { machine, name } => {
+                let roles: Vec<String> = all_roles(&config)?.into_iter().flatten().collect();
+                let hardware = HARDWARE.get().and_then(Option::as_deref);
+                machines::accept(&config, &machine, &name, given_role(), hardware, &roles)
+            }
+            MachinesCommand::Remove { name, keep_key } => {
+                machines::remove(&config, &name, keep_key)
+            }
         }),
         Command::Update {
             sources,
@@ -2527,6 +2577,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Add { .. }
         | Command::Remove { .. }
         | Command::Install { .. }
+        | Command::Machines { .. }
         | Command::Update { .. }
         | Command::Secret { .. }
         | Command::Cluster { .. }

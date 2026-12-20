@@ -723,6 +723,11 @@ impl VmRun<'_> {
         ]
         .map(str::to_owned)
         .into();
+        // A firmware UUID of its own, as hardware has, which wrath tells machines apart by.
+        argv.extend([
+            "-uuid".into(),
+            format!("00000000-0000-4000-8000-{cid:012x}"),
+        ]);
         if firmware.secure_boot {
             // Secure Boot firmware keeps its variables in flash only code in SMM may write.
             argv[1].push_str(",smm=on");

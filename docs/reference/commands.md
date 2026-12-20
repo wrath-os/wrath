@@ -452,6 +452,44 @@ wrath cache serve [OPTIONS] <CACHE>
 - `<CACHE>`: The cache: a directory `wrath cache push` filled
 - `--listen <LISTEN>`: The address and port to listen on
 
+## `wrath machines`
+
+The machines `machines.toml` lists, and the ones waiting to be
+
+```text
+wrath machines <COMMAND>
+```
+
+## `wrath machines pending`
+
+List the machines that joined starmole with an enrolment invite, with their hardware and the machine in `machines.toml` each looks like
+
+```text
+wrath machines pending [OPTIONS]
+```
+
+## `wrath machines accept`
+
+Give a machine a name and a role in `machines.toml`, with the firmware UUID its agent reports; `--role` picks the role and `--hardware` adds a profile
+
+```text
+wrath machines accept [OPTIONS] <MACHINE>
+```
+
+- `<MACHINE>`: The machine, as starmole names it, such as `pending-3f9a12bc04`
+- `--as <NAME>`: Its name in `machines.toml`
+
+## `wrath machines remove`
+
+Revoke a machine's starmole key and take it out of `machines.toml`
+
+```text
+wrath machines remove [OPTIONS] <NAME>
+```
+
+- `<NAME>`
+- `--keep-key`: Leave its starmole key alone, for a machine starmole doesn't know
+
 ## `wrath dev`
 
 Commands for working on wrath itself

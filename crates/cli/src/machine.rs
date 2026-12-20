@@ -11,6 +11,7 @@ const MACHINES: &str = "machines.toml";
 const ROLE: &str = "role";
 const NAME: &str = "name";
 const HARDWARE: &str = wrath_eval::HARDWARE;
+const UUID: &str = wrath_eval::UUID;
 const DISKS: &str = "disks";
 
 /// What a machine was given: `role = "worker"`, `name = "w-03"`, `hardware = "server"`, values
@@ -126,6 +127,8 @@ pub(crate) struct Listed {
     pub name: String,
     pub role: String,
     pub hardware: Option<String>,
+    /// The firmware UUID of the hardware it was accepted on.
+    pub uuid: Option<String>,
     pub values: BTreeMap<String, String>,
 }
 
@@ -137,12 +140,14 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
     let entry = doc.get(name)?.as_table_like()?;
     let mut values = BTreeMap::new();
     let mut role = None;
+    let mut uuid = None;
     let mut hardware = None;
     for (key, item) in entry.iter() {
         let value = item.as_str()?.to_owned();
         match key {
             ROLE => role = Some(value),
             HARDWARE => hardware = Some(value),
+            UUID => uuid = Some(value),
             _ => {
                 values.insert(key.to_owned(), value);
             }
@@ -152,6 +157,7 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
         name: name.to_owned(),
         role: role?,
         hardware,
+        uuid,
         values,
     })
 }
@@ -314,6 +320,7 @@ mod tests {
             name: "w-03".into(),
             role: role.into(),
             hardware: None,
+            uuid: None,
             values: BTreeMap::from([("zone".into(), zone.into())]),
         }
     }

@@ -14,8 +14,11 @@ use crate::suggest::did_you_mean;
 
 pub(crate) const MACHINES: &str = "machines.toml";
 const ROLE: &str = "role";
+/// The hardware it was accepted on, as its firmware names it, for telling it apart from other
+/// machines when it boots an installer.
+pub const UUID: &str = "uuid";
 /// Keys of a machine that aren't values it's given.
-const NOT_VALUES: [&str; 2] = [ROLE, HARDWARE];
+const NOT_VALUES: [&str; 3] = [ROLE, HARDWARE, UUID];
 
 /// A machine named in `machines.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +139,15 @@ impl Check<'_> {
                 None
             }
         };
+        if let Some(uuid) = entry.get(UUID)
+            && !matches!(uuid.get_ref(), DeValue::String(_))
+        {
+            self.diagnostics
+                .push(Diagnostic::error("a machine's uuid is a string").label(
+                    self.span(uuid),
+                    "expected its firmware's UUID, as `wrath machines accept` writes it",
+                ));
+        }
         let mut values = BTreeMap::new();
         for (key, value) in entry
             .iter()

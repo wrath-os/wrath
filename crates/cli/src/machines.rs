@@ -1,0 +1,395 @@
+//! `wrath machines`: the machines a configuration with roles lists in `machines.toml`, and the
+//! ones waiting to be. A machine that boots an installer joins the starmole network with an
+//! enrolment invite, which names it `pending-` and its node id; accepting one gives it a name and
+//! a role in `machines.toml`, with the firmware UUID it was accepted on, and `install --host`
+//! then installs it.
+
+use std::path::Path;
+use std::process::{Command, ExitCode};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use wrath_build::whole;
+
+use crate::host::Remote;
+use crate::machine::{self, Listed};
+
+const MACHINES: &str = "machines.toml";
+
+/// The start of the names starmole gives machines that joined with an enrolment invite made with
+/// `--prefix pending`.
+const PENDING: &str = "pending-";
+
+/// Lists the pending machines the local starmole knows, each with its hardware in a line and the
+/// machine in `machines.toml` it looks like, when its UUID is listed there.
+pub fn pending(config: &Path) -> Result<ExitCode, String> {
+    let starmole = crate::host::starmole();
+    let status = wrath_build::process::output(
+        Command::new(&starmole[0])
+            .args(&starmole[1..])
+            .args(["status", "--json"]),
+        "`starmole status` failed",
+    )?;
+    let pending = pending_names(&String::from_utf8_lossy(&status))?;
+    if pending.is_empty() {
+        println!(
+            "no pending machines; a machine shows here once it joins with an invite made with \
+             `starmole invite --uses N --prefix pending --tags pending`"
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    let listed = machine::all_listed(config);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    for (name, seen) in pending {
+        let seen = seen.map_or("never seen".to_owned(), |seen| {
+            format!("seen {} ago", ago(now.saturating_sub(seen)))
+        });
+        let what = match Remote::through_starmole(&name).and_then(|remote| remote.hardware()) {
+            Ok(hardware) => {
+                let looks = uuid(&hardware)
+                    .and_then(|uuid| listed_as(&listed, uuid))
+                    .map(|name| format!(", looks like {name}"))
+                    .unwrap_or_default();
+                format!("{}{looks}", describe(&hardware))
+            }
+            Err(why) => format!("no facts: {why}"),
+        };
+        println!("{name}  {seen}  {what}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Gives the machine reached as `host` the name `name` in `machines.toml`, with `role` (needed
+/// when the configuration has several), `hardware` when given, and the firmware UUID its agent
+/// reports. Nothing changes in the network: installing it is what makes its key one to trust.
+pub fn accept(
+    config: &Path,
+    host: &str,
+    name: &str,
+    role: Option<&str>,
+    hardware: Option<&str>,
+    roles: &[String],
+) -> Result<ExitCode, String> {
+    let role = match (role, roles) {
+        (Some(role), _) if roles.iter().any(|known| known == role) => role,
+        (Some(role), _) => {
+            return Err(format!(
+                "there's no role `{role}`; the roles are {}",
+                roles.join(", ")
+            ));
+        }
+        (None, [only]) => only.as_str(),
+        (None, []) => {
+            return Err("the configuration has no roles, so it lists no machines; \
+                        `machines.toml` is for configurations with `roles/`"
+                .to_owned());
+        }
+        (None, _) => {
+            return Err(format!(
+                "the configuration has the roles {}; say which with `--role`",
+                roles.join(", ")
+            ));
+        }
+    };
+    let remote = reach(host)?.quietly();
+    let facts = remote.hardware()?;
+    let uuid = uuid(&facts);
+    let listed = machine::all_listed(config);
+    if let Some(uuid) = uuid
+        && let Some(other) = listed_as(&listed, uuid).filter(|other| *other != name)
+    {
+        return Err(format!(
+            "{host} has the UUID {uuid}, which `machines.toml` gives {other}; remove {other} \
+             first with `wrath machines remove {other}` if it's the same machine"
+        ));
+    }
+    let file = config.join(MACHINES);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let entry = Entry {
+        name,
+        role,
+        hardware,
+        uuid,
+    };
+    let text = with_entry(&text, &entry)?;
+    whole::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
+    println!(
+        "{host} is {name} in {}: {}",
+        file.display(),
+        describe(&facts)
+    );
+    if uuid.is_none() {
+        println!("its firmware gives no UUID, so `install --host` needs `--name {name}`");
+    }
+    println!("commit it, then install it with `wrath install --host {host}`");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Revokes the starmole key that has `name`, unless `keep_key`, and takes the machine out of
+/// `machines.toml`. A key starmole can't revoke leaves the entry as it is.
+pub fn remove(config: &Path, name: &str, keep_key: bool) -> Result<ExitCode, String> {
+    let file = config.join(MACHINES);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = without_entry(&text, name)?;
+    if !keep_key {
+        let starmole = crate::host::starmole();
+        let revoked = Command::new(&starmole[0])
+            .args(&starmole[1..])
+            .args(["revoke", name])
+            .status()
+            .map_err(|e| format!("cannot run starmole: {e}"))?;
+        if !revoked.success() {
+            return Err(format!(
+                "starmole didn't revoke {name}'s key, so it stays in `machines.toml`; run this \
+                 where the network key is, or give `--keep-key` for a machine starmole doesn't \
+                 know"
+            ));
+        }
+    }
+    whole::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
+    println!("{name} is out of {}; commit it", file.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The machine reached as `host`: through starmole alone when it's pending, which has no SSH to
+/// fall back on.
+pub fn reach(host: &str) -> Result<Remote, String> {
+    if host.starts_with(PENDING) {
+        Remote::through_starmole(host)
+    } else {
+        Remote::new(host)
+    }
+}
+
+/// The machine `machines.toml` in `config` lists with the firmware UUID `remote` reports, when
+/// there is one.
+pub fn listed_by_uuid(config: &Path, remote: &Remote) -> Result<Option<String>, String> {
+    let hardware = remote.hardware()?;
+    let listed = machine::all_listed(config);
+    Ok(uuid(&hardware)
+        .and_then(|uuid| listed_as(&listed, uuid))
+        .map(str::to_owned))
+}
+
+/// The machines `starmole status --json` lists whose names say they're pending, each with when
+/// it was last seen.
+fn pending_names(status: &str) -> Result<Vec<(String, Option<u64>)>, String> {
+    let status: Value = serde_json::from_str(status)
+        .map_err(|e| format!("`starmole status --json` isn't JSON: {e}"))?;
+    let peers = status["peers"].as_array().into_iter().flatten();
+    let mut pending: Vec<(String, Option<u64>)> = peers
+        .filter_map(|peer| {
+            let name = peer["name"].as_str()?;
+            name.starts_with(PENDING)
+                .then(|| (name.to_owned(), peer["last_seen"].as_u64()))
+        })
+        .collect();
+    pending.sort();
+    pending.dedup_by(|a, b| a.0 == b.0);
+    Ok(pending)
+}
+
+/// The firmware UUID in a hardware inventory. Boards that leave it unset say all zeros or all
+/// `f`, which every one of them shares, so that's none.
+fn uuid(hardware: &Value) -> Option<&str> {
+    hardware["system"]["uuid"].as_str().filter(|uuid| {
+        let digits = || uuid.chars().filter(|c| *c != '-');
+        digits().next().is_some()
+            && !digits().all(|c| c == '0')
+            && !digits().all(|c| c.eq_ignore_ascii_case(&'f'))
+    })
+}
+
+/// The machine `machines.toml` gives `uuid`, by name.
+fn listed_as<'a>(listed: &'a [Listed], uuid: &str) -> Option<&'a str> {
+    listed
+        .iter()
+        .find(|listed| {
+            listed
+                .uuid
+                .as_deref()
+                .is_some_and(|known| known.eq_ignore_ascii_case(uuid))
+        })
+        .map(|listed| listed.name.as_str())
+}
+
+/// What a hardware inventory says the machine is, in a few words.
+fn describe(hardware: &Value) -> String {
+    let system = &hardware["system"];
+    let text = |key: &str| system[key].as_str().filter(|text| !text.is_empty());
+    let mut words: Vec<String> = [text("vendor"), text("model")]
+        .into_iter()
+        .flatten()
+        .map(str::to_owned)
+        .collect();
+    if words.is_empty() {
+        words.push("hardware unknown".to_owned());
+    }
+    if let Some(serial) = text("serial") {
+        words.push(format!("serial {serial}"));
+    }
+    words.push(uuid(hardware).map_or("no uuid".to_owned(), |uuid| format!("uuid {uuid}")));
+    words.join(" ")
+}
+
+/// A duration in seconds, roughly, as a person says it.
+fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m", seconds / 60),
+        3600..86400 => format!("{}h", seconds / 3600),
+        _ => format!("{}d", seconds / 86400),
+    }
+}
+
+/// A machine's entry, as `accept` writes it.
+struct Entry<'a> {
+    name: &'a str,
+    role: &'a str,
+    hardware: Option<&'a str>,
+    uuid: Option<&'a str>,
+}
+
+/// `text`, a `machines.toml`, with `entry` added, keeping everything else as it's written.
+fn with_entry(text: &str, entry: &Entry) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("`machines.toml` isn't valid TOML: {e}"))?;
+    if doc.contains_key(entry.name) {
+        return Err(format!(
+            "`machines.toml` has {} already; remove it first with `wrath machines remove {}`",
+            entry.name, entry.name
+        ));
+    }
+    let mut table = toml_edit::InlineTable::new();
+    table.insert("role", entry.role.into());
+    if let Some(hardware) = entry.hardware {
+        table.insert(wrath_eval::HARDWARE, hardware.into());
+    }
+    if let Some(uuid) = entry.uuid {
+        table.insert(wrath_eval::UUID, uuid.into());
+    }
+    doc.insert(entry.name, toml_edit::value(table));
+    Ok(doc.to_string())
+}
+
+/// `text`, a `machines.toml`, without the machine `name`.
+fn without_entry(text: &str, name: &str) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e| format!("`machines.toml` isn't valid TOML: {e}"))?;
+    if doc.remove(name).is_none() {
+        return Err(format!("`machines.toml` has no {name}"));
+    }
+    Ok(doc.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pending_machines_are_the_members_named_pending_each_once() {
+        let status = json!({ "node": "aa", "peers": [
+            { "name": "n1", "node": "11", "last_seen": 10 },
+            { "name": "pending-3f9a12bc04", "node": "3f", "last_seen": 20 },
+            { "name": "pending-0a1b2c3d4e", "node": "0a", "last_seen": null },
+            { "name": "pending-3f9a12bc04", "node": "3f", "last_seen": 20 },
+        ]});
+        assert_eq!(
+            pending_names(&status.to_string()),
+            Ok(vec![
+                ("pending-0a1b2c3d4e".to_owned(), None),
+                ("pending-3f9a12bc04".to_owned(), Some(20)),
+            ])
+        );
+        assert!(pending_names("not json").is_err());
+    }
+
+    #[test]
+    fn a_machine_is_described_by_its_firmware_and_matched_by_its_uuid() {
+        let hardware = json!({ "system": {
+            "vendor": "Dell Inc.", "model": "PowerEdge R650", "serial": "7XK2",
+            "uuid": "4C4C4544-0042",
+        }});
+        assert_eq!(
+            describe(&hardware),
+            "Dell Inc. PowerEdge R650 serial 7XK2 uuid 4C4C4544-0042"
+        );
+        assert_eq!(describe(&json!({})), "hardware unknown no uuid");
+        for unset in [
+            "00000000-0000-0000-0000-000000000000",
+            "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+            "",
+        ] {
+            assert_eq!(
+                uuid(&json!({ "system": { "uuid": unset } })),
+                None,
+                "{unset}"
+            );
+        }
+        let listed = |name: &str, uuid: Option<&str>| Listed {
+            name: name.into(),
+            role: "worker".into(),
+            hardware: None,
+            uuid: uuid.map(str::to_owned),
+            values: Default::default(),
+        };
+        let listed = [listed("n1", None), listed("n2", Some("4c4c4544-0042"))];
+        assert_eq!(listed_as(&listed, uuid(&hardware).unwrap()), Some("n2"));
+        assert_eq!(listed_as(&listed, "other"), None);
+    }
+
+    #[test]
+    fn accepting_adds_an_entry_and_keeps_the_rest_as_written() {
+        let text = "# The lab.\nn1 = { role = \"control-plane\" }\n";
+        let entry = Entry {
+            name: "n2",
+            role: "worker",
+            hardware: Some("server"),
+            uuid: Some("4c4c4544-0042"),
+        };
+        assert_eq!(
+            with_entry(text, &entry).unwrap(),
+            "# The lab.\nn1 = { role = \"control-plane\" }\n\
+             n2 = { role = \"worker\", hardware = \"server\", uuid = \"4c4c4544-0042\" }\n"
+        );
+        let taken = Entry {
+            name: "n1",
+            ..entry
+        };
+        assert!(
+            with_entry(text, &taken)
+                .unwrap_err()
+                .contains("has n1 already")
+        );
+    }
+
+    #[test]
+    fn removing_takes_out_only_that_entry() {
+        let text = "n1 = { role = \"cp\" }\n# workers\nn2 = { role = \"worker\" }\n";
+        assert_eq!(
+            without_entry(text, "n1").unwrap(),
+            "# workers\nn2 = { role = \"worker\" }\n"
+        );
+        assert_eq!(
+            without_entry(text, "n3"),
+            Err("`machines.toml` has no n3".to_owned())
+        );
+    }
+
+    #[test]
+    fn ages_read_as_a_person_says_them() {
+        assert_eq!(ago(42), "42s");
+        assert_eq!(ago(600), "10m");
+        assert_eq!(ago(7200), "2h");
+        assert_eq!(ago(200_000), "2d");
+    }
+}

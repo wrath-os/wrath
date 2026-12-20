@@ -43,7 +43,7 @@ pub use eval::{
 pub use fs::{ConfigFs, DirFs, MemFs};
 pub use ids::{Ids, LOCK_FILE};
 pub use load::{ConfigKind, DeclaredSource, GRAPES_URL, HARDWARE, kind_of, roles, starting_file};
-pub use machines::Machine;
+pub use machines::{Machine, UUID};
 pub use module::{
     Build, Command, ConfigReader, File, Generator, Guard, HOME_SECRETS_DIR, Home, Module, ModuleId,
     OptionUse, OptionUses, Output, Overridden, READ_AT_START, RELOAD_SIGNALS, ReadError, Reload,

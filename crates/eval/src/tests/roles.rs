@@ -117,7 +117,7 @@ fn with_machines(machines: &str) -> Vec<(&str, &str)> {
 #[test]
 fn machines_are_listed_with_their_role_and_values() {
     let files = with_machines(
-        "w-01 = { role = \"worker\", zone = \"eu-north-1a\" }\n\
+        "w-01 = { role = \"worker\", zone = \"eu-north-1a\", uuid = \"4c4c4544-0042\" }\n\
          w-gpu-01 = { role = \"gpu-worker\", zone = \"eu-north-1b\" }\n",
     );
     let evaluation = eval_role(&files, &[], Some("worker")).unwrap();
@@ -210,4 +210,15 @@ fn error_machines_for_a_single_machine() {
      = this configuration describes one machine in `system.toml`
      = help: set what differs in the configuration itself, or move to `roles/`
     ");
+}
+
+#[test]
+fn error_a_uuid_that_isnt_a_string() {
+    let files = with_machines("w-01 = { role = \"worker\", zone = \"a\", uuid = 4 }\n");
+    let error = err(&files, Some("worker"));
+    assert!(
+        error.contains("error: a machine's uuid is a string"),
+        "{error}"
+    );
+    assert!(!error.contains("machine value `uuid`"), "{error}");
 }

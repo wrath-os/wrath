@@ -197,6 +197,14 @@ the disks the configuration describes by kind and size, refusing to guess when m
 fit, and records them on the machine.
 With `[unlock]`, install enrolls the TPM, and the initrd can be unlocked over SSH.
 
+`wrath install --host NAME` installs another machine booted from a live system with the agent:
+the system is built where the command runs and sent with the machine's keys, decrypted there, and
+the live system lays out its disks (0070). A fleet's machines start pending: an installer joins
+starmole with an enrolment invite as `pending-ID`. `wrath machines pending` lists them with
+their hardware, `wrath machines accept pending-ID --as NAME --role ROLE` writes the machine's
+entry in `machines.toml` with its firmware UUID, by which `install --host` then finds it, and
+`wrath machines remove NAME` revokes its starmole key and takes the entry out.
+
 ## Output and the API
 
 - Human output by default. `--json` gives the same thing as data, with a schema per command.

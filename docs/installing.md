@@ -333,6 +333,28 @@ reports. Reboot it when install is done, and it starts from its disks.
 Through starmole, the live system's `[agent] allow` needs to give you `install`. It's for live
 systems only: an installed machine refuses it.
 
+For a fleet, installers can join starmole by themselves with one invite for several machines,
+which names each `pending-` and its node id:
+
+```sh
+starmole invite --uses 50 --prefix pending --tags pending --expires 7d
+```
+
+Then see what turned up, give one a name and a role, and install it:
+
+```console
+$ wrath machines pending
+pending-3f9a12bc04  seen 12s ago  Dell Inc. PowerEdge R650 serial 7XK2 uuid 4c4c4544-0042-...
+$ wrath machines accept pending-3f9a12bc04 --as n1 --role control-plane
+$ wrath install --host pending-3f9a12bc04 --join invite.txt
+```
+
+`accept` writes `n1 = { role = "control-plane", uuid = "..." }` in `machines.toml`, the firmware
+UUID it was accepted on, for you to commit. `install --host` finds the entry by that UUID, so it
+needs no `--name`, and a pending machine whose UUID is listed shows as "looks like n1". A UUID is
+easy to copy, so it only matches machines; it proves nothing. `wrath machines remove n1` revokes
+n1's starmole key and takes its entry out.
+
 ## What's missing
 
 - An installer image you can download. Today you build it, once.

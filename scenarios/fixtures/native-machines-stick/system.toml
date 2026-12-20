@@ -1,0 +1,34 @@
+# A machine booted from an installer: in the starmole network's configuration with a key of its
+# own and no certificate, until it joins with an enrolment invite, which names it `pending-` and
+# its node id. Only home may read its facts and install it.
+include = ["../native-cluster-join/ssh.toml"]
+
+[system]
+hostname = "stick"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.79.0.2/24"]
+
+[services.starmole]
+enable = true
+
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+issuer = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+relays = []
+address_lookup = false
+port = 7777
+
+[[services.starmole.peers]]
+name = "home"
+node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+caps = []
+addrs = ["10.79.0.1:7777"]
+
+[agent]
+allow = [
+  { from = "node:b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a", verbs = ["facts", "install"] },
+]
