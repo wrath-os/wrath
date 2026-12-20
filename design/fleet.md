@@ -719,3 +719,9 @@ credential in the initrd, so CI can sign one UKI per role.
 - Invites over plain PXE can be read on the wire; iPXE over HTTPS or a TPM quote checked at the
   exchange stops that.
 - Multi-repository fleets (a platform team's base plus product repositories).
+- Reaching the agent without starmole. The protocol and the `allow` rules stay the same whatever
+  carries them; SSH already does. A TLS listener would use starmole's own keys: raw ed25519 keys
+  in the handshake (RFC 7250, as starmole's transport does), the caller's certificate chain sent
+  after it, and the local starmole daemon checking that chain, revocations and rules included.
+  One trust root, no X.509 copy of it. Only clients wrath ships can use it; curl and browsers
+  don't do raw-key client auth.
