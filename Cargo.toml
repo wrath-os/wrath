@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["crates/patched"]
 
 [workspace.package]
 version = "0.0.0"
@@ -44,3 +45,9 @@ all = { level = "warn", priority = -1 }
 # benchmarks run at a realistic speed. The workspace's own crates stay unoptimized.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Crates that need a fix their published version doesn't have yet, each until it does.
+[patch.crates-io]
+# age 0.11 needs 0.9, whose `fl!` generated code in a random order, so wrath's own build didn't
+# reproduce; the fix from 0.10.1 is applied.
+i18n-embed-fl = { path = "crates/patched/i18n-embed-fl" }
