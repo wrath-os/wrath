@@ -1,0 +1,53 @@
+title = "an installed machine joins starmole with the invite install placed, also when reinstalled"
+notes = "Two VMs on a link of their own. home holds the network key, made for tests only, and invites fresh, which is as install leaves a machine: a key of its own and no certificate. The invite goes where `wrath install --join` puts it, and starmole-join.service joins with it, as at a first boot. A reinstall makes a new key, which takes the name with `--replace`. Decision 0070."
+
+[vm]
+config = "scenarios/fixtures/native-starmole-join-home"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [{ name = "fresh", config = "scenarios/fixtures/native-starmole-join-fresh" }]
+steps = [
+  # home takes the test keys, so its node id is the one fresh's configuration names, and becomes
+  # the network's issuer.
+  { run = '''
+k=/run/wrath-share/configs/native-starmole-join-home/test-keys
+install -m 600 $k/identity.key $k/network.key /etc/starmole/
+systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done
+starmole net sign --name home --tags admin | starmole cert install -
+starmole net sign-issuer --any | starmole cert install -
+starmole reload
+starmole id
+''', stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
+  { run = '''
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+install -m 600 /run/wrath-share/configs/native-starmole-join-home/operator.key /root/.ssh/id_ed25519
+printf 'Host fresh\n  HostName 10.79.0.2\n  User root\n  StrictHostKeyChecking accept-new\n' > /root/.ssh/config
+until HOME=/root ssh fresh true 2>/dev/null; do sleep 1; done; echo reached
+''', stdout_contains = "reached" },
+  # With no invite placed, the unit does nothing at boot.
+  { on = "fresh", run = "test ! -e /etc/starmole/cert && systemctl show -p ConditionResult starmole-join", stdout_contains = "ConditionResult=no" },
+  { run = '''
+starmole invite --name fresh --tags server > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
+HOME=/root ssh fresh 'umask 077; cat > /etc/starmole/join' < /tmp/invite
+HOME=/root ssh fresh systemctl start --no-block starmole-join; echo placed
+''', stdout_contains = "placed" },
+  { on = "fresh", until = "test -f /etc/starmole/cert && test ! -e /etc/starmole/join" },
+  { on = "fresh", run = "starmole cert show", stdout_contains = "fresh" },
+  { until = "timeout 10 starmole ping fresh" },
+  # Reinstalled: a new key, which an invite with `--replace` gives the name to.
+  { on = "fresh", run = '''
+starmole id | awk '/^node/ {print $2}' > /root/old-node
+systemctl stop starmole && rm -f /etc/starmole/identity.key /etc/starmole/cert /etc/starmole/peers
+systemctl start starmole && until starmole status >/dev/null 2>&1; do sleep 1; done
+starmole id | awk '/^node/ {print $2}' | grep -vxF -f /root/old-node && echo new key
+''', stdout_contains = "new key" },
+  { run = '''
+starmole invite --name fresh --tags server --replace > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
+HOME=/root ssh fresh 'umask 077; cat > /etc/starmole/join' < /tmp/invite
+HOME=/root ssh fresh systemctl start --no-block starmole-join; echo placed
+''', stdout_contains = "placed" },
+  { on = "fresh", until = "test -f /etc/starmole/cert && test ! -e /etc/starmole/join" },
+  { on = "fresh", run = "starmole cert show", stdout_contains = "fresh" },
+  { until = "timeout 10 starmole ping fresh" },
+]
+timeout_secs = 900

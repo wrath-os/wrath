@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
@@ -124,6 +125,8 @@ pub struct Install<'a> {
     /// What the configuration was written from, whose password and repository are set once the
     /// system is on the disks.
     pub answers: Option<&'a crate::answers::Answers>,
+    /// A starmole invite the new system joins its network with when it first starts.
+    pub join: Option<&'a Path>,
 }
 
 /// The devices given with `--disk`, by the disk of the layout they're for. One given without a
@@ -165,6 +168,7 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
         named(storage, &how.disks)?
     };
     check_disks(storage, &disks)?;
+    let invite = how.join.map(|file| invite(file, &model)).transpose()?;
     let how = &Install { disks, ..*how };
     println!("installing onto:");
     for (disk, devices) in &how.disks {
@@ -222,6 +226,7 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
     let result = lay_out(&partitions, storage, how, &key, work.path())
         // Before switching, which decrypts the secrets with them and seals the initrd's key.
         .and_then(|()| place_keys(how.target, &keys))
+        .and_then(|()| place_invite(how.target, invite.as_deref()))
         // After the host key, which the admins it's encrypted to are told apart from.
         .and_then(|()| recover(&model, &partitions, how, &key, name.unwrap_or_default()))
         .and_then(|()| initrd_ssh_key(how.target, &system))
@@ -733,6 +738,55 @@ fn place_keys(target: &Path, keys: &[(&str, Vec<u8>)]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the new system finds the starmole invite it joins with, which `starmole-join.service`
+/// removes once it has.
+const JOIN: &str = "etc/starmole/join";
+
+/// The starmole invite in `file`, for a configuration that runs starmole: the file can be all
+/// that `starmole invite` printed. Read before anything is written to the disks, so a wrong file
+/// stops install while nothing has changed.
+fn invite(file: &Path, model: &Model) -> Result<String, String> {
+    if !model.units.contains_key("starmole-join.service") {
+        return Err(
+            "the configuration doesn't run starmole, so nothing would join with the \
+                    invite; set `services.starmole.enable`"
+                .to_owned(),
+        );
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut invites = text
+        .split_whitespace()
+        .filter(|word| word.starts_with("starmole1:"));
+    match (invites.next(), invites.next()) {
+        (Some(invite), None) => Ok(invite.to_owned()),
+        (None, _) => Err(format!(
+            "{} has no starmole invite; make one with `starmole invite --name NAME --replace`",
+            file.display()
+        )),
+        (Some(_), Some(_)) => Err(format!(
+            "{} has more than one starmole invite; keep the one for this machine",
+            file.display()
+        )),
+    }
+}
+
+/// Writes `invite` where the new system at `target` joins with it when it first starts, readable
+/// only by root, like the node key beside it.
+fn place_invite(target: &Path, invite: Option<&str>) -> Result<(), String> {
+    let Some(invite) = invite else {
+        return Ok(());
+    };
+    let file = target.join(JOIN);
+    let dir = file.parent().expect("the invite is in a directory");
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    whole::replace(&file, format!("{invite}\n").as_bytes(), 0o600)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    println!("placed a starmole invite; the machine joins with it when it first starts");
+    Ok(())
+}
+
 /// Makes the key the initrd's SSH server presents, for a machine whose disks unlock over SSH and
 /// that had none made ahead, and prints its public half to check the first login against.
 fn initrd_ssh_key(target: &Path, system: &Path) -> Result<(), String> {
@@ -961,6 +1015,60 @@ fn run_within(command: &mut Command, timeout: Duration) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    fn running_starmole() -> Model {
+        let mut model = Model::default();
+        model
+            .units
+            .insert("starmole-join.service".to_owned(), Default::default());
+        model
+    }
+
+    #[test]
+    fn an_invite_is_read_from_what_starmole_printed_for_a_configuration_running_starmole() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("invite");
+        let printed =
+            "invite for n1, valid 1d 0h; on the new node run:\n  starmole join starmole1:4ba8\n";
+        std::fs::write(&file, printed).unwrap();
+        assert_eq!(
+            invite(&file, &running_starmole()).unwrap(),
+            "starmole1:4ba8"
+        );
+        std::fs::write(&file, "starmole1:4ba8\n").unwrap();
+        assert_eq!(
+            invite(&file, &running_starmole()).unwrap(),
+            "starmole1:4ba8"
+        );
+        let refused = invite(&file, &Model::default()).unwrap_err();
+        assert!(refused.contains("doesn't run starmole"), "{refused}");
+        std::fs::write(&file, "ssh-ed25519 AAAA\n").unwrap();
+        let refused = invite(&file, &running_starmole()).unwrap_err();
+        assert!(refused.contains("has no starmole invite"), "{refused}");
+        std::fs::write(&file, "starmole1:4ba8\nstarmole1:77ee\n").unwrap();
+        let refused = invite(&file, &running_starmole()).unwrap_err();
+        assert!(refused.contains("more than one"), "{refused}");
+        assert!(invite(&dir.path().join("none"), &running_starmole()).is_err());
+    }
+
+    #[test]
+    fn an_invite_is_placed_readable_only_by_root() {
+        let target = tempfile::tempdir().unwrap();
+        place_invite(target.path(), None).unwrap();
+        assert!(
+            !target.path().join("etc").exists(),
+            "nothing placed without one"
+        );
+        place_invite(target.path(), Some("starmole1:4ba8edda0c")).unwrap();
+        let file = target.path().join(JOIN);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "starmole1:4ba8edda0c\n"
+        );
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(file.parent().unwrap()), 0o700);
+    }
+
     #[test]
     fn install_records_what_machines_toml_gives_the_machine() {
         let config = tempfile::tempdir().unwrap();
@@ -985,6 +1093,7 @@ mod tests {
             prebuilt: None,
             test: false,
             answers: None,
+            join: None,
         };
         record_machine(&how).unwrap();
         let file = target
@@ -1105,6 +1214,7 @@ mod tests {
             prebuilt: None,
             test: false,
             answers: None,
+            join: None,
         };
 
         // No keys made ahead, or no name to find them by: nothing to place.

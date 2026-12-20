@@ -195,6 +195,18 @@ first boot and SSH doesn't warn about a changed host key after a reinstall. `--i
 with a key it's encrypted to, works instead of the passphrase, and `--key-passphrase-file FILE`
 gives the passphrase without asking.
 
+A machine in a starmole network gets a new starmole key with each install. To have it join the
+network by itself at its first boot, make an invite for its name on a machine that can invite,
+and give it to install:
+
+```sh
+starmole invite --name framework --tags laptop --replace --expires 1d > invite.txt
+wrath install --join invite.txt
+```
+
+`--replace` gives the name to the new key and revokes the one the machine had before a reinstall.
+Install keeps the invite readable only by root, and the machine removes it once it has joined.
+
 ## Getting online
 
 A wired connection works out of the box, with DHCP. For wifi, turn it on in the configuration

@@ -369,6 +369,10 @@ enum Command {
         /// A file with that passphrase, instead of asking for it
         #[arg(long, value_name = "FILE")]
         key_passphrase_file: Option<PathBuf>,
+        /// A starmole invite, from `starmole invite --name NAME --replace`, that the new system
+        /// joins its network with when it first starts
+        #[arg(long, value_name = "FILE")]
+        join: Option<PathBuf>,
         /// Where the new system is mounted while it's installed
         #[arg(long, default_value = "/mnt")]
         target: PathBuf,
@@ -1324,6 +1328,7 @@ fn run() -> ExitCode {
             passphrase_file,
             identity,
             key_passphrase_file,
+            join,
             target,
             wipe,
             yes,
@@ -1397,6 +1402,7 @@ fn run() -> ExitCode {
                     prebuilt: system.as_deref(),
                     test,
                     answers: None,
+                    join: join.as_deref(),
                 },
             )
         }),
@@ -1699,6 +1705,7 @@ fn install_answers(
             prebuilt: None,
             test,
             answers: Some(answers),
+            join: None,
         },
     )
 }
