@@ -1,5 +1,5 @@
 title = "a machine that joins with an enrolment invite is pending, and accepting it lists it in machines.toml"
-notes = "Two VMs on a link of their own. home holds the network key, made for tests only, and makes an invite for several machines, which names each `pending-` and its node id. stick, as an installer boots, joins with it. home lists it with its hardware read through its agent, accepts it as n1 with the firmware UUID it reports, and removes it again. Decision 0070."
+notes = "Two VMs on a link of their own. home holds the network key, made for tests only, and makes an invite for several machines, which names each `pending-` and its node id. stick joins with it from its kernel command line, as an installer a network boot started would. home lists it with its hardware read through its agent, accepts it as n1 with the firmware UUID it reports, and removes it again. Decision 0070."
 
 [vm]
 config = "scenarios/fixtures/native-starmole-join-home"
@@ -24,10 +24,22 @@ until HOME=/root ssh stick true 2>/dev/null; do sleep 1; done; echo reached
 ''', stdout_contains = "reached" },
   # A fleet's configuration with one role and no machines yet.
   { run = "mkdir -p /tmp/fleet/roles && printf '[system]\\nhostname = \"server\"\\n' > /tmp/fleet/roles/server.toml && wrath -C /tmp/fleet machines pending", stdout_contains = "no pending machines" },
+  # Booted with no invite, the stick doesn't try to join.
+  { on = "stick", run = "systemctl show -p ConditionResult starmole-join", stdout_contains = "ConditionResult=no" },
+  # A network boot gives every installer the same invite as `starmole.invite=` on the kernel
+  # command line. A VM's can't change once it runs, so a copy with it is mounted over it, and the
+  # join unit started as it is at boot.
   { run = '''
 starmole invite --uses 5 --prefix pending --tags pending --renew-until 7d > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
-HOME=/root ssh stick 'starmole join -' < /tmp/invite 2>&1; echo joined
-''', stdout_contains = "joined" },
+HOME=/root ssh stick 'umask 077; cat > /run/invite' < /tmp/invite && echo sent
+''', stdout_contains = "sent" },
+  { on = "stick", run = '''
+printf '%s starmole.invite=%s\n' "$(cat /proc/cmdline)" "$(cat /run/invite)" > /run/cmdline
+mount --bind /run/cmdline /proc/cmdline && systemctl start --no-block starmole-join && echo booted
+''', stdout_contains = "booted" },
+  { on = "stick", until = "test -f /etc/starmole/cert" },
+  # Joining put the invite in no line of the journal.
+  { on = "stick", run = "journalctl -b -o cat | grep -qF \"$(cat /run/invite)\" && echo kept || echo clean", stdout_contains = "clean" },
   { until = "starmole status --json | grep -q '\"pending-'" },
   { until = "n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1); timeout 10 starmole services $n --json | grep -q wrath" },
   { run = "wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "seen" },

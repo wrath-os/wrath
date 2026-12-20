@@ -343,6 +343,23 @@ starmole invite --uses 50 --prefix pending --tags pending --renew-until 7d --exp
 A machine that joins with it renews its certificate for 7 days at most, so one nobody accepts drops
 off by itself.
 
+Installers take it as `starmole.invite=TOKEN` on the kernel command line, which a network-boot
+server hands every machine the same. An installer whose configuration names the network joins
+with it when it starts, and lets in whoever `[agent] allow` names:
+
+```toml
+[services.starmole]
+enable = true
+network = { id = "8a408a64...", issuer = "b0329429..." }
+
+[agent]
+allow = [{ from = "group:admins", verbs = ["facts", "install"] }]
+```
+
+Joining keeps the invite out of the journal, but the kernel logs its own command line, and the
+network-boot server serves it to anyone on the network who asks. Whoever sees it can add pending
+machines, or use it up, so keep `--uses` and `--expires` low.
+
 Then see what turned up, give one a name and a role, and install it:
 
 ```console
