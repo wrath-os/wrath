@@ -190,16 +190,19 @@ pub fn remove(config: &Path, name: &str, keep_key: bool) -> Result<ExitCode, Str
 pub struct Resetting<'a> {
     kind: Kind,
     clean: bool,
+    /// Base installs the system the machine runs, instead of waiting as a pending machine.
+    install: bool,
     /// The SSH key the request is signed with.
     key: &'a Path,
     yes: bool,
 }
 
 impl<'a> Resetting<'a> {
-    pub fn reset(key: &'a Path, clean: bool, yes: bool) -> Self {
+    pub fn reset(key: &'a Path, clean: bool, install: bool, yes: bool) -> Self {
         Resetting {
             kind: Kind::Reset,
             clean,
+            install,
             key,
             yes,
         }
@@ -209,6 +212,7 @@ impl<'a> Resetting<'a> {
         Resetting {
             kind: Kind::Wipe,
             clean: false,
+            install: false,
             key,
             yes,
         }
@@ -217,9 +221,10 @@ impl<'a> Resetting<'a> {
 
 /// Asks the machine reached as `host` to erase its data disks through base, with a request
 /// signed here naming it by its name, node id and firmware UUID, for minutes. A reset comes back
-/// as a pending machine with a single-use invite made here, which `install --host` installs; a
-/// wipe erases the identity sealed to its TPM too, and powers off. Whether it was asked: no when
-/// the question was declined.
+/// as a pending machine with a single-use invite made here, which `install --host` installs, or
+/// with `install` base installs the system it runs now, which signs in by itself; a wipe erases
+/// the identity sealed to its TPM too, and powers off. Whether it was asked: no when the question
+/// was declined.
 pub fn reset(config: &Path, host: &str, how: &Resetting) -> Result<bool, String> {
     let remote = reach(host)?;
     let identity = remote.identity()?;
@@ -236,7 +241,14 @@ pub fn reset(config: &Path, host: &str, how: &Resetting) -> Result<bool, String>
              reports {reported}; nothing was asked of it"
         ));
     }
+    let system = if how.install {
+        let missing = || format!("{host} says no system it runs, for base to install again");
+        Some(identity.running.ok_or_else(missing)?)
+    } else {
+        None
+    };
     let what = match how.kind {
+        Kind::Reset if system.is_some() => "erasing its data disks and installing what it runs",
         Kind::Reset => "erasing its data disks to install it again",
         Kind::Wipe => "erasing its disks and its identity, and powering it off",
     };
@@ -255,7 +267,7 @@ pub fn reset(config: &Path, host: &str, how: &Resetting) -> Result<bool, String>
         name: name.clone(),
         node: identity.node,
         uuid: identity.uuid,
-        system: None,
+        system: system.clone(),
         clean: how.clean,
         expires: crate::release::follow::now() + crate::reset::LASTS,
         nonce: crate::agent::operation::new_id(),
@@ -263,11 +275,15 @@ pub fn reset(config: &Path, host: &str, how: &Resetting) -> Result<bool, String>
     let text = request.text();
     let signature = crate::reset::sign(&text, how.key)?;
     let invite = match how.kind {
-        Kind::Reset => pending_invite(),
-        Kind::Wipe => None,
+        Kind::Reset if system.is_none() => pending_invite(),
+        _ => None,
     };
     remote.reset(&text, &signature, invite.as_deref())?;
     match how.kind {
+        Kind::Reset if system.is_some() => println!(
+            "{name} boots base, which erases its data disks, installs what it ran and reboots; \
+             it signs in as {name} once it's up"
+        ),
         Kind::Reset if invite.is_some() => println!(
             "{name} boots base, which erases its data disks and joins as a pending machine; \
              install it again with `wrath install --host pending-...`"

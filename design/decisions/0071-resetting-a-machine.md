@@ -117,18 +117,18 @@ machine (no certificate, or one ending)       auth service (an issuer certificat
   a certificate for n1, its role as its  ◄──────   tag, a day long
 ```
 
-The grapes starmole module sets both: `sign_in = true` on machines and `sign_in_service = PATH`,
-a checkout of the repository, on the auth service. Whoever holds the network key names that node
-an auth service for the kind `wrath`, limited to the fleet's names and tags, with `starmole net
-auth add`. It holds no key that decrypts secrets or signs releases. This is the first piece of
-the coordinator in `fleet.md`. The rest (heartbeats, rollouts, approvals, the fleet view) comes
-later and builds on it.
+The grapes starmole module sets both: `sign_in.node`, the auth service, on machines and
+`sign_in_service = PATH`, a checkout of the repository, on the auth service. Whoever holds the
+network key names that node an auth service for the kind `wrath`, limited to the fleet's names and
+tags, with `starmole net auth add`. It holds no key that decrypts secrets or signs releases. This
+is the first piece of the coordinator in `fleet.md`. The rest (heartbeats, rollouts, approvals,
+the fleet view) comes later and builds on it.
 
-Anyone may connect to an auth service. A machine finds it in the network policy, which its daemon
-learns when it first joins and keeps on disk, so a machine back after more than 30 days off signs
-in with nobody letting it in: its certificate has ended, but its identity hasn't. A reset carries
-what the daemon learned to the new install. A machine just installed has learned nothing yet, so
-it joins the first time with an invite.
+Anyone may connect to an auth service. A machine's configuration names it, so a machine signs in
+at its first boot with no invite, and one back after more than 30 days off signs in with nobody
+letting it in: its certificate has ended, but its identity hasn't. Once the daemon has learned
+the network policy, the policy says where the auth service is. A reset carries nothing starmole
+learned to the new install, since an old policy could name an auth service that has moved.
 
 Certificates from signing in last a day, and the daemon signs in again two thirds in. Removing a
 machine from `machines.toml`, or making it a new identity, which replaces the public half the
@@ -140,26 +140,20 @@ is revoked with the network key.
 
 With signing in and a TPM, `wrath machines reset n1 --install` is one command and nobody waits
 on it. The operator signs a request naming the system the machine runs. The agent copies that
-system, and what its starmole daemon learned of the network, to base and hands over. Base wipes
+system to base and hands over. Base wipes
 the disks and installs it, with the identity it unseals and a passphrase nobody is told, as the
 TPM unlocks the disks. The new install signs in with a new node key, and the machine comes back
 as n1 with its secrets readable, with nothing fetched from the network. Without signing in,
 a reset comes back pending and the operator finishes it with `install --host`. Without a TPM
 the operator also sends the identity, as in 0070.
 
-### What starmole needs first
+### What this uses in starmole
 
-In starmole 0.3.4 a second certificate for n1 from the same delegated issuer makes the name
-ambiguous until the first one ends, and the old key keeps its tags for that long. starmole gains a
-small rule: of two certificates from the same issuer for the same name, the one issued later
-supersedes the other, for its name and its tags. Certificates from different issuers still
-conflict. The wire format and IPC don't change. Until that rule is there, a machine installed
-again leaves its name ambiguous for up to a day, until its old certificate ends, and the old key
-keeps its tags that long; node ids work meanwhile.
-
-A node with no certificate learns no network policy, so it can't find the auth service before it
-has joined once. starmole could take the auth service from `config.toml`, as it takes peers, and a
-machine would then sign in at its first boot with no invite.
+starmole 0.3.5 has both things this needs. Of two certificates from the same issuer for the same
+name, the one issued later has the name and its tags, so a machine installed again takes over
+from its old key at once. Certificates from different issuers still conflict. And
+`[credential.service]` in `config.toml` names the auth service for a machine that has no network
+policy yet.
 
 The issuer is the auth service's own node key, so the service keeps it across restarts and
 upgrades. An auth service installed again gets a new key, and a name it certifies stays
@@ -171,8 +165,7 @@ In wrath: the base entry in install and apply, the sealed identity, `machines re
 --wipe`, `reset --install`, the agent's `reset` and `attest` verbs, `tpm` in `machines.toml`,
 and `machines sign-in`, starmole's credential helper and verifier. In grapes: base's erase
 and install unit, signing in on the starmole module, and tpm2-tools packaged. In starmole: the
-same-issuer rule above, and later an auth service named in `config.toml`. Signing in otherwise
-uses starmole's auth services, which exist.
+two things above, beside its auth services.
 
 ## Order
 
@@ -182,8 +175,8 @@ uses starmole's auth services, which exist.
    `install --host`, which uses the sealed identity when it's there. Scenario: reset n1 in a VM
    with a software TPM, back as n1 with its secrets readable.
 3. Proof by TPM: `attest`, `tpm` in `machines.toml`, "is n1" in `machines pending`.
-4. Signing in by identity, and resetting with nobody waiting. Scenario: a machine that joined
-   once is reset with `--install` and comes back signed in, with no operator step.
+4. Signing in by identity, and resetting with nobody waiting. Scenario: a machine signs in at
+   its first boot, is reset with `--install` and comes back signed in, with no operator step.
 5. Three machines from blank disks to a cluster with no SSH (0070's closing scenario).
 
 ## Rejected

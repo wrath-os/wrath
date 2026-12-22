@@ -1,0 +1,52 @@
+# t-01 as in native-reset, on home's starmole network, getting its certificate by signing in at
+# home with its identity. The keys beside this file were made for tests only.
+packages = ["smartmontools"]
+
+[system]
+hostname = "t-01"
+
+[disks.main]
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.base = { size = "4G", base = true }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+subvolumes."@home" = { mount = "/home" }
+
+[unlock]
+tpm2 = true
+
+[networking]
+dhcp = true
+
+[networking.networks.lan]
+match = ["eth1"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.79.0.2/24"]
+
+[services.ssh]
+enable = true
+
+[services.starmole]
+enable = true
+
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777
+
+# home, where it signs in.
+[services.starmole.sign_in]
+node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+addrs = ["10.79.0.1:7777"]
+
+[updates]
+from = "path:/etc/wrath"
+signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJS5deJ66iluqmv5DXDAjoJpT7DqOZ6Bj2dtYnl/J0kT wrath-test-signer"]
+
+[secrets.hello]

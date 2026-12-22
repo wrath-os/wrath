@@ -96,6 +96,33 @@ fn fill(root: &Path, system: &Path, live: &Path, device: &Path) -> Result<(), St
             .args(["-q", "-F", "-t", "ext4", "-L", LABEL])
             .arg(device),
     )?;
+    mounted(device, |at| {
+        crate::switching::copy_onto(root, live, at)?;
+        for dir in wrath_build::image::ROOT_DIRS {
+            let dir = at.join(dir);
+            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        Ok(())
+    })
+}
+
+/// Copies `system`, which the machine at `root` runs, to base's partition, with what it needs
+/// from the store, so base can install it with nothing from the network.
+pub fn carry(root: &Path, system: &Path) -> Result<(), String> {
+    let on_root = root.join(system.strip_prefix("/").unwrap_or(system));
+    let model = crate::activate::model_of(&on_root)?;
+    let label = base_partition(&model)
+        .ok_or("the system has no base partition")?
+        .label;
+    let device = root.join("dev/disk/by-partlabel").join(label);
+    mounted(&device, |at| {
+        crate::switching::copy_closure(root, system, at).map(drop)
+    })
+}
+
+/// Runs `then` with the ext4 file system on `device` mounted, and unmounts it after, with what
+/// was written on the disk.
+fn mounted(device: &Path, then: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     let at = tempfile::tempdir().map_err(|e| format!("cannot make a mount point: {e}"))?;
     rustix::mount::mount(
         device,
@@ -105,21 +132,14 @@ fn fill(root: &Path, system: &Path, live: &Path, device: &Path) -> Result<(), St
         None,
     )
     .map_err(|e| format!("mounting {}: {e}", device.display()))?;
-    let filled = crate::switching::copy_onto(root, live, at.path()).and_then(|()| {
-        for dir in wrath_build::image::ROOT_DIRS {
-            let dir = at.path().join(dir);
-            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        rustix::fs::sync();
-        Ok(())
-    });
+    let done = then(at.path()).inspect(|()| rustix::fs::sync());
     let unmounted = rustix::mount::unmount(at.path(), rustix::mount::UnmountFlags::empty())
         .map_err(|e| format!("unmounting {}: {e}", device.display()));
     if unmounted.is_err() {
         // Still mounted: removing the mount point would empty what's on it.
         let _ = at.keep();
     }
-    filled.and(unmounted)
+    done.and(unmounted)
 }
 
 /// Base's entry, with its kernel and initrd copied to the ESP first. Its command line is the live
@@ -229,6 +249,11 @@ pub fn unseal() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
 #[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Machine {
     name: String,
+    /// The role and hardware profile it was installed as, which base installs it as again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hardware: Option<String>,
     /// The keys that may sign a reset request, `updates.signed_by`.
     signed_by: Vec<String>,
     /// The partitions a reset erases: all but the ESP and base's own.
@@ -242,7 +267,7 @@ struct Erase {
 }
 
 impl Machine {
-    fn of(model: &Model, name: String) -> Machine {
+    fn of(model: &Model, given: crate::machine::Given, name: String) -> Machine {
         let erase = model
             .base
             .get("storage")
@@ -260,6 +285,8 @@ impl Machine {
             .unwrap_or_default();
         Machine {
             name,
+            role: given.role,
+            hardware: given.hardware,
             signed_by,
             erase,
         }
@@ -274,8 +301,9 @@ fn describe(esp: &Path, root: &Path, model: &Model) -> Result<(), String> {
         Some(wrath_eval::Value::Str(hostname)) => Some(hostname.clone()),
         _ => None,
     };
-    let name = given.name.or(hostname).unwrap_or_default();
-    let text = serde_json::to_string_pretty(&Machine::of(model, name)).expect("JSON") + "\n";
+    let name = given.name.clone().or(hostname).unwrap_or_default();
+    let machine = Machine::of(model, given, name);
+    let text = serde_json::to_string_pretty(&machine).expect("JSON") + "\n";
     let file = esp.join(MACHINE);
     if fs::read_to_string(&file).is_ok_and(|written| written == text) {
         return Ok(());
@@ -319,9 +347,9 @@ pub fn on_base() -> bool {
 
 /// `wrath base`, run by base as it starts: acts on the reset request the agent left on the ESP,
 /// checked again against the keys the installed system wrote there. A reset erases the data
-/// disks and joins starmole with the invite that came with it, as a pending machine for
-/// `install --host`; a wipe erases the sealed identity too and powers off. Without a request it
-/// does nothing, as when base is chosen at the console.
+/// disks and installs the system the request names, or without one joins starmole with the invite
+/// that came with it, as a pending machine for `install --host`; a wipe erases the sealed identity
+/// too and powers off. Without a request it does nothing, as when base is chosen at the console.
 pub fn run() -> Result<(), String> {
     if !on_base() {
         return Err("this isn't base; `wrath base` runs as base starts".into());
@@ -354,6 +382,19 @@ pub fn run() -> Result<(), String> {
     };
     let keys = crate::reset::keys(&machine.signed_by)?;
     let (request, kind) = crate::reset::verify(text.as_bytes(), &signature, &keys, &me, None)?;
+    let system = request
+        .system
+        .as_ref()
+        .map(|name| Path::new(wrath_build::store::STORE_DIR).join(name));
+    if let Some(system) = &system {
+        let needed = system.join(crate::switching::MODEL);
+        if !needed.is_file() {
+            return Err(format!(
+                "base has no {} to install with, so nothing was erased",
+                needed.display()
+            ));
+        }
+    }
     println!(
         "{} {}, as a signed request asks",
         kind.as_str(),
@@ -363,6 +404,9 @@ pub fn run() -> Result<(), String> {
     remove(&dir.join("invite"))?;
     match kind {
         crate::reset::Kind::Reset => {
+            if let Some(system) = system {
+                return install(&machine, &system);
+            }
             if let Some(invite) = invite {
                 let join = Path::new("/etc/starmole/join");
                 fs::create_dir_all("/etc/starmole").map_err(|e| format!("/etc/starmole: {e}"))?;
@@ -385,6 +429,41 @@ pub fn run() -> Result<(), String> {
             )
         }
     }
+}
+
+/// Installs `system` on the disks a reset erased, as the machine described in `machine`, with the
+/// keys sealed to its TPM, and boots it. The disks get a passphrase nobody is told: the TPM
+/// unlocks them, and a recovery key, where the configuration keeps one, opens them without it.
+/// The installed system signs in to starmole by its identity once it's up.
+fn install(machine: &Machine, system: &Path) -> Result<(), String> {
+    let passphrase = Path::new("/run/wrath-base-passphrase");
+    let mut random = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut random))
+        .map_err(|e| format!("cannot make a passphrase: {e}"))?;
+    let text: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    whole::replace(passphrase, text, 0o600)
+        .map_err(|e| format!("{}: {e}", passphrase.display()))?;
+    let mut install = Command::new("/run/system/bin/wrath");
+    install
+        .args(["install", "--yes", "--unattended", "--config"])
+        .arg(system.join(wrath_build::graph::CONFIGURATION))
+        .arg(format!("--built={}", system.display()))
+        .arg(format!("--passphrase-file={}", passphrase.display()))
+        .arg(format!("--name={}", machine.name));
+    for (flag, value) in [("role", &machine.role), ("hardware", &machine.hardware)] {
+        if let Some(value) = value {
+            install.arg(format!("--{flag}={value}"));
+        }
+    }
+    println!("installing {} again", machine.name);
+    let installed = crate::activate::run(&mut install);
+    let _ = fs::remove_file(passphrase);
+    installed?;
+    println!("installed; rebooting into it");
+    crate::activate::run(
+        Command::new("/run/system/systemd/bin/systemctl").args(["reboot", "--no-block"]),
+    )
 }
 
 /// Erases the partitions in `erase`: an encrypted one's keys, every one's signatures, and with

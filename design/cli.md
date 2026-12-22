@@ -208,7 +208,10 @@ it proves it has that TPM, by which `machines pending` and `install --host` then
 reset NAME` has a machine with a base partition erase its data disks through base, with a
 request signed by a key it lists in `updates.signed_by`, and come back pending for `install
 --host`, which then needs no passphrase for a TPM-sealed identity; `remove --wipe` erases the
-identity too (0071).
+identity too (0071). A machine with `services.starmole.sign_in` gets its starmole certificate by
+itself, its host key vouching for its node key at an auth service that checks the fleet's
+repository (`wrath machines sign-in`, which starmole runs on both sides), so `reset --install`
+has base install what the machine ran and nobody finishes it.
 
 ## Output and the API
 

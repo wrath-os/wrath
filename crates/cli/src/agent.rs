@@ -777,7 +777,11 @@ impl Agent {
         };
         let now = crate::release::follow::now();
         let keys = crate::reset::keys(&signed_by)?;
-        let (_, kind) = crate::reset::verify(text.as_bytes(), signature, &keys, &me, Some(now))?;
+        let (taken, kind) =
+            crate::reset::verify(text.as_bytes(), signature, &keys, &me, Some(now))?;
+        if let Some(system) = &taken.system {
+            self.carry(system, out)?;
+        }
         crate::base::put_request(&esp, text, signature, request["invite"].as_str())?;
         let said = format!("{RESET_TAKEN}; rebooting into base to {}", kind.as_str());
         out.send(json!({ "out": said }));
@@ -786,6 +790,32 @@ impl Agent {
             "--no-block",
             &format!("--boot-loader-entry={}", crate::base::ENTRY_NAME),
         ])))
+    }
+
+    /// Copies `system`, which a reset request names for base to install, to base's partition. It
+    /// has to be the system the machine runs, and one that signs in by its identity, since nobody
+    /// is there to let it into starmole once base installed it.
+    fn carry(&self, system: &str, out: &Out) -> Result<(), String> {
+        let running = fs::canonicalize(self.path("/run/system"))
+            .ok()
+            .and_then(|path| self.store_entry(&path));
+        if running.as_deref() != Some(system) {
+            return Err(format!(
+                "the request names the system {system} for base to install, and this machine runs \
+                 {}",
+                running.as_deref().unwrap_or("none")
+            ));
+        }
+        if !crate::sign_in::signs_in(&self.path(STORE_DIR).join(system)) {
+            return Err(
+                "this machine doesn't sign in by its identity (`services.starmole.sign_in.node`), \
+                 so once base installed it nothing would let it into starmole; reset it without \
+                 `--install`"
+                    .into(),
+            );
+        }
+        out.send(json!({ "out": "copying the system it runs to base, which installs it" }));
+        crate::base::carry(&self.root, &Path::new(STORE_DIR).join(system))
     }
 
     /// What proves the machine's TPM: with no `credential`, its endorsement key and the name of

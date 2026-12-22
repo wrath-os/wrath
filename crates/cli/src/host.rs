@@ -449,6 +449,9 @@ impl Remote {
             name: text(&facts["name"]),
             node: text(&facts["node"]),
             uuid: crate::machines::uuid(&facts["hardware"]).map(str::to_owned),
+            running: facts["running"]
+                .as_str()
+                .and_then(|path| Path::new(path).file_name()?.to_str().map(str::to_owned)),
         })
     }
 

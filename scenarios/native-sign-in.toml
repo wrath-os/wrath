@@ -1,0 +1,56 @@
+title = "a machine signs in to starmole by its identity, and a reset installs it again with nobody waiting"
+notes = "home holds the network key, made for tests only, and is the auth service machines sign in at by their identity, checked against a fleet's machines.toml and the public halves of their host keys. t-01 is installed from a live system over SSH, and its first boot signs in at home, which its configuration names, with no invite: its host key signs its node key, and home certifies it as t-01 with its role as its tag. The host then resets it with `--install`: its agent copies the system it runs to base, base erases the data disks and installs that system with the identity sealed to the TPM, and the new install signs in by itself with a new node key and takes over the name, with no `install --host` and no invite. /boot goes away while base installs, as when systemd unmounts it for being idle. Decision 0071."
+
+[vm]
+config = "scenarios/fixtures/native-install-host"
+store = "wrath"
+tpm = true
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+peers = [{ name = "home", config = "scenarios/fixtures/native-sign-in-home" }]
+steps = [
+  { on = "home", until = "systemctl is-active -q starmole" },
+  { on = "home", run = '''
+k=/run/wrath-share/configs/native-sign-in-home/test-keys
+install -m 600 $k/identity.key $k/network.key /etc/starmole/
+systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done
+starmole net sign --name home --tags admin | starmole cert install -
+starmole net sign-issuer --any | starmole cert install -
+starmole net auth add home --kinds wrath --names 't-*' --tags server --max-ttl 1d
+starmole reload
+starmole net auth list
+''', stdout_contains = "wrath" },
+  { install_host = "scenarios/fixtures/native-sign-in", args = [
+    "--disk", "/dev/vdb",
+    "--passphrase-file", "scenarios/fixtures/native-install-host/passphrase",
+    "--key-passphrase-file", "scenarios/fixtures/native-install-host/key-passphrase",
+  ] },
+  { boot_installed = true },
+  { until = "systemctl is-active -q sshd" },
+  # Nobody lets it in: it has no invite, and signs in where its configuration says.
+  { run = "test -e /etc/starmole/join && echo invited || echo uninvited", stdout_contains = "uninvited" },
+  { until = "test -f /etc/starmole/cert" },
+  { run = "starmole cert show", stdout_contains = "t-01" },
+  { run = "starmole cert show", stdout_contains = "server" },
+  { run = "starmole id | awk '/^node/ {print $2}' > /boot/first-node && test -s /boot/first-node && echo kept", stdout_contains = "kept" },
+  { on = "home", until = "timeout 10 starmole ping t-01 --count 1" },
+  # Reset with `--install`: base installs the system t-01 runs, and nobody waits on it.
+  { host_wrath = ["-C", "scenarios/fixtures/native-sign-in", "machines", "reset", "root@127.0.0.1", "--install", "--signing-key", "private:scenarios/fixtures/native-sign-in/signer", "-y"], stdout_contains = "installs what it ran" },
+  { until = "grep -q wrath.base /proc/cmdline" },
+  # What unmounting an idle /boot does to an install that takes longer than two minutes.
+  { until = "systemctl is-active wrath-base | grep -qx activating && findmnt /mnt" },
+  { run = "until systemctl stop boot.mount; do sleep 0.2; done; systemctl is-active wrath-base | grep -qx activating && echo installing", stdout_contains = "installing" },
+  { until = "! grep -q wrath.base /proc/cmdline && systemctl is-active -q multi-user.target" },
+  { until = "systemctl is-active -q sshd" },
+  { run = "hostname; findmnt -no SOURCE / | cut -d[ -f1; cat /run/wrath/secrets/hello", stdout_contains = "t-01\n/dev/mapper/main0-system\nreset-proof" },
+  { run = "cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub | grep -qxF \"$(cut -d' ' -f2 /run/wrath-share/configs/native-sign-in/secrets/machines/t-01/ssh_host_ed25519_key.pub)\" && echo same", stdout_contains = "same" },
+  # A new node key, signed in as t-01 by its identity, with its role as its tag.
+  { until = "test -f /etc/starmole/cert" },
+  { run = "starmole cert show", stdout_contains = "t-01" },
+  { run = "starmole cert show", stdout_contains = "server" },
+  { run = "new=$(starmole id | awk '/^node/ {print $2}'); test \"$new\" != \"$(cat /boot/first-node)\" && echo new", stdout_contains = "new" },
+  { on = "home", run = "starmole log | grep -c exchange.issued", stdout_contains = "2" },
+  # The newer certificate has the name, while the one from before the reset still lasts.
+  { on = "home", until = "timeout 10 starmole ping t-01 --count 1" },
+]
+timeout_secs = 3600

@@ -109,6 +109,7 @@ fn recovery(root: &Path) -> Result<ExitCode, String> {
         root,
         esp: esp.as_deref(),
         recipients: &recipients,
+        shown: true,
     };
     crate::recovery::keep(&keys, &keep, &machine)?;
     Ok(ExitCode::SUCCESS)

@@ -70,6 +70,7 @@ mod search;
 mod secret;
 mod secure_boot;
 mod setup;
+mod sign_in;
 mod state;
 mod style;
 mod switching;
@@ -386,6 +387,9 @@ enum Command {
         /// The machine's keys, decrypted already, each in a file named as the key
         #[arg(long, value_name = "DIR", hide = true, conflicts_with = "host")]
         keys: Option<PathBuf>,
+        /// Nobody watches this install, so recovery keys are kept but never shown
+        #[arg(long, hide = true, conflicts_with = "host")]
+        unattended: bool,
         /// Where the new system is mounted while it's installed
         #[arg(long, default_value = "/mnt")]
         target: PathBuf,
@@ -589,16 +593,28 @@ enum MachinesCommand {
         #[command(flatten)]
         signing: Signing,
     },
-    /// Have a machine erase its data disks and come back through base as a pending machine,
-    /// keeping its identity and name, for `install --host`
+    /// Have a machine erase its data disks and come back through base, keeping its identity and
+    /// name: as a pending machine for `install --host`, or with `--install` installed by base
     Reset {
         /// The machine, by its name or as SSH reaches it
         host: String,
         /// Discard every block of the data disks, not only their keys
         #[arg(long)]
         clean: bool,
+        /// Have base install the system the machine runs now, which signs in by its identity
+        #[arg(long)]
+        install: bool,
         #[command(flatten)]
         signing: Signing,
+    },
+    /// What starmole runs to sign a machine in by its identity: `--prove` on the machine, as its
+    /// credential helper, and `--verify` on the auth service, as the verifier for `wrath`
+    #[command(hide = true)]
+    SignIn {
+        #[arg(long, conflicts_with = "verify", required_unless_present = "verify")]
+        prove: bool,
+        #[arg(long)]
+        verify: bool,
     },
 }
 
@@ -1459,6 +1475,7 @@ fn run() -> ExitCode {
             key_passphrase_file,
             join,
             keys,
+            unattended,
             target,
             wipe,
             yes,
@@ -1520,9 +1537,14 @@ fn run() -> ExitCode {
                     answers: None,
                     join: join.as_deref(),
                     keys: keys.as_deref(),
+                    unattended,
                 },
             )
         }),
+        // The machine signing in proves it with what it has, and needs no configuration.
+        Command::Machines {
+            command: MachinesCommand::SignIn { prove: true, .. },
+        } => sign_in::prove_here(),
         Command::Machines { command } => config().and_then(|config| match command {
             MachinesCommand::Pending => machines::pending(&config, &tpm2),
             MachinesCommand::Accept { machine, name } => {
@@ -1556,12 +1578,14 @@ fn run() -> ExitCode {
             MachinesCommand::Reset {
                 host,
                 clean,
+                install,
                 signing,
             } => {
                 let key = signing.key();
-                let how = machines::Resetting::reset(&key, clean, signing.yes);
+                let how = machines::Resetting::reset(&key, clean, install, signing.yes);
                 machines::reset(&config, &host, &how).map(|_| ExitCode::SUCCESS)
             }
+            MachinesCommand::SignIn { .. } => sign_in::verify_here(&config),
         }),
         Command::Update {
             sources,
@@ -1869,6 +1893,7 @@ fn install_answers(
             answers: Some(answers),
             join: None,
             keys: None,
+            unattended: false,
         },
     )
 }

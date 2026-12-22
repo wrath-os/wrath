@@ -140,6 +140,8 @@ pub struct Install<'a> {
     /// The machine's keys, decrypted already, each in a file named as the key: what
     /// `install --host` sent.
     pub keys: Option<&'a Path>,
+    /// Nobody watches, so recovery keys are kept but never shown.
+    pub unattended: bool,
 }
 
 /// The devices given with `--disk`, by the disk of the layout they're for. One given without a
@@ -795,6 +797,7 @@ fn recover(
         root: how.target,
         esp: esp.as_deref(),
         recipients: &recipients,
+        shown: !how.unattended,
     };
     crate::recovery::keep(&keys, &keep, &machine)
 }
@@ -1179,6 +1182,7 @@ mod tests {
             test: false,
             answers: None,
             join: None,
+            unattended: false,
             keys: None,
         };
         record_machine(&how).unwrap();
@@ -1302,6 +1306,7 @@ mod tests {
             test: false,
             answers: None,
             join: None,
+            unattended: false,
             keys: None,
         };
 

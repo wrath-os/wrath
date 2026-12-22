@@ -50,6 +50,8 @@ pub struct Machine<'a> {
     pub esp: Option<&'a Path>,
     /// `system.secret_recipients`.
     pub recipients: &'a [String],
+    /// Whether someone watches, who may be shown the keys.
+    pub shown: bool,
 }
 
 /// Makes a new recovery key for `device`, unlocked with the passphrase in `key_file`, replacing
@@ -103,7 +105,14 @@ pub fn keep(keys: &BTreeMap<String, String>, keep: &Keep, machine: &Machine) -> 
     match keep {
         Keep::None => Ok(()),
         Keep::Print => {
-            show(keys);
+            if machine.shown {
+                show(keys);
+            } else {
+                crate::style::note(
+                    "nobody watches this install, so the recovery keys weren't shown; \
+                     `wrath unlock recovery` makes new ones",
+                );
+            }
             Ok(())
         }
         Keep::Command(command) => hand_over(command, machine.name, &lines),
@@ -126,7 +135,9 @@ pub fn keep(keys: &BTreeMap<String, String>, keep: &Keep, machine: &Machine) -> 
                     crate::style::note("no ESP to keep the recovery keys on; they're only shown")
                 }
             }
-            show(keys);
+            if machine.shown {
+                show(keys);
+            }
             Ok(())
         }
     }
@@ -251,6 +262,7 @@ mod tests {
             root: root.path(),
             esp: None,
             recipients: &recipients,
+            shown: true,
         };
         assert_eq!(admins(&machine).len(), 2);
         let host = root.path().join(HOST_PUBLIC);

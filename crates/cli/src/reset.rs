@@ -74,6 +74,8 @@ pub struct Identity {
     pub name: Option<String>,
     pub node: Option<String>,
     pub uuid: Option<String>,
+    /// The system it runs, by its name in the store.
+    pub running: Option<String>,
 }
 
 /// The machine a request has to name.

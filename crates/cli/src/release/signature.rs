@@ -180,6 +180,107 @@ fn check(key: &Key, signature: &[u8], data: &[u8]) -> Result<(), String> {
         .map_err(|_| "doesn't match what was signed".into())
 }
 
+/// An ed25519 key that signs, as OpenSSH keeps one in a file: a machine's host key.
+pub(crate) struct FileSigner(ed25519_dalek::SigningKey);
+
+const PRIVATE_BEGIN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
+const PRIVATE_END: &str = "-----END OPENSSH PRIVATE KEY-----";
+const PRIVATE_MAGIC: &[u8] = b"openssh-key-v1\0";
+
+impl FileSigner {
+    pub(crate) fn from_seed(seed: [u8; 32]) -> Self {
+        FileSigner(ed25519_dalek::SigningKey::from_bytes(&seed))
+    }
+
+    /// The ed25519 key in `text`, an OpenSSH private key file without a passphrase.
+    pub(crate) fn parse(text: &str) -> Result<Self, String> {
+        let not_a_key = || "isn't an OpenSSH private key".to_owned();
+        let body: String = text
+            .trim()
+            .strip_prefix(PRIVATE_BEGIN)
+            .and_then(|rest| rest.strip_suffix(PRIVATE_END))
+            .ok_or_else(not_a_key)?
+            .split_whitespace()
+            .collect();
+        let blob = BASE64.decode(body).map_err(|_| not_a_key())?;
+        let mut reader = Reader(&blob);
+        if reader.take(PRIVATE_MAGIC.len())? != PRIVATE_MAGIC {
+            return Err(not_a_key());
+        }
+        if reader.string()? != b"none" {
+            return Err("is kept under a passphrase".into());
+        }
+        let (_kdf, _options) = (reader.string()?, reader.string()?);
+        if reader.u32()? != 1 {
+            return Err("holds more than one key".into());
+        }
+        let _public = reader.string()?;
+        let mut private = Reader(reader.string()?);
+        if private.u32()? != private.u32()? {
+            return Err(not_a_key());
+        }
+        if private.string()? != ED25519 {
+            return Err("isn't an ed25519 key".into());
+        }
+        let _public = private.string()?;
+        let pair = private.string()?;
+        let seed: [u8; 32] = pair
+            .get(..32)
+            .and_then(|seed| seed.try_into().ok())
+            .ok_or("is cut short")?;
+        Ok(FileSigner::from_seed(seed))
+    }
+
+    fn public(&self) -> Vec<u8> {
+        let mut blob = Vec::new();
+        put_string(&mut blob, ED25519);
+        put_string(&mut blob, &self.0.verifying_key().to_bytes());
+        blob
+    }
+
+    /// The public key, as an `authorized_keys` line gives it.
+    #[cfg(test)]
+    pub(crate) fn line(&self) -> String {
+        format!("ssh-ed25519 {}", BASE64.encode(self.public()))
+    }
+
+    /// An armored signature over `message` in `namespace`, as `ssh-keygen -Y sign` makes one.
+    pub(crate) fn sign_in(&self, namespace: &str, message: &[u8]) -> String {
+        use ed25519_dalek::Signer;
+        let data = signed_data(namespace, message);
+        let mut signature = Vec::new();
+        put_string(&mut signature, ED25519);
+        put_string(&mut signature, &self.0.sign(&data).to_bytes());
+        armor(namespace, &self.public(), &signature)
+    }
+}
+
+/// What an SSH signature over `message` in `namespace` signs, by its SHA-512 hash.
+fn signed_data(namespace: &str, message: &[u8]) -> Vec<u8> {
+    let hash = Sha512::digest(message);
+    let mut data = MAGIC.to_vec();
+    for field in [namespace.as_bytes(), b"", b"sha512", &hash] {
+        put_string(&mut data, field);
+    }
+    data
+}
+
+/// An armored signature in `namespace` by the key blob `public`, carrying `signature`.
+fn armor(namespace: &str, public: &[u8], signature: &[u8]) -> String {
+    let mut blob = MAGIC.to_vec();
+    blob.extend_from_slice(&1u32.to_be_bytes());
+    for field in [public, namespace.as_bytes(), b"", b"sha512", signature] {
+        put_string(&mut blob, field);
+    }
+    let text = BASE64.encode(blob);
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(70)
+        .map(|line| std::str::from_utf8(line).expect("base64 is ASCII"))
+        .collect();
+    format!("{BEGIN}\n{}\n{END}\n", lines.join("\n"))
+}
+
 fn put_string(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
     out.extend_from_slice(bytes);
@@ -233,90 +334,27 @@ pub(crate) mod tests {
         Key::parse(KEY).unwrap()
     }
 
-    fn base64(bytes: &[u8]) -> String {
-        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut text = String::new();
-        for chunk in bytes.chunks(3) {
-            let n = chunk
-                .iter()
-                .enumerate()
-                .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
-            for i in 0..4 {
-                let c = if i <= chunk.len() {
-                    ALPHABET[(n >> (18 - 6 * i) & 63) as usize]
-                } else {
-                    b'='
-                };
-                text.push(c as char);
-            }
-        }
-        text
-    }
-
-    /// What an SSH signature over `message` in the release namespace signs.
-    fn signed_data(message: &[u8]) -> Vec<u8> {
-        signed_data_in(NAMESPACE, message)
-    }
-
-    /// What an SSH signature over `message` in `namespace` signs.
-    fn signed_data_in(namespace: &str, message: &[u8]) -> Vec<u8> {
-        let hash = Sha512::digest(message);
-        let mut data = MAGIC.to_vec();
-        for field in [namespace.as_bytes(), b"", b"sha512", &hash] {
-            put_string(&mut data, field);
-        }
-        data
-    }
-
-    /// An armored release signature by the key blob `public`, carrying `signature`.
-    fn armor(public: &[u8], signature: &[u8]) -> String {
-        armor_in(NAMESPACE, public, signature)
-    }
-
-    /// An armored signature in `namespace` by the key blob `public`, carrying `signature`.
-    fn armor_in(namespace: &str, public: &[u8], signature: &[u8]) -> String {
-        let mut blob = MAGIC.to_vec();
-        blob.extend_from_slice(&1u32.to_be_bytes());
-        for field in [public, namespace.as_bytes(), b"", b"sha512", signature] {
-            put_string(&mut blob, field);
-        }
-        format!("{BEGIN}\n{}\n{END}\n", base64(&blob))
-    }
-
     /// An ed25519 key kept in a file, from a seed.
-    pub(crate) struct FileKey(SigningKey);
+    pub(crate) struct FileKey(FileSigner);
 
     impl FileKey {
         pub(crate) fn new(seed: u8) -> Self {
-            FileKey(SigningKey::from_bytes(&[seed; 32]))
-        }
-
-        fn public(&self) -> Vec<u8> {
-            let mut blob = Vec::new();
-            put_string(&mut blob, ED25519);
-            put_string(&mut blob, &self.0.verifying_key().to_bytes());
-            blob
+            FileKey(FileSigner::from_seed([seed; 32]))
         }
 
         /// The key as `signed_by` lists it.
         pub(crate) fn line(&self) -> String {
-            format!("ssh-ed25519 {}", base64(&self.public()))
+            self.0.line()
         }
 
         /// An armored release signature over `message`.
         pub(crate) fn sign(&self, message: &[u8]) -> String {
-            self.sign_in(NAMESPACE, message)
+            self.0.sign_in(NAMESPACE, message)
         }
 
         /// An armored signature over `message` in `namespace`.
         pub(crate) fn sign_in(&self, namespace: &str, message: &[u8]) -> String {
-            let mut signature = Vec::new();
-            put_string(&mut signature, ED25519);
-            put_string(
-                &mut signature,
-                &self.0.sign(&signed_data_in(namespace, message)).to_bytes(),
-            );
-            armor_in(namespace, &self.public(), &signature)
+            self.0.sign_in(namespace, message)
         }
     }
 
@@ -337,7 +375,7 @@ pub(crate) mod tests {
             &Sha256::digest(b"ssh:")[..],
             &[flags],
             &counter,
-            &Sha256::digest(signed_data(message)),
+            &Sha256::digest(signed_data(NAMESPACE, message)),
         ]
         .concat();
         let mut signature = Vec::new();
@@ -345,7 +383,7 @@ pub(crate) mod tests {
         put_string(&mut signature, &signing.sign(&signed).to_bytes());
         signature.push(flags);
         signature.extend_from_slice(&counter);
-        (key, armor(&public, &signature))
+        (key, armor(NAMESPACE, &public, &signature))
     }
 
     #[test]
@@ -353,6 +391,26 @@ pub(crate) mod tests {
         for armored in [SHA512, SHA256] {
             assert_eq!(signer(armored, RELEASE, NAMESPACE, &[key()]), Ok(0));
         }
+    }
+
+    #[test]
+    fn signs_with_a_key_openssh_keeps_in_a_file() {
+        let file = FileSigner::parse(include_str!("testdata/host_key")).unwrap();
+        let public = include_str!("testdata/host_key.pub");
+        assert!(public.starts_with(&format!("{} ", file.line())));
+        let armored = file.sign_in("file", b"hello\n");
+        assert_eq!(
+            signer(&armored, b"hello\n", "file", &[Key::parse(public).unwrap()]),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn refuses_a_key_kept_under_a_passphrase_and_what_isnt_a_key() {
+        let locked = FileSigner::parse(include_str!("testdata/locked_key"));
+        assert_eq!(locked.err(), Some("is kept under a passphrase".into()));
+        let public = FileSigner::parse(include_str!("testdata/host_key.pub"));
+        assert_eq!(public.err(), Some("isn't an OpenSSH private key".into()));
     }
 
     #[test]
@@ -418,7 +476,7 @@ pub(crate) mod tests {
         for field in [SK_ED25519, &key.public, b"ssh:"] {
             put_string(&mut blob, field);
         }
-        let line = format!("sk-ssh-ed25519@openssh.com {} alice", base64(&blob));
+        let line = format!("sk-ssh-ed25519@openssh.com {} alice", BASE64.encode(&blob));
         assert_eq!(Key::parse(&line), Ok(key));
         assert!(
             Key::parse(&line.replacen("sk-ssh-ed25519@openssh.com", "ssh-ed25519", 1)).is_err()
@@ -426,7 +484,7 @@ pub(crate) mod tests {
 
         let mut rsa = Vec::new();
         put_string(&mut rsa, b"ssh-rsa");
-        let refused = Key::parse(&format!("ssh-rsa {}", base64(&rsa))).unwrap_err();
+        let refused = Key::parse(&format!("ssh-rsa {}", BASE64.encode(&rsa))).unwrap_err();
         assert!(
             refused.starts_with("ssh-rsa keys can't sign releases"),
             "{refused}"

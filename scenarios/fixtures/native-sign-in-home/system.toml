@@ -1,0 +1,21 @@
+# The machine holding the network key, which is also the auth service t-01 signs in at by its
+# identity, checked against the fleet in `fleet/` beside this file. The keys in test-keys were
+# made for tests only; the scenario puts them in place.
+[system]
+hostname = "home"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.79.0.1/24"]
+
+[services.starmole]
+enable = true
+sign_in_service = "/run/wrath-share/configs/native-sign-in-home/fleet"
+
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777

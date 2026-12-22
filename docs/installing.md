@@ -415,6 +415,53 @@ from the network.
 `wrath machines remove n1 --wipe` does the same and then erases the sealed identity, asks the
 firmware to clear the TPM and powers the machine off, before revoking its key.
 
+### Signing in by identity
+
+A machine can get its starmole certificate by itself, by its identity: its host key signs its
+node key, and an auth service checks that against the fleet's repository. It joins at its first
+boot with no invite, and comes back after a reset, or after being off for longer than a
+certificate lasts, with nobody letting it in. On each machine, name the auth service by the node
+id `starmole id` prints there, with `addrs = ["10.0.0.2:4433"]` where machines can't look
+addresses up:
+
+```toml
+[services.starmole.sign_in]
+node = "51f8a2c9e3b7d4061f5a8c2e9b3d7046a1f8c5e2b9d6037a4f1c8e5b2d907c64"
+```
+
+On the machine that checks, with a checkout of the fleet's repository:
+
+```toml
+[services.starmole]
+sign_in_service = "/etc/wrath"
+```
+
+and once, where the network key is, name it the auth service for the fleet's names and roles:
+
+```console
+$ starmole net auth add home --kinds wrath --names 'n*' --tags server,worker --max-ttl 1d
+```
+
+A machine signing in gets its name from `machines.toml`, its role as its tag, and a certificate
+for a day, which its daemon renews by signing in again. Taking it out of `machines.toml`, or
+making it a new identity with `wrath secret machine`, stops that, and it drops off within a day.
+The auth service holds no key that decrypts secrets.
+
+With that, a reset needs nobody to finish it:
+
+```console
+$ wrath machines reset n1 --install
+n1 boots base, which erases its data disks, installs what it ran and reboots; it signs in as n1 once it's up
+```
+
+The agent copies the system the machine runs to base before it reboots, so base installs it with
+nothing from the network, with the identity sealed to its TPM. The disks get a
+passphrase nobody is told: the TPM unlocks them, and a recovery key, where the configuration
+keeps one, opens them without it. A machine that doesn't sign in, or has no TPM, is reset
+without `--install` and installed with `install --host`.
+
+A machine installed again signs in with a new key, and its newer certificate takes over the name.
+
 ## What's missing
 
 - An installer image you can download. Today you build it, once.

@@ -599,6 +599,18 @@ pub fn install(system: &Path, target: &Path) -> Result<(), String> {
 /// Copies `system` and every store path it refers to from the store under `from` into the one
 /// under `target`, and makes it generation 1 there. Paths already there are left alone.
 pub(crate) fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(), String> {
+    let generation = copy_closure(from, system, target)?;
+    let generations = target.join(GENERATIONS);
+    fs::create_dir_all(&generations).map_err(|e| format!("{}: {e}", generations.display()))?;
+    let first = generations.join("1");
+    let _ = fs::remove_file(&first);
+    symlink(generation.inside(), &first).map_err(|e| format!("{}: {e}", first.display()))?;
+    make_current(target, 1)
+}
+
+/// Copies `system` and every store path it refers to from the store under `from` into the one
+/// under `target`, with the records of their builds, leaving its generations alone.
+pub(crate) fn copy_closure(from: &Path, system: &Path, target: &Path) -> Result<StorePath, String> {
     let generation = store_path(system)
         .ok_or_else(|| format!("{} isn't a system in {STORE_DIR}", system.display()))?;
     let store = target.join("wrath/store");
@@ -610,16 +622,17 @@ pub(crate) fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(),
         .filter(|path| !store.join(path.hash()).exists())
         .collect();
     let partial = |path: &StorePath| store.join(format!(".partial-{}", path.hash()));
-    // A count that moves on a terminal, and one line elsewhere, such as in a log.
-    let terminal = std::io::stdout().is_terminal();
+    // A count that moves on a terminal, and one line elsewhere, such as in a log. On stderr, since
+    // the agent answers on stdout.
+    let terminal = std::io::stderr().is_terminal();
     let total = missing.len();
     if !terminal {
-        println!("copying the system: {total} store paths");
+        eprintln!("copying the system: {total} store paths");
     }
     for (n, path) in missing.iter().enumerate() {
         if terminal {
-            print!("\rcopying the system: {} of {total} store paths", n + 1);
-            let _ = std::io::stdout().flush();
+            eprint!("\rcopying the system: {} of {total} store paths", n + 1);
+            let _ = std::io::stderr().flush();
         }
         let partial = partial(path);
         if partial.exists() {
@@ -638,18 +651,13 @@ pub(crate) fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(),
         whole::draft::rename(partial(path), &at).map_err(|e| format!("{}: {e}", at.display()))?;
     }
     if terminal && total > 0 {
-        println!();
+        eprintln!();
     }
     // So the installed machine knows which builds it has, as the one it's installed from does.
     let work = wrath_build::image::WORK;
     let records = Lab::new(from.join(work));
     wrath_build::records::copy_system(&records, &generation, &closure, &target.join(work))?;
-    let generations = target.join(GENERATIONS);
-    fs::create_dir_all(&generations).map_err(|e| format!("{}: {e}", generations.display()))?;
-    let first = generations.join("1");
-    let _ = fs::remove_file(&first);
-    symlink(generation.inside(), &first).map_err(|e| format!("{}: {e}", first.display()))?;
-    make_current(target, 1)
+    Ok(generation)
 }
 
 /// Runs `system`'s switch in `mode`: `switch`, `test` or `boot`. What it says goes straight to
