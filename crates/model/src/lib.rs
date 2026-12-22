@@ -85,6 +85,9 @@ pub struct Model {
     pub hardware: Option<Hardware>,
     /// The files of the configuration it came from, for its generation to keep.
     pub configuration: Configuration,
+    /// The machine's own configuration as a live system, which its base partition boots, when
+    /// its disks have one. Building the generation builds it too, and links it in.
+    pub live: Option<Box<Model>>,
 }
 
 /// A binary cache a system fetches builds from.

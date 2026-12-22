@@ -77,13 +77,16 @@ pub fn root_tree(lab: &Lab, generation: &StorePath, root: &Path) -> Result<(), S
     fs::create_dir_all(&generations).map_err(with_path(&generations))?;
     symlink(generation.inside(), generations.join("1")).map_err(with_path(&generations))?;
     symlink("generations/1", root.join(CURRENT)).map_err(with_path(root))?;
-    for dir in [
-        "bin", "etc", "dev", "proc", "sys", "run", "tmp", "var/lib", "root", "home", "srv",
-    ] {
+    for dir in ROOT_DIRS {
         fs::create_dir_all(root.join(dir)).map_err(with_path(root))?;
     }
     Ok(())
 }
+
+/// The directories a root has before its system puts anything in place.
+pub const ROOT_DIRS: [&str; 11] = [
+    "bin", "etc", "dev", "proc", "sys", "run", "tmp", "var/lib", "root", "home", "srv",
+];
 
 /// Where a machine keeps its generations, under the root: each a link named by its number to a
 /// system in `/wrath/store`, kept beside the store so a root erased at every boot keeps them.

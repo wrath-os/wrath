@@ -598,7 +598,7 @@ pub fn install(system: &Path, target: &Path) -> Result<(), String> {
 
 /// Copies `system` and every store path it refers to from the store under `from` into the one
 /// under `target`, and makes it generation 1 there. Paths already there are left alone.
-fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(), String> {
+pub(crate) fn copy_onto(from: &Path, system: &Path, target: &Path) -> Result<(), String> {
     let generation = store_path(system)
         .ok_or_else(|| format!("{} isn't a system in {STORE_DIR}", system.display()))?;
     let store = target.join("wrath/store");

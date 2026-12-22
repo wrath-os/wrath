@@ -24,6 +24,7 @@ mod agent;
 mod answers;
 mod apply_lock;
 mod apply_record;
+mod base;
 mod boot_failed;
 mod boot_trial;
 mod cache;
@@ -2869,7 +2870,23 @@ fn model(config: &Path, modules: &Path) -> Option<Model> {
 }
 
 fn model_as(config: &Path, modules: &Path, role: Option<&str>) -> Option<Model> {
-    model_of(config, evaluate_as(config, modules, role)?)
+    let model = model_of(config, evaluate_as(config, modules, role)?)?;
+    with_base(config, modules, role, model)
+}
+
+/// `model` with the live system its base partition boots, when its disks have one.
+fn with_base(config: &Path, modules: &Path, role: Option<&str>, model: Model) -> Option<Model> {
+    if install::base_partition(&model).is_none() {
+        return Some(model);
+    }
+    let evaluation = system::evaluate_live(config, modules, role)
+        .inspect_err(|errors| style::print_report(&ending_a_line(errors)))
+        .ok()?;
+    let live = model_of(config, evaluation)?;
+    Some(Model {
+        live: Some(Box::new(live)),
+        ..model
+    })
 }
 
 /// The model of the system an image of the configuration boots, without its disks
@@ -3188,7 +3205,9 @@ fn switch(
         &facts::detect(),
         &what,
     )?;
-    let Some(model) = with_lock(&config, Model::from_evaluation(&evaluation)) else {
+    let Some(model) = with_lock(&config, Model::from_evaluation(&evaluation))
+        .and_then(|model| with_base(&config, modules, role, model))
+    else {
         return Ok(ExitCode::FAILURE);
     };
     fits_hardware(&model)?;

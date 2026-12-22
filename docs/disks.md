@@ -82,6 +82,23 @@ RAM:
 enable = true                         # half the RAM by default, `size = "ram / 4"` for less
 ```
 
+### Base
+
+Base is the machine's own configuration as a live system, on a partition of its own, with an
+entry in the boot menu beside the generations. Starting it gives the same tools the installer
+has, so the machine can be reinstalled without a USB stick:
+
+```toml
+partitions.base = { size = "8G", base = true }
+```
+
+It goes on the first disk, with no filesystem, mount or encryption of its own. `wrath install`
+writes it, and each switch writes it again when the live system changed, so it doesn't fall
+behind on kernels. The entry is never the default; a switch that stops while writing base
+leaves no entry, and the generations boot as before. On a machine with a TPM, install also
+keeps the machine's identity on the boot partition, sealed to that TPM, so base can open it
+there and nowhere else. Base isn't signed for Secure Boot yet.
+
 ### With a disk missing
 
 A filesystem mirrored across two disks still boots when one of them is gone: it waits for both,

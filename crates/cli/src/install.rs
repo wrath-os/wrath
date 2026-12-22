@@ -27,6 +27,15 @@ pub struct Partition {
     /// The filesystem on just this partition, or empty when a filesystem spans it.
     pub format: String,
     pub encrypt: bool,
+    /// It holds base, the machine's own live system, which install and switches write.
+    pub base: bool,
+}
+
+/// The partition of `model`'s disks that holds base, if one does.
+pub fn base_partition(model: &Model) -> Option<Partition> {
+    partitions(model.base.get("storage")?)
+        .into_iter()
+        .find(|partition| partition.base)
 }
 
 /// The partitions in `storage`, in the order they go on their disks.
@@ -44,6 +53,7 @@ pub fn partitions(storage: &Value) -> Vec<Partition> {
             size: text(item, "size"),
             format: text(item, "format"),
             encrypt: matches!(field(item, "encrypt"), Value::Bool(true)),
+            base: matches!(field(item, "base"), Value::Bool(true)),
         })
         .collect()
 }
@@ -229,6 +239,7 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
     let result = lay_out(&partitions, storage, how, &key, work.path())
         // Before switching, which decrypts the secrets with them and seals the initrd's key.
         .and_then(|()| place_keys(how.target, &keys))
+        .and_then(|()| crate::base::seal_identity(&model, &system, how.target))
         .and_then(|()| place_invite(how.target, invite.as_deref()))
         // After the host key, which the admins it's encrypted to are told apart from.
         .and_then(|()| recover(&model, &partitions, how, &key, name.unwrap_or_default()))
@@ -1170,6 +1181,7 @@ mod tests {
             size: size.into(),
             format: format.into(),
             encrypt,
+            base: false,
         }
     }
 

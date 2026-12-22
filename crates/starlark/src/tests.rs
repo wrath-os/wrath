@@ -1287,6 +1287,7 @@ fn disks_are_laid_out_and_mounted_by_name() {
       ],
       "partitions": [
         {
+          "base": false,
           "device": 0,
           "disk": "nvme",
           "encrypt": false,
@@ -1295,6 +1296,7 @@ fn disks_are_laid_out_and_mounted_by_name() {
           "size": "1G"
         },
         {
+          "base": false,
           "device": 0,
           "disk": "nvme",
           "encrypt": true,
@@ -1303,6 +1305,7 @@ fn disks_are_laid_out_and_mounted_by_name() {
           "size": "rest"
         },
         {
+          "base": false,
           "device": 1,
           "disk": "nvme",
           "encrypt": true,
@@ -1391,6 +1394,7 @@ fn disks_are_laid_out_and_mounted_by_name() {
       ],
       "partitions": [
         {
+          "base": false,
           "device": 0,
           "disk": "main",
           "encrypt": false,
@@ -1399,6 +1403,7 @@ fn disks_are_laid_out_and_mounted_by_name() {
           "size": "512M"
         },
         {
+          "base": false,
           "device": 0,
           "disk": "main",
           "encrypt": true,
@@ -1407,6 +1412,7 @@ fn disks_are_laid_out_and_mounted_by_name() {
           "size": "16G"
         },
         {
+          "base": false,
           "device": 0,
           "disk": "main",
           "encrypt": true,

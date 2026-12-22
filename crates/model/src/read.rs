@@ -105,6 +105,7 @@ impl Model {
                 .transpose()?,
             // Only a model fresh from its configuration carries the files.
             configuration: Default::default(),
+            live: None,
         })
     }
 }

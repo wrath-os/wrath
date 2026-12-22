@@ -1,0 +1,20 @@
+# The Framework's layout with base beside the system: the machine's own configuration as a live
+# system, which the boot menu starts once to reinstall it.
+packages = ["smartmontools"]
+
+[system]
+hostname = "t-01"
+
+[disks.main]
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.base = { size = "3G", base = true }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+subvolumes."@home" = { mount = "/home" }
+
+[unlock]
+tpm2 = true

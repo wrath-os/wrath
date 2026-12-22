@@ -1052,6 +1052,9 @@ pub struct Kept {
     /// The configuration it came from, by each file's path in it, kept in `config/` so commands
     /// that only read work from what the machine runs.
     pub configuration: BTreeMap<String, Vec<u8>>,
+    /// The system the machine's base partition boots, as a path in the store, which the
+    /// generation links as `base` so it carries it wherever it goes.
+    pub base: Option<String>,
 }
 
 #[cfg(test)]
@@ -1064,6 +1067,7 @@ impl Kept {
             text,
             secrets: BTreeMap::new(),
             configuration: BTreeMap::new(),
+            base: None,
         }
     }
 }
@@ -1523,6 +1527,9 @@ fn lower<'a>(
         )?,
     ]);
     actions.push(grapes_link(packages)?);
+    if let Some(base) = &kept.base {
+        actions.push(base_link(base, packages)?);
+    }
     // How many times the boot loader tries this generation, which its entry is named with.
     if let Some(tries) = model["base"]["boot"]["tries"].as_u64() {
         actions.push(text(
@@ -2712,6 +2719,26 @@ fn grapes_link(packages: &Packages) -> Result<Action<'_>, String> {
                 target: target.clone(),
             };
             Ok(Entries::from([(GRAPES.to_owned(), link)]))
+        }),
+    })
+}
+
+/// The `base` link, to the system the machine's base partition boots.
+fn base_link<'a>(target: &str, packages: &'a Packages) -> Result<Action<'a>, String> {
+    let record = action_records(
+        &[],
+        packages,
+        |deps| json!({"kind": "base", "target": target, "deps": deps}),
+    )?;
+    let target = target.to_owned();
+    Ok(Action {
+        origin: "base.storage".to_owned(),
+        record,
+        run: Box::new(move |_| {
+            let link = Entry::Link {
+                target: target.clone(),
+            };
+            Ok(Entries::from([("base".to_owned(), link)]))
         }),
     })
 }
@@ -4157,6 +4184,28 @@ mod tests {
         model["packages"] = json!(["web", "missing", "polkit.bin"]);
         let lowered = lower(&lab, &model, &Kept::plain(&model), &packages).unwrap();
         assert_eq!(lowered.skipped, ["missing", "polkit.bin"]);
+    }
+
+    #[test]
+    fn a_system_with_a_base_links_it_and_changes_with_it() {
+        let (_dir, lab, packages) = setup();
+        let mut db = Db::open(&db_path(&lab)).unwrap();
+        let model = model(80, false);
+        let plain = system_from(&lab, &mut db, &packages, &model, &Kept::plain(&model)).unwrap();
+        assert!(fs::symlink_metadata(plain.path.join("base")).is_err());
+
+        let with = |hash: &str| Kept {
+            base: Some(format!("{STORE_DIR}/{hash}-system")),
+            ..Kept::plain(&model)
+        };
+        let one = system_from(&lab, &mut db, &packages, &model, &with(&"a".repeat(32))).unwrap();
+        assert_eq!(
+            fs::read_link(one.path.join("base")).unwrap(),
+            Path::new(&format!("{STORE_DIR}/{}-system", "a".repeat(32)))
+        );
+        let other = system_from(&lab, &mut db, &packages, &model, &with(&"b".repeat(32))).unwrap();
+        assert_ne!(one.generation, other.generation);
+        assert_ne!(one.generation, plain.generation);
     }
 
     #[test]

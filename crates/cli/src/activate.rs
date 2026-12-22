@@ -54,10 +54,12 @@ pub fn activate(system: &Path, mode: Mode, root: &Path) -> Result<(), String> {
         warn_of_new_measurements(root, system);
     }
     match mode {
-        Mode::Boot => boot_entries(root, false),
+        Mode::Boot => boot_entries(root, false).map(|()| base_after(root, system)),
         // The entries come first, so a switch that fails partway, such as on a unit that needs the
         // new kernel, still boots into the new generation next time.
-        Mode::Switch => boot_entries(root, true).and_then(|()| switch(root, system)),
+        Mode::Switch => boot_entries(root, true)
+            .and_then(|()| switch(root, system))
+            .map(|()| base_after(root, system)),
         Mode::Test => switch(root, system),
         Mode::Init => init(system),
         Mode::Homes => crate::on_machine::homes(system),
@@ -67,8 +69,17 @@ pub fn activate(system: &Path, mode: Mode, root: &Path) -> Result<(), String> {
             run(Command::new("bootctl")
                 .arg(format!("--esp-path={}", esp.display()))
                 .args(["--graceful", "install"]))?;
-            boot_entries(root, false)
+            boot_entries(root, false)?;
+            crate::base::write(root, system)
         }
+    }
+}
+
+/// Writes base after a switch, which has done what it was asked whether or not base is written:
+/// a failure is only a warning, and the next switch tries again.
+fn base_after(root: &Path, system: &Path) {
+    if let Err(e) = crate::base::write(root, system) {
+        crate::style::warning(&format!("base isn't written, so it can't boot: {e}"));
     }
 }
 
@@ -153,12 +164,6 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
             }
             Err(e) => return Err(e),
         };
-        let named = |path: &Path| {
-            path.strip_prefix(STORE_DIR)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .replace('/', "-")
-        };
         let in_store =
             |path: &Path| inside(root, &root.join(path.strip_prefix("/").unwrap_or(path)));
         let (kernel, initrd) = (in_store(&boot.kernel), in_store(&boot.initrd));
@@ -179,7 +184,7 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
             let crypttab = crate::volume_keys::initrd_crypttab(&system, &volume_keys);
             // Named after the system, which decides everything in it, the key that signed it and
             // the volume keys it pins.
-            let mut name = named(&target);
+            let mut name = esp_name(&target);
             if let Some(signer) = &signer {
                 name.push_str(&format!("-{}", signer.fingerprint));
             }
@@ -199,11 +204,11 @@ pub(crate) fn boot_entries(root: &Path, renew: bool) -> Result<(), String> {
             // Named after the store path, so a kernel shared by generations is copied once.
             vec![
                 OnEsp::Copy {
-                    name: named(&boot.kernel),
+                    name: esp_name(&boot.kernel),
                     from: kernel,
                 },
                 OnEsp::Copy {
-                    name: named(&boot.initrd),
+                    name: esp_name(&boot.initrd),
                     from: initrd,
                 },
             ]
@@ -743,10 +748,10 @@ fn counted_entry(entries: &Path, number: u32) -> Result<Option<String>, String> 
 /// What boots a generation, from its `kernel` and `initrd` links, its `kernel-params`, its
 /// `initrd-credentials` and its `boot-tries`.
 #[derive(Debug, PartialEq)]
-struct Boot {
-    kernel: PathBuf,
-    initrd: PathBuf,
-    params: Vec<String>,
+pub(crate) struct Boot {
+    pub(crate) kernel: PathBuf,
+    pub(crate) initrd: PathBuf,
+    pub(crate) params: Vec<String>,
     /// The credentials its initrd takes from the machine, each with the file it's made from.
     credentials: Vec<(String, String)>,
     /// How many times the boot loader tries it before falling back to another.
@@ -754,7 +759,7 @@ struct Boot {
 }
 
 impl Boot {
-    fn of(system: &Path) -> Result<Self, String> {
+    pub(crate) fn of(system: &Path) -> Result<Self, String> {
         let at = |name: &str| system.join(name);
         let error = |name: &str| {
             let path = at(name);
@@ -778,6 +783,14 @@ impl Boot {
                 .unwrap_or(BOOT_TRIES),
         })
     }
+}
+
+/// The name a file in the store has on the ESP: its store path, such as `<hash>-bzImage`.
+pub(crate) fn esp_name(path: &Path) -> String {
+    path.strip_prefix(STORE_DIR)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('/', "-")
 }
 
 /// Writes everything under `dir` to the disk itself. The ESP's filesystem leaves that to whoever

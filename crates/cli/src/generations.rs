@@ -238,6 +238,15 @@ pub fn build_generation(model: &Model, test: bool) -> Result<PathBuf, String> {
         return Err(crate::known::NO_RECIPES.to_owned());
     }
     let repository = recipes()?;
+    // The live system the base partition boots goes in first, so the generation can link it.
+    let base = match &model.live {
+        Some(live) => {
+            let built = build_generation(live, test)?;
+            let name = built.file_name().unwrap_or_default().to_string_lossy();
+            Some(wrath_build::store::StorePath::from_hash(&name).inside())
+        }
+        None => None,
+    };
     // The generation keeps the model with what only root may read hidden; the builder gets all
     // of it.
     let kept = wrath_build::graph::Kept {
@@ -245,6 +254,7 @@ pub fn build_generation(model: &Model, test: bool) -> Result<PathBuf, String> {
         hash: model.hash(),
         secrets: encrypted_secrets(model)?,
         configuration: model.configuration.0.clone(),
+        base,
     };
     let mut model = serde_json::from_str(&model.canonical()).map_err(|e| e.to_string())?;
     if test {

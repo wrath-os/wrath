@@ -1,0 +1,6 @@
+error: base is written whole by wrath, so its partition has no filesystem, mount or encryption of its own
+ --> fixtures/bad-configs/base-with-a-filesystem/system.toml:6:41
+  |
+6 | partitions.base = { size = "8G", base = true, format = "ext4", mount = "/base" }
+  |                                         ^^^^ `disks.main.partitions.base` is set here
+  = reported by modules/disks.star

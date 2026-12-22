@@ -156,6 +156,7 @@ Type=dbus
 
 unit grow-root.service (from disks)
 [Unit]
+ConditionKernelCommandLine=!wrath.base
 ConditionVirtualization=!container
 Description=Grow the root to fill its disk
 

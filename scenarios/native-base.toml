@@ -1,0 +1,26 @@
+title = "an installed machine boots base, its own configuration as a live system, from its menu"
+notes = "Install writes base, the machine's configuration as a live system, to a partition of its own, with a boot menu entry that's never the default, and seals the machine's identity to its TPM on the ESP. Booting that entry once starts base, which can open the identity on this machine; the next boot is the installed generation again."
+
+[vm]
+config = "scenarios/fixtures/native-install-host"
+store = "wrath"
+tpm = true
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+steps = [
+  { install_host = "scenarios/fixtures/native-base", args = [
+    "--disk", "/dev/vdb",
+    "--passphrase-file", "scenarios/fixtures/native-install-host/passphrase",
+    "--key-passphrase-file", "scenarios/fixtures/native-install-host/key-passphrase",
+  ] },
+  { boot_installed = true },
+  # The generation carries base, and its entry starts it from its partition.
+  { run = "grep -o 'root=PARTLABEL=main0-base' /boot/loader/entries/base.conf; grep -c \"init=$(readlink /run/system/base)/init\" /boot/loader/entries/base.conf; test -s /boot/EFI/base/identity.cred && echo sealed", stdout_contains = "root=PARTLABEL=main0-base\n1\nsealed" },
+  { run = "grep '^default' /boot/loader/loader.conf", stdout_contains = "default wrath-*" },
+  { until = "grep -q wrath.base /proc/cmdline || systemctl reboot --boot-loader-entry=base.conf; grep -q wrath.base /proc/cmdline" },
+  { run = "hostname; lsblk -no PARTLABEL \"$(findmnt -no SOURCE /)\"; test -e /var/lib/wrath/machine.toml && echo installed || echo live", stdout_contains = "t-01\nmain0-base\nlive" },
+  { run = "/run/system/systemd/bin/systemd-creds decrypt --name=identity /boot/EFI/base/identity.cred - | head -1", stdout_contains = "-----BEGIN OPENSSH PRIVATE KEY-----" },
+  { until = "grep -q wrath.base /proc/cmdline && systemctl reboot; ! grep -q wrath.base /proc/cmdline" },
+  { run = "hostname; findmnt -no SOURCE /", stdout_contains = "t-01\n/dev/mapper/main0-system" },
+]
+timeout_secs = 2400

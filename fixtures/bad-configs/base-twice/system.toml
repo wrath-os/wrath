@@ -1,0 +1,11 @@
+[system]
+hostname = "box"
+
+[disks.main]
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.base = { size = "8G", base = true }
+partitions.system = { size = "rest", format = "ext4", mount = "/" }
+
+[disks.data]
+partitions.base = { size = "8G", base = true }
+partitions.data = { size = "rest", format = "ext4", mount = "/data" }

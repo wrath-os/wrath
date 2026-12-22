@@ -1,0 +1,6 @@
+error: only one partition holds base, not data.base and main.base
+  --> fixtures/bad-configs/base-twice/system.toml:10:41
+   |
+10 | partitions.base = { size = "8G", base = true }
+   |                                         ^^^^ `disks` is set here
+   = reported by modules/disks.star
