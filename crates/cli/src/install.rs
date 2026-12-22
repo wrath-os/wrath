@@ -275,6 +275,7 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
     let closed = close(&partitions, storage, how.target);
     result?;
     closed?;
+    crate::base::installed()?;
     println!(
         "installed {} on the disks; it starts from them at the next boot",
         system.display()

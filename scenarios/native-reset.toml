@@ -24,6 +24,9 @@ steps = [
   { until = "systemctl is-active -q multi-user.target" },
   # Base erased the data partition and took it off the disk, and acted on the request once.
   { run = "systemctl show -p Result --value wrath-base; test -e /dev/disk/by-partlabel/main0-system && echo kept || echo erased; test -e /boot/EFI/base/reset/request && echo again || echo once", stdout_contains = "success\nerased\nonce" },
+  # Nothing is installed, so base is what a restart comes back to.
+  { run = "touch /run/before-restart; systemctl reboot --no-block; echo restarting", stdout_contains = "restarting" },
+  { until = "test ! -e /run/before-restart && grep -q wrath.base /proc/cmdline && systemctl is-active -q sshd" },
   # No key passphrase: base opens the identity sealed to its TPM. No `--disk` either: the disk
   # base runs from is the one its partition names.
   { install_host = "scenarios/fixtures/native-reset", args = [

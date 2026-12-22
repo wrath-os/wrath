@@ -189,21 +189,32 @@ pub fn seal_identity(model: &Model, system: &Path, target: &Path) -> Result<(), 
     if base_partition(model).is_none() || !Path::new("/dev/tpmrm0").exists() {
         return Ok(());
     }
-    let dir = target.join("boot").join(DIR);
+    let esp = target.join("boot");
+    let dir = esp.join(DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // On base, what it opened itself stays as it is, so a power cut has nothing to spoil.
+    let kept = unseal()?;
     let mut sealed = false;
     for (key, file) in crate::machine_keys::KEYS {
         let secret = target.join(file);
-        if !secret.exists() {
+        let text = match fs::read(&secret) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{}: {e}", secret.display())),
+        };
+        if kept.contains(&(file, text)) {
             continue;
         }
+        let to = sealed_key(&esp, key);
+        let draft = to.with_extension("new");
         crate::activate::run(
             Command::new(system.join("systemd/bin/systemd-creds"))
                 .args(["encrypt", "--with-key=tpm2", "--tpm2-pcrs="])
                 .arg(format!("--name={key}"))
                 .arg(&secret)
-                .arg(dir.join(format!("{key}.cred"))),
+                .arg(&draft),
         )?;
+        whole::file(&draft, &to).map_err(|e| format!("{}: {e}", to.display()))?;
         sealed = true;
     }
     if sealed {
@@ -217,8 +228,13 @@ pub fn sealed(esp: &Path) -> Vec<&'static str> {
     crate::machine_keys::KEYS
         .iter()
         .map(|(key, _)| *key)
-        .filter(|key| esp.join(DIR).join(format!("{key}.cred")).is_file())
+        .filter(|key| sealed_key(esp, key).is_file())
         .collect()
+}
+
+/// Where the machine's `key` is, sealed, on the ESP at `esp`.
+fn sealed_key(esp: &Path, key: &str) -> PathBuf {
+    esp.join(DIR).join(format!("{key}.cred"))
 }
 
 /// The machine's keys sealed on the ESP at `/boot`, opened with this machine's TPM, each with
@@ -229,7 +245,7 @@ pub fn unseal() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     }
     let mut keys = Vec::new();
     for (key, file) in crate::machine_keys::KEYS {
-        let sealed = Path::new("/boot").join(DIR).join(format!("{key}.cred"));
+        let sealed = sealed_key(Path::new("/boot"), key);
         if !sealed.is_file() {
             continue;
         }
@@ -350,29 +366,78 @@ pub fn on_base() -> bool {
 /// disks and installs the system the request names, or without one joins starmole with the invite
 /// that came with it, as a pending machine for `install --host`; a wipe erases the sealed identity
 /// too and powers off. Without a request it does nothing, as when base is chosen at the console.
+///
+/// Base is what the machine boots from before anything is erased until something is installed, and
+/// the request stays until it's done, so after a power cut base starts over.
 pub fn run() -> Result<(), String> {
     if !on_base() {
         return Err("this isn't base; `wrath base` runs as base starts".into());
     }
     let esp = Path::new("/boot");
     let dir = esp.join(RESET);
-    let read = |name: &str| fs::read_to_string(dir.join(name));
-    let Ok(text) = read("request") else {
+    let Ok(text) = fs::read_to_string(dir.join("request")) else {
         println!("no reset request, so base only waits for someone at the console or the network");
         return Ok(());
     };
-    let signature = read("request.sig").unwrap_or_default();
-    let invite = read("invite").ok();
-    // Gone before anything is erased, so a request is never acted on twice.
-    remove(&dir.join("request"))?;
-    remove(&dir.join("request.sig"))?;
+    let (machine, request, kind) = check(esp, &text).inspect_err(|_| {
+        // It won't pass at another boot either.
+        let _ = forget_request(&dir);
+    })?;
+    let system = request.system.as_deref().map(stored);
+    println!(
+        "{} {}, as a signed request asks",
+        kind.as_str(),
+        machine.name
+    );
+    boot_by_default(ENTRY_NAME);
+    erase(&machine.erase, request.clean)?;
+    match kind {
+        crate::reset::Kind::Reset => {
+            if let Some(system) = system {
+                return install(&machine, &system);
+            }
+            if let Ok(invite) = fs::read_to_string(dir.join("invite")) {
+                rejoin(Path::new("/etc/starmole"), &invite)?;
+                println!("joining starmole as a pending machine, for `wrath install --host`");
+            }
+            forget_request(&dir)
+        }
+        crate::reset::Kind::Wipe => {
+            // What has to go goes before the request does, so a wipe cut short before that starts
+            // over. After it, only base itself is left, which holds no secret.
+            for (key, _) in crate::machine_keys::KEYS {
+                remove(&sealed_key(esp, key))?;
+            }
+            // Asks the firmware to clear the TPM at the next boot, where it can: 5 is the physical
+            // presence request to clear it. A kernel file, so nothing is kept to make durable.
+            #[allow(clippy::disallowed_methods)]
+            let _ = fs::write("/sys/class/tpm/tpm0/ppi/request", "5");
+            forget_request(&dir)?;
+            remove(&esp.join(ENTRY))?;
+            boot_by_default("");
+            remove_all(&esp.join(DIR))?;
+            println!("wiped; powering off");
+            crate::activate::run(
+                Command::new("/run/system/systemd/bin/systemctl").args(["poweroff", "--no-block"]),
+            )
+        }
+    }
+}
+
+/// The reset request in `text`, checked against what the ESP at `esp` says of the machine, with
+/// what it asks. The system it names has to be on base already.
+fn check(
+    esp: &Path,
+    text: &str,
+) -> Result<(Machine, crate::reset::Request, crate::reset::Kind), String> {
+    let signature = fs::read_to_string(esp.join(RESET).join("request.sig")).unwrap_or_default();
     let machine = fs::read_to_string(esp.join(MACHINE))
         .map_err(|e| format!("{MACHINE}: {e}"))
         .and_then(|text| serde_json::from_str::<Machine>(&text).map_err(|e| e.to_string()))?;
     let hardware = serde_json::json!({ "system": { "uuid":
         fs::read_to_string("/sys/class/dmi/id/product_uuid").unwrap_or_default().trim() } });
     // Base has a key of its own, so the node the request names was checked by the agent alone.
-    let node = serde_json::from_str::<crate::reset::Request>(&text)
+    let node = serde_json::from_str::<crate::reset::Request>(text)
         .ok()
         .and_then(|request| request.node);
     let me = crate::reset::Me {
@@ -382,12 +447,8 @@ pub fn run() -> Result<(), String> {
     };
     let keys = crate::reset::keys(&machine.signed_by)?;
     let (request, kind) = crate::reset::verify(text.as_bytes(), &signature, &keys, &me, None)?;
-    let system = request
-        .system
-        .as_ref()
-        .map(|name| Path::new(wrath_build::store::STORE_DIR).join(name));
-    if let Some(system) = &system {
-        let needed = system.join(crate::switching::MODEL);
+    if let Some(system) = &request.system {
+        let needed = stored(system).join(crate::switching::MODEL);
         if !needed.is_file() {
             return Err(format!(
                 "base has no {} to install with, so nothing was erased",
@@ -395,39 +456,56 @@ pub fn run() -> Result<(), String> {
             ));
         }
     }
-    println!(
-        "{} {}, as a signed request asks",
-        kind.as_str(),
-        machine.name
+    Ok((machine, request, kind))
+}
+
+/// Has starmole, whose files are in `dir`, join with `invite` when it starts. Base keeps its files
+/// from one reset to the next, so what it was in the network last time goes: starmole joins only
+/// when it has no certificate, and a node key is made for each reset.
+fn rejoin(dir: &Path, invite: &str) -> Result<(), String> {
+    for name in ["cert", "peers", "identity.key"] {
+        remove(&dir.join(name))?;
+    }
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let join = dir.join("join");
+    whole::replace(&join, invite, 0o600).map_err(|e| format!("{}: {e}", join.display()))
+}
+
+/// The path of `system`, a name in the store.
+fn stored(system: &str) -> PathBuf {
+    Path::new(wrath_build::store::STORE_DIR).join(system)
+}
+
+/// Ends a reset once a system is on the disks, whoever installed it: the request goes, so choosing
+/// base later doesn't erase that system, and the machine boots its generations again. Does nothing
+/// away from base.
+pub fn installed() -> Result<(), String> {
+    if on_base() {
+        forget_request(&Path::new("/boot").join(RESET))?;
+        boot_by_default("");
+    }
+    Ok(())
+}
+
+/// Removes the reset request in `dir`, itself first: without it the rest does nothing.
+fn forget_request(dir: &Path) -> Result<(), String> {
+    for name in ["request", "request.sig", "invite"] {
+        remove(&dir.join(name))?;
+    }
+    Ok(())
+}
+
+/// Has the boot loader start `entry` at every boot, before what `loader.conf` says, or with none
+/// go by that again. Firmware that keeps no such setting only makes a reset need a person when
+/// it's cut short, so it goes on.
+fn boot_by_default(entry: &str) {
+    let set = crate::activate::run(
+        Command::new("/run/system/systemd/bin/bootctl").args(["set-default", entry]),
     );
-    erase(&machine.erase, request.clean)?;
-    remove(&dir.join("invite"))?;
-    match kind {
-        crate::reset::Kind::Reset => {
-            if let Some(system) = system {
-                return install(&machine, &system);
-            }
-            if let Some(invite) = invite {
-                let join = Path::new("/etc/starmole/join");
-                fs::create_dir_all("/etc/starmole").map_err(|e| format!("/etc/starmole: {e}"))?;
-                whole::replace(join, invite, 0o600)
-                    .map_err(|e| format!("{}: {e}", join.display()))?;
-                println!("joining starmole as a pending machine, for `wrath install --host`");
-            }
-            Ok(())
-        }
-        crate::reset::Kind::Wipe => {
-            remove(&esp.join(ENTRY))?;
-            remove_all(&esp.join(DIR))?;
-            // Asks the firmware to clear the TPM at the next boot, where it can: 5 is the physical
-            // presence request to clear it. A kernel file, so nothing is kept to make durable.
-            #[allow(clippy::disallowed_methods)]
-            let _ = fs::write("/sys/class/tpm/tpm0/ppi/request", "5");
-            println!("wiped; powering off");
-            crate::activate::run(
-                Command::new("/run/system/systemd/bin/systemctl").args(["poweroff", "--no-block"]),
-            )
-        }
+    if let Err(e) = set {
+        crate::style::warning(&format!(
+            "cannot set what the machine boots by default: {e}"
+        ));
     }
 }
 
@@ -559,7 +637,7 @@ fn remove_all(dir: &Path) -> Result<(), String> {
 mod tests {
     use std::path::Path;
 
-    use super::{params, starts};
+    use super::{RESET, forget_request, params, put_request, rejoin, starts};
 
     #[test]
     fn base_boots_the_live_system_from_its_partition() {
@@ -580,5 +658,37 @@ mod tests {
         assert!(starts(&text, live));
         assert!(!starts(&text, Path::new("/wrath/store/def-system")));
         assert!(!starts("title wrath (base)\n", live));
+    }
+
+    #[test]
+    fn base_joins_again_as_a_new_node_at_each_reset() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("starmole");
+        rejoin(&dir, "starmole1:4ba8").unwrap();
+        for name in ["cert", "peers", "identity.key", "config.toml"] {
+            std::fs::write(dir.join(name), "last time").unwrap();
+        }
+        rejoin(&dir, "starmole1:77ee").unwrap();
+        let mut left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["config.toml", "join"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("join")).unwrap(),
+            "starmole1:77ee"
+        );
+    }
+
+    #[test]
+    fn a_reset_request_goes_whole_and_one_already_gone_is_fine() {
+        let esp = tempfile::tempdir().unwrap();
+        put_request(esp.path(), "{}", "signature", Some("starmole1:4ba8")).unwrap();
+        let dir = esp.path().join(RESET);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        forget_request(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        forget_request(&dir).unwrap();
     }
 }

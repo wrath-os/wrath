@@ -66,13 +66,15 @@ agent:
    the current generation again.
 3. Base checks the request a second time against the signers each switch writes to the ESP, with
    the name and UUID; the node and the expiry were the agent's to check, since base has a key of
-   its own and booting takes a while. It removes the request, so it's never acted on twice, runs
+   its own and booting takes a while. It makes itself what the machine boots by default, runs
    `cryptsetup erase` on the encrypted data partitions, `blkdiscard` with `--clean`, and takes the
-   data partitions off the disk. It then joins starmole with the invite. Until the sign-in service
-   is there, the operator installs it with `wrath install --host`, which lays the data partitions
-   out again beside the ESP and base, and base opens the sealed identity itself, so no passphrase
-   is asked for the machine's keys. Later, base installs the system the request names by itself:
-   fetched from the machine's caches, with the identity it unsealed and a new node key.
+   data partitions off the disk. The request stays until that and any install it asked for are
+   done, so after a power cut base comes back by itself and starts over. Once a system is on the
+   disks the request is gone and the generations boot again. Without a system named, base joins
+   starmole with the invite as a pending machine, and the operator installs it with
+   `wrath install --host`, which lays the data partitions out again beside the ESP and base.
+   Base opens the sealed identity itself, so no passphrase is asked for the machine's keys. With
+   one named (`--install`), base installs it by itself, as in "The whole path" below.
 
 A desktop or laptop has no rule granting `reset`, so nothing can reset it from the network. A
 reset of a machine without a TPM stops at pending, and the operator finishes it with

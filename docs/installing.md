@@ -412,6 +412,9 @@ identity sealed there, so `install --host` needs no passphrase for its keys; wit
 decrypts them as for a first install. A desktop or laptop that grants no `reset` can't be reset
 from the network.
 
+Until something is installed again, base is what the machine boots, so a power cut during a reset
+only makes it start over.
+
 `wrath machines remove n1 --wipe` does the same and then erases the sealed identity, asks the
 firmware to clear the TPM and powers the machine off, before revoking its key.
 
