@@ -481,7 +481,7 @@ wrath machines accept [OPTIONS] <MACHINE>
 
 ## `wrath machines remove`
 
-Revoke a machine's starmole key and take it out of `machines.toml`
+Revoke a machine's starmole key and take it out of `machines.toml`; `--wipe` has it erase its disks and its sealed identity through base first
 
 ```text
 wrath machines remove [OPTIONS] <NAME>
@@ -489,6 +489,22 @@ wrath machines remove [OPTIONS] <NAME>
 
 - `<NAME>`
 - `--keep-key`: Leave its starmole key alone, for a machine starmole doesn't know
+- `--wipe`: Have the machine erase its disks and its sealed identity, and power off
+- `--signing-key <FILE>`: The SSH key to sign the request with, one the machine lists in `updates.signed_by`
+- `-y, --yes`: Go ahead without asking
+
+## `wrath machines reset`
+
+Have a machine erase its data disks and come back through base as a pending machine, keeping its identity and name, for `install --host`
+
+```text
+wrath machines reset [OPTIONS] <HOST>
+```
+
+- `<HOST>`: The machine, by its name or as SSH reaches it
+- `--clean`: Discard every block of the data disks, not only their keys
+- `--signing-key <FILE>`: The SSH key to sign the request with, one the machine lists in `updates.signed_by`
+- `-y, --yes`: Go ahead without asking
 
 ## `wrath dev`
 

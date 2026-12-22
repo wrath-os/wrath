@@ -255,9 +255,14 @@ pub(crate) mod tests {
 
     /// What an SSH signature over `message` in the release namespace signs.
     fn signed_data(message: &[u8]) -> Vec<u8> {
+        signed_data_in(NAMESPACE, message)
+    }
+
+    /// What an SSH signature over `message` in `namespace` signs.
+    fn signed_data_in(namespace: &str, message: &[u8]) -> Vec<u8> {
         let hash = Sha512::digest(message);
         let mut data = MAGIC.to_vec();
-        for field in [NAMESPACE.as_bytes(), b"", b"sha512", &hash] {
+        for field in [namespace.as_bytes(), b"", b"sha512", &hash] {
             put_string(&mut data, field);
         }
         data
@@ -265,9 +270,14 @@ pub(crate) mod tests {
 
     /// An armored release signature by the key blob `public`, carrying `signature`.
     fn armor(public: &[u8], signature: &[u8]) -> String {
+        armor_in(NAMESPACE, public, signature)
+    }
+
+    /// An armored signature in `namespace` by the key blob `public`, carrying `signature`.
+    fn armor_in(namespace: &str, public: &[u8], signature: &[u8]) -> String {
         let mut blob = MAGIC.to_vec();
         blob.extend_from_slice(&1u32.to_be_bytes());
-        for field in [public, NAMESPACE.as_bytes(), b"", b"sha512", signature] {
+        for field in [public, namespace.as_bytes(), b"", b"sha512", signature] {
             put_string(&mut blob, field);
         }
         format!("{BEGIN}\n{}\n{END}\n", base64(&blob))
@@ -295,13 +305,18 @@ pub(crate) mod tests {
 
         /// An armored release signature over `message`.
         pub(crate) fn sign(&self, message: &[u8]) -> String {
+            self.sign_in(NAMESPACE, message)
+        }
+
+        /// An armored signature over `message` in `namespace`.
+        pub(crate) fn sign_in(&self, namespace: &str, message: &[u8]) -> String {
             let mut signature = Vec::new();
             put_string(&mut signature, ED25519);
             put_string(
                 &mut signature,
-                &self.0.sign(&signed_data(message)).to_bytes(),
+                &self.0.sign(&signed_data_in(namespace, message)).to_bytes(),
             );
-            armor(&self.public(), &signature)
+            armor_in(namespace, &self.public(), &signature)
         }
     }
 

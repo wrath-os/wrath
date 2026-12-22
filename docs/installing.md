@@ -375,6 +375,43 @@ needs no `--name`, and a pending machine whose UUID is listed shows as "looks li
 easy to copy, so it only matches machines; it proves nothing. `wrath machines remove n1` revokes
 n1's starmole key and takes its entry out.
 
+### Resetting a machine
+
+A machine with a [base partition](disks.md#base) can be installed again from the network, keeping
+its identity and its name:
+
+```console
+$ wrath machines reset n1
+reset n1 (node 7c1e..., firmware UUID 4c4c4544-...), erasing its data disks to install it again? y
+n1 boots base, which erases its data disks and joins as a pending machine; install it again with `wrath install --host pending-...`
+$ wrath install --host pending-9d0e41ab27
+```
+
+The request is signed with your SSH key (`--signing-key`, `~/.ssh/id_ed25519` unless you say),
+names the machine by its name, starmole node id and firmware UUID, and lasts ten minutes. The
+machine takes it only when its configuration lists that key in `updates.signed_by`, the keys it
+takes releases from, and its agent allows the caller `reset`:
+
+```toml
+[updates]
+from = "github:you/machines"
+signed_by = ["ssh-ed25519 AAAA... ann"]
+
+[agent]
+allow = [{ from = "group:admins", verbs = ["reset"] }]
+```
+
+The agent checks the request, leaves it on the boot partition and boots base once. Base checks it
+again with the keys the installed system left there, erases the keys of the encrypted data
+partitions (every block too with `--clean`), takes the data partitions off the disk and joins
+starmole with a single-use invite made where you ran the command. A machine with a TPM has its
+identity sealed there, so `install --host` needs no passphrase for its keys; without one, it
+decrypts them as for a first install. A desktop or laptop that grants no `reset` can't be reset
+from the network.
+
+`wrath machines remove n1 --wipe` does the same and then erases the sealed identity, asks the
+firmware to clear the TPM and powers the machine off, before revoking its key.
+
 ## What's missing
 
 - An installer image you can download. Today you build it, once.

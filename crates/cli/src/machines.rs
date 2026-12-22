@@ -13,6 +13,7 @@ use wrath_build::whole;
 
 use crate::host::Remote;
 use crate::machine::{self, Listed};
+use crate::reset::{Kind, Request};
 
 const MACHINES: &str = "machines.toml";
 
@@ -159,6 +160,130 @@ pub fn remove(config: &Path, name: &str, keep_key: bool) -> Result<ExitCode, Str
     Ok(ExitCode::SUCCESS)
 }
 
+/// How `machines reset` and `remove --wipe` ask a machine to erase its disks.
+pub struct Resetting<'a> {
+    kind: Kind,
+    clean: bool,
+    /// The SSH key the request is signed with.
+    key: &'a Path,
+    yes: bool,
+}
+
+impl<'a> Resetting<'a> {
+    pub fn reset(key: &'a Path, clean: bool, yes: bool) -> Self {
+        Resetting {
+            kind: Kind::Reset,
+            clean,
+            key,
+            yes,
+        }
+    }
+
+    pub fn wipe(key: &'a Path, yes: bool) -> Self {
+        Resetting {
+            kind: Kind::Wipe,
+            clean: false,
+            key,
+            yes,
+        }
+    }
+}
+
+/// Asks the machine reached as `host` to erase its data disks through base, with a request
+/// signed here naming it by its name, node id and firmware UUID, for minutes. A reset comes back
+/// as a pending machine with a single-use invite made here, which `install --host` installs; a
+/// wipe erases the identity sealed to its TPM too, and powers off. Whether it was asked: no when
+/// the question was declined.
+pub fn reset(config: &Path, host: &str, how: &Resetting) -> Result<bool, String> {
+    let remote = reach(host)?;
+    let identity = remote.identity()?;
+    let name = identity
+        .name
+        .clone()
+        .ok_or_else(|| format!("{host} says no name to sign a request for"))?;
+    if let Some(listed) = machine::listed(config, &name)
+        && let (Some(listed), Some(reported)) = (&listed.uuid, &identity.uuid)
+        && listed != reported
+    {
+        return Err(format!(
+            "{host} says it's {name}, whose firmware UUID `machines.toml` gives as {listed}, and \
+             reports {reported}; nothing was asked of it"
+        ));
+    }
+    let what = match how.kind {
+        Kind::Reset => "erasing its data disks to install it again",
+        Kind::Wipe => "erasing its disks and its identity, and powering it off",
+    };
+    let question = format!(
+        "{} {name} (node {}, firmware UUID {}), {what}?",
+        how.kind.as_str(),
+        identity.node.as_deref().unwrap_or("none"),
+        identity.uuid.as_deref().unwrap_or("none"),
+    );
+    if !crate::generations::confirmed(how.yes, &question)? {
+        println!("nothing changed");
+        return Ok(false);
+    }
+    let request = Request {
+        kind: how.kind.as_str().to_owned(),
+        name: name.clone(),
+        node: identity.node,
+        uuid: identity.uuid,
+        system: None,
+        clean: how.clean,
+        expires: crate::release::follow::now() + crate::reset::LASTS,
+        nonce: crate::agent::operation::new_id(),
+    };
+    let text = request.text();
+    let signature = crate::reset::sign(&text, how.key)?;
+    let invite = match how.kind {
+        Kind::Reset => pending_invite(),
+        Kind::Wipe => None,
+    };
+    remote.reset(&text, &signature, invite.as_deref())?;
+    match how.kind {
+        Kind::Reset if invite.is_some() => println!(
+            "{name} boots base, which erases its data disks and joins as a pending machine; \
+             install it again with `wrath install --host pending-...`"
+        ),
+        Kind::Reset => println!(
+            "{name} boots base, which erases its data disks; install it again with `wrath \
+             install --host` as SSH reaches it"
+        ),
+        Kind::Wipe => println!("{name} boots base, which erases its disks and powers off"),
+    }
+    Ok(true)
+}
+
+/// A single-use enrolment invite from the local starmole, which base joins with as a pending
+/// machine. Without one, base is reached as SSH reaches it, and that's said.
+fn pending_invite() -> Option<String> {
+    let starmole = crate::host::starmole();
+    let made = wrath_build::process::output(
+        Command::new(&starmole[0]).args(&starmole[1..]).args([
+            "invite",
+            "--uses",
+            "1",
+            "--prefix",
+            "pending",
+            "--tags",
+            PENDING_TAG,
+            "--renew-until",
+            "7d",
+        ]),
+        "starmole made no invite",
+    );
+    match made {
+        Ok(invite) => Some(String::from_utf8_lossy(&invite).trim().to_owned()),
+        Err(e) => {
+            crate::style::warning(&format!(
+                "{e}, so base won't join starmole; reach it as SSH does"
+            ));
+            None
+        }
+    }
+}
+
 /// The machine reached as `host`: through starmole alone when it's pending, which has no SSH to
 /// fall back on.
 pub fn reach(host: &str) -> Result<Remote, String> {
@@ -206,7 +331,7 @@ fn pending_names(status: &str) -> Result<Vec<(String, Option<u64>)>, String> {
 
 /// The firmware UUID in a hardware inventory. Boards that leave it unset say all zeros or all
 /// `f`, which every one of them shares, so that's none.
-fn uuid(hardware: &Value) -> Option<&str> {
+pub(crate) fn uuid(hardware: &Value) -> Option<&str> {
     hardware["system"]["uuid"].as_str().filter(|uuid| {
         let digits = || uuid.chars().filter(|c| *c != '-');
         digits().next().is_some()

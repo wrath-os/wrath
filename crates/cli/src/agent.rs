@@ -57,11 +57,14 @@ const READING: &[&str] = &[
 /// The verbs that change the machine.
 const CHANGING: &[&str] = &[
     "have", "send", "apply", "keep", "rollback", "follow", "reboot", "provide", "store", "command",
-    "install",
+    "install", "reset",
 ];
 /// The verbs that run whatever system the caller chooses, and follow what they started. The
 /// grant `push` gives them together, since whoever may do one of them is the machine's admin.
 const PUSHING: &[&str] = &["have", "send", "apply", "keep", "rollback", "operation"];
+/// What the agent says once it took a reset request, before the machine reboots into base and
+/// the stream ends.
+pub const RESET_TAKEN: &str = "taken";
 /// The verbs the grant `install` gives besides itself: a live machine is sent what it installs.
 const INSTALLING: &[&str] = &["have", "send"];
 
@@ -572,6 +575,7 @@ impl Agent {
                 };
                 Ok(out.run(self.systemd("systemctl").arg(how)))
             }
+            "reset" => self.reset(request, out),
             "provide" => self.provide(request, out),
             "store" => self.store(request, out),
             "command" => match self.module_command(request) {
@@ -685,6 +689,9 @@ impl Agent {
             "format": crate::generations::JSON_FORMAT,
             "protocol": PROTOCOL,
             "machine": self.read(crate::machine::MACHINE_FILE),
+            "name": self.name(),
+            "node": self.node(),
+            "sealed": crate::base::sealed(&self.path("/boot")),
             "running": running.map(|path| path.display().to_string()),
             "model": self.read(&format!("/run/system/{}", crate::switching::MODEL)),
             "built_from": self.read(&format!("/run/system/{}", wrath_build::graph::PACKAGE_KEYS)),
@@ -697,6 +704,80 @@ impl Agent {
                 Box::new(wrath_inventory::run_installed),
             )),
         })
+    }
+
+    /// The machine's name: the one it was installed with, or else its hostname.
+    fn name(&self) -> Option<String> {
+        let given = self.read(crate::machine::MACHINE_FILE).unwrap_or_default();
+        let given = crate::machine::Given::parse(&given, crate::machine::MACHINE_FILE).ok()?;
+        crate::machine::name(&given)
+    }
+
+    /// The machine's starmole node id, when it runs starmole.
+    fn node(&self) -> Option<String> {
+        let starmole = self.path("/run/system/bin/starmole");
+        if !starmole.exists() {
+            return None;
+        }
+        let out = Command::new(starmole).arg("id").output().ok()?;
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .find_map(|line| {
+                let id = line.strip_prefix("node")?.trim();
+                (!id.is_empty()).then(|| id.to_owned())
+            })
+    }
+
+    /// Takes a signed request to reset or wipe the machine, checked against the keys its
+    /// configuration lists in `updates.signed_by`, puts it on the ESP with the invite base joins
+    /// starmole with, and reboots into base once, which checks it again and acts on it.
+    fn reset(&self, request: &Value, out: &Out) -> Result<i32, String> {
+        let esp = self.path("/boot");
+        if !esp.join(crate::base::ENTRY).is_file() {
+            return Err(
+                "this machine has no base to reset from; give its disks a partition with \
+                 `base = true`"
+                    .into(),
+            );
+        }
+        let text = request["request"]
+            .as_str()
+            .ok_or("`reset` carries the signed `request`")?;
+        let signature = request["signature"]
+            .as_str()
+            .ok_or("`reset` carries the request's `signature`")?;
+        let model = self
+            .read(&format!("/run/system/{}", crate::switching::MODEL))
+            .and_then(|text| wrath_model::Model::from_json(&text).ok());
+        let signed_by = model
+            .as_ref()
+            .and_then(crate::release::follow::Settings::of)
+            .map(|settings| settings.signed_by)
+            .unwrap_or_default();
+        let name = self
+            .name()
+            .ok_or("this machine has no name to check the request against")?;
+        let node = self.node();
+        let hardware = wrath_inventory::read(&wrath_inventory::Machine::at(
+            &self.root,
+            Box::new(wrath_inventory::run_installed),
+        ));
+        let me = crate::reset::Me {
+            name: &name,
+            node: node.as_deref(),
+            uuid: crate::machines::uuid(&hardware),
+        };
+        let now = crate::release::follow::now();
+        let keys = crate::reset::keys(&signed_by)?;
+        let (_, kind) = crate::reset::verify(text.as_bytes(), signature, &keys, &me, Some(now))?;
+        crate::base::put_request(&esp, text, signature, request["invite"].as_str())?;
+        let said = format!("{RESET_TAKEN}; rebooting into base to {}", kind.as_str());
+        out.send(json!({ "out": said }));
+        Ok(out.run(self.systemd("systemctl").args([
+            "reboot",
+            "--no-block",
+            &format!("--boot-loader-entry={}", crate::base::ENTRY_NAME),
+        ])))
     }
 
     /// The name of `path` in the store, when it's a path there.
@@ -2258,6 +2339,32 @@ pub(crate) mod tests {
         let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
         let (_, ended) = call(&mut ops, json!({ "verb": "install" }));
         assert!(ended.error.unwrap().contains("verbs = [\"install\"]"));
+    }
+
+    #[test]
+    fn a_reset_needs_its_grant_a_base_and_keys_to_check_the_request_with() {
+        let root = machine();
+        allow(
+            root.path(),
+            json!([{ "from": "group:ops", "verbs": ["reset"] }]),
+        );
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
+        let (said, _) = call(&mut ops, json!({ "verb": "hello" }));
+        assert_eq!(
+            said,
+            [Said::Data(
+                json!({ "protocol": PROTOCOL, "format": 1, "verbs": ["reset"] })
+            )]
+        );
+        let reset = json!({ "verb": "reset", "request": "{}", "signature": "" });
+        let (_, ended) = call(&mut ops, reset.clone());
+        assert!(ended.error.unwrap().contains("no base to reset from"));
+        let entries = root.path().join("boot/loader/entries");
+        fs::create_dir_all(&entries).unwrap();
+        fs::write(entries.join("base.conf"), "title base\n").unwrap();
+        let (_, ended) = call(&mut ops, reset);
+        assert!(ended.error.unwrap().contains("updates.signed_by"));
+        assert!(!root.path().join("boot/EFI/base/reset").exists());
     }
 
     #[test]

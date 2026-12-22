@@ -1,0 +1,32 @@
+# base beside the system, as in native-base, on a machine that takes reset requests signed by a
+# key made for tests only (signer, beside this file), and a secret encrypted to its identity.
+packages = ["smartmontools"]
+
+[system]
+hostname = "t-01"
+
+[disks.main]
+partitions.esp = { size = "512M", format = "vfat", mount = "/boot" }
+partitions.base = { size = "3G", base = true }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+subvolumes."@home" = { mount = "/home" }
+
+[unlock]
+tpm2 = true
+
+[networking]
+dhcp = true
+
+[services.ssh]
+enable = true
+
+[updates]
+from = "path:/etc/wrath"
+signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJS5deJ66iluqmv5DXDAjoJpT7DqOZ6Bj2dtYnl/J0kT wrath-test-signer"]
+
+[secrets.hello]

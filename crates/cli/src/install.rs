@@ -174,6 +174,13 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
             crate::style::warning(warning);
         }
     }
+    if how.wipe && crate::base::on_base() {
+        return Err(
+            "base runs from these disks, so install can't wipe them; the reset erased what \
+             install lays out again"
+                .into(),
+        );
+    }
     let partitions = partitions(storage);
     let disks = if how.disks.is_empty() {
         match_disks(storage, &list_blocks()?, how.wipe)?
@@ -485,7 +492,10 @@ fn lay_out(
             println!("partitioning {}", device.display());
             run(Command::new("systemd-repart")
                 .arg("--dry-run=no")
-                .arg(if how.wipe {
+                // On base, the ESP and base's partition stay, and the rest is laid out again.
+                .arg(if crate::base::on_base() {
+                    "--empty=allow"
+                } else if how.wipe {
                     "--empty=force"
                 } else {
                     "--empty=require"
@@ -625,19 +635,32 @@ fn lay_out(
 /// that can't be decrypted stops install while nothing has changed. Keys `install --host` sent
 /// are decrypted already.
 fn machine_keys(how: &Install, name: Option<&str>) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
-    match how.keys {
-        Some(given) => given_keys(given),
-        None => decrypt_keys(how.config, name, how.identity, how.key_passphrase),
+    let sealed = crate::base::unseal()?;
+    let mut keys = match how.keys {
+        Some(given) => given_keys(given)?,
+        None => {
+            let skip: Vec<&str> = sealed.iter().map(|(file, _)| *file).collect();
+            decrypt_keys(how.config, name, how.identity, how.key_passphrase, &skip)?
+        }
+    };
+    // On base, the keys sealed to this machine's TPM stand in for those not given.
+    for (file, secret) in sealed {
+        if !keys.iter().any(|(given, _)| *given == file) {
+            keys.push((file, secret));
+        }
     }
+    Ok(keys)
 }
 
 /// The keys made ahead for machine `name` in the configuration at `config`, decrypted with
-/// `identity`, or else with the passphrase in the file `key_passphrase` or asked for.
+/// `identity`, or else with the passphrase in the file `key_passphrase` or asked for. Those going
+/// to the files in `skip`, which the machine has sealed to its TPM, are left alone.
 pub fn decrypt_keys(
     config: &Path,
     name: Option<&str>,
     identity: Option<&Path>,
     key_passphrase: Option<&Path>,
+    skip: &[&str],
 ) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let Some(name) = name else {
         return Ok(Vec::new());
@@ -648,6 +671,9 @@ pub fn decrypt_keys(
         .transpose()?;
     let mut keys = Vec::new();
     for (key, file) in crate::machine_keys::KEYS {
+        if skip.contains(&file) {
+            continue;
+        }
         let encrypted = crate::machine_keys::to_recipients(&dir, key);
         let locked = crate::machine_keys::to_passphrase(&dir, key);
         let decrypted = match identity {

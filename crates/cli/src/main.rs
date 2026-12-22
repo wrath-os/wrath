@@ -61,6 +61,7 @@ mod recovery;
 mod reference;
 mod release;
 mod reload;
+mod reset;
 mod roots;
 mod run;
 mod schema;
@@ -497,6 +498,9 @@ enum Command {
         #[command(subcommand)]
         command: DevCommand,
     },
+    /// Act on the reset request the agent left for base, as base starts
+    #[command(hide = true)]
+    Base,
     /// Answer requests from another machine on standard input and output, for `--host`. With
     /// `--host NAME` before it, pass them on to that machine's agent instead
     #[command(hide = true)]
@@ -571,13 +575,50 @@ enum MachinesCommand {
         #[arg(long = "as", value_name = "NAME")]
         name: String,
     },
-    /// Revoke a machine's starmole key and take it out of `machines.toml`
+    /// Revoke a machine's starmole key and take it out of `machines.toml`; `--wipe` has it erase
+    /// its disks and its sealed identity through base first
     Remove {
         name: String,
         /// Leave its starmole key alone, for a machine starmole doesn't know
         #[arg(long)]
         keep_key: bool,
+        /// Have the machine erase its disks and its sealed identity, and power off
+        #[arg(long)]
+        wipe: bool,
+        #[command(flatten)]
+        signing: Signing,
     },
+    /// Have a machine erase its data disks and come back through base as a pending machine,
+    /// keeping its identity and name, for `install --host`
+    Reset {
+        /// The machine, by its name or as SSH reaches it
+        host: String,
+        /// Discard every block of the data disks, not only their keys
+        #[arg(long)]
+        clean: bool,
+        #[command(flatten)]
+        signing: Signing,
+    },
+}
+
+/// How `machines reset` and `remove --wipe` sign their request.
+#[derive(clap::Args)]
+struct Signing {
+    /// The SSH key to sign the request with, one the machine lists in `updates.signed_by`
+    #[arg(long, value_name = "FILE", default_value = "~/.ssh/id_ed25519")]
+    signing_key: String,
+    /// Go ahead without asking
+    #[arg(short, long)]
+    yes: bool,
+}
+
+impl Signing {
+    fn key(&self) -> PathBuf {
+        match self.signing_key.strip_prefix("~/") {
+            Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
+            None => PathBuf::from(&self.signing_key),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -1484,8 +1525,29 @@ fn run() -> ExitCode {
                 let hardware = HARDWARE.get().and_then(Option::as_deref);
                 machines::accept(&config, &machine, &name, given_role(), hardware, &roles)
             }
-            MachinesCommand::Remove { name, keep_key } => {
+            MachinesCommand::Remove {
+                name,
+                keep_key,
+                wipe,
+                signing,
+            } => {
+                if wipe {
+                    let key = signing.key();
+                    let how = machines::Resetting::wipe(&key, signing.yes);
+                    if !machines::reset(&config, &name, &how)? {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
                 machines::remove(&config, &name, keep_key)
+            }
+            MachinesCommand::Reset {
+                host,
+                clean,
+                signing,
+            } => {
+                let key = signing.key();
+                let how = machines::Resetting::reset(&key, clean, signing.yes);
+                machines::reset(&config, &host, &how).map(|_| ExitCode::SUCCESS)
             }
         }),
         Command::Update {
@@ -1628,6 +1690,7 @@ fn run() -> ExitCode {
                 config().and_then(|config| print_apply_record(&config, &modules))
             }
         },
+        Command::Base => base::run().map(|()| ExitCode::SUCCESS),
         Command::Agent {
             ended: Some(id), ..
         } => {
@@ -2574,6 +2637,7 @@ fn evaluates_here(command: &Command) -> bool {
         | Command::Search { .. }
         | Command::Run { .. }
         | Command::Up
+        | Command::Base
         | Command::Shell { .. }
         | Command::Add { .. }
         | Command::Remove { .. }

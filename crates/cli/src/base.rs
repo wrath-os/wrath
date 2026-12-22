@@ -7,23 +7,28 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde::{Deserialize, Serialize};
 use wrath_build::whole;
 use wrath_model::Model;
 
 use crate::install::base_partition;
 
 /// The entry for base, under the ESP. It never matches the default, `wrath-*`.
-const ENTRY: &str = "loader/entries/base.conf";
+pub const ENTRY: &str = "loader/entries/base.conf";
+
+/// The entry's name, as `systemctl reboot --boot-loader-entry=` takes it.
+pub const ENTRY_NAME: &str = "base.conf";
 
 /// Where base's kernel, initrd and the sealed identity are, under the ESP. Apart from
 /// `EFI/wrath`, whose files the generations' entries own.
 const DIR: &str = "EFI/base";
 
-/// The machine's identity, sealed to its TPM, under the ESP.
-const IDENTITY: &str = "EFI/base/identity.cred";
+/// What base needs to know of the installed machine, under the ESP: its name, the keys that
+/// sign reset requests and the partitions a reset erases.
+const MACHINE: &str = "EFI/base/machine.json";
 
-/// The name the identity is sealed under, which decrypting it names too.
-const IDENTITY_NAME: &str = "identity";
+/// Where a reset request the agent took waits for base, under the ESP.
+const RESET: &str = "EFI/base/reset";
 
 /// The label of base's file system.
 const LABEL: &str = "wrath-base";
@@ -44,19 +49,26 @@ pub fn write(root: &Path, system: &Path) -> Result<(), String> {
     }
     let entry = esp.join(ENTRY);
     let written = fs::read_to_string(&entry).ok();
-    let label = crate::activate::model_of(system)
-        .ok()
+    let model = crate::activate::model_of(system).ok();
+    let label = model
         .as_ref()
         .and_then(base_partition)
         .map(|partition| partition.label);
-    let (Ok(live), Some(label)) = (fs::read_link(system.join("base")), label) else {
+    let (Ok(live), Some(label), Some(model)) = (fs::read_link(system.join("base")), label, model)
+    else {
         if written.is_some() {
             remove(&entry)?;
             remove_files(&esp.join(DIR))?;
         }
         return Ok(());
     };
+    describe(&esp, root, &model)?;
     if written.as_deref().is_some_and(|text| starts(text, &live)) {
+        return Ok(());
+    }
+    if on_base() {
+        // Its partition is the root base runs from now; the next switch writes it.
+        println!("base runs now, so it's written again at the next switch");
         return Ok(());
     }
     println!("writing base, {}", live.display());
@@ -149,28 +161,278 @@ fn params(own: &str, label: &str, live: &Path) -> String {
         .join(" ")
 }
 
-/// Seals the identity the installed system at `target` has, its SSH host key, to this machine's
-/// TPM, onto its ESP, with `system`'s `systemd-creds`. Bound to the TPM alone, so base, a
-/// different system, can open it on this machine and nowhere else. Nothing is sealed without a
-/// TPM, a host key, or base.
+/// Seals the keys the installed system at `target` has, its SSH host key and the initrd's, to
+/// this machine's TPM, onto its ESP, with `system`'s `systemd-creds`. Bound to the TPM alone, so
+/// base, a different system, can open them on this machine and nowhere else. Nothing is sealed
+/// without a TPM or base.
 pub fn seal_identity(model: &Model, system: &Path, target: &Path) -> Result<(), String> {
-    let key = target.join("etc/ssh/ssh_host_ed25519_key");
-    if base_partition(model).is_none() || !Path::new("/dev/tpmrm0").exists() || !key.exists() {
+    if base_partition(model).is_none() || !Path::new("/dev/tpmrm0").exists() {
         return Ok(());
     }
-    let sealed = target.join("boot").join(IDENTITY);
-    if let Some(dir) = sealed.parent() {
+    let dir = target.join("boot").join(DIR);
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut sealed = false;
+    for (key, file) in crate::machine_keys::KEYS {
+        let secret = target.join(file);
+        if !secret.exists() {
+            continue;
+        }
+        crate::activate::run(
+            Command::new(system.join("systemd/bin/systemd-creds"))
+                .args(["encrypt", "--with-key=tpm2", "--tpm2-pcrs="])
+                .arg(format!("--name={key}"))
+                .arg(&secret)
+                .arg(dir.join(format!("{key}.cred"))),
+        )?;
+        sealed = true;
+    }
+    if sealed {
+        println!("sealed the machine's identity to its TPM, for base");
+    }
+    Ok(())
+}
+
+/// The names of the machine's keys sealed on the ESP at `esp`, which base opens itself.
+pub fn sealed(esp: &Path) -> Vec<&'static str> {
+    crate::machine_keys::KEYS
+        .iter()
+        .map(|(key, _)| *key)
+        .filter(|key| esp.join(DIR).join(format!("{key}.cred")).is_file())
+        .collect()
+}
+
+/// The machine's keys sealed on the ESP at `/boot`, opened with this machine's TPM, each with
+/// the file it goes to. Only base has them to open.
+pub fn unseal() -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+    if !on_base() {
+        return Ok(Vec::new());
+    }
+    let mut keys = Vec::new();
+    for (key, file) in crate::machine_keys::KEYS {
+        let sealed = Path::new("/boot").join(DIR).join(format!("{key}.cred"));
+        if !sealed.is_file() {
+            continue;
+        }
+        let secret = wrath_build::process::output(
+            Command::new("/run/system/systemd/bin/systemd-creds")
+                .args(["decrypt", &format!("--name={key}")])
+                .arg(&sealed)
+                .arg("-"),
+            &format!("cannot open {} with this machine's TPM", sealed.display()),
+        )?;
+        keys.push((file, secret));
+    }
+    Ok(keys)
+}
+
+/// What base needs to know of the installed machine, kept on the ESP.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Machine {
+    name: String,
+    /// The keys that may sign a reset request, `updates.signed_by`.
+    signed_by: Vec<String>,
+    /// The partitions a reset erases: all but the ESP and base's own.
+    erase: Vec<Erase>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Erase {
+    label: String,
+    encrypted: bool,
+}
+
+impl Machine {
+    fn of(model: &Model, name: String) -> Machine {
+        let erase = model
+            .base
+            .get("storage")
+            .map(crate::install::partitions)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|partition| !partition.base && partition.format != "vfat")
+            .map(|partition| Erase {
+                label: partition.label,
+                encrypted: partition.encrypt,
+            })
+            .collect();
+        let signed_by = crate::release::follow::Settings::of(model)
+            .map(|settings| settings.signed_by)
+            .unwrap_or_default();
+        Machine {
+            name,
+            signed_by,
+            erase,
+        }
+    }
+}
+
+/// Writes what base needs to know of the machine installed at `root`, running `model`, to the
+/// ESP at `esp`, when it changed.
+fn describe(esp: &Path, root: &Path, model: &Model) -> Result<(), String> {
+    let given = crate::machine::Given::read(&root.join(crate::machine::MACHINE_FILE))?;
+    let hostname = match model.options.get("system.hostname") {
+        Some(wrath_eval::Value::Str(hostname)) => Some(hostname.clone()),
+        _ => None,
+    };
+    let name = given.name.or(hostname).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&Machine::of(model, name)).expect("JSON") + "\n";
+    let file = esp.join(MACHINE);
+    if fs::read_to_string(&file).is_ok_and(|written| written == text) {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    crate::activate::run(
-        Command::new(system.join("systemd/bin/systemd-creds"))
-            .args(["encrypt", "--with-key=tpm2", "--tpm2-pcrs="])
-            .arg(format!("--name={IDENTITY_NAME}"))
-            .arg(&key)
-            .arg(&sealed),
-    )?;
-    println!("sealed the machine's identity to its TPM, for base");
+    whole::replace(&file, text, 0o644).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// Puts a reset request the agent took on the ESP at `esp`, with its signature and the invite
+/// base joins starmole with, for base to find at its next boot.
+pub fn put_request(
+    esp: &Path,
+    text: &str,
+    signature: &str,
+    invite: Option<&str>,
+) -> Result<(), String> {
+    let dir = esp.join(RESET);
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let _ = fs::remove_file(dir.join("invite"));
+    let given = [
+        ("request", Some(text)),
+        ("request.sig", Some(signature)),
+        ("invite", invite),
+    ];
+    for (name, text) in given {
+        if let Some(text) = text {
+            let file = dir.join(name);
+            whole::replace(&file, text, 0o600).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+    }
+    whole::on_disk(&dir).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Whether this is base: the kernel command line says so.
+pub fn on_base() -> bool {
+    fs::read_to_string("/proc/cmdline")
+        .is_ok_and(|line| line.split_whitespace().any(|param| param == PARAM))
+}
+
+/// `wrath base`, run by base as it starts: acts on the reset request the agent left on the ESP,
+/// checked again against the keys the installed system wrote there. A reset erases the data
+/// disks and joins starmole with the invite that came with it, as a pending machine for
+/// `install --host`; a wipe erases the sealed identity too and powers off. Without a request it
+/// does nothing, as when base is chosen at the console.
+pub fn run() -> Result<(), String> {
+    if !on_base() {
+        return Err("this isn't base; `wrath base` runs as base starts".into());
+    }
+    let esp = Path::new("/boot");
+    let dir = esp.join(RESET);
+    let read = |name: &str| fs::read_to_string(dir.join(name));
+    let Ok(text) = read("request") else {
+        println!("no reset request, so base only waits for someone at the console or the network");
+        return Ok(());
+    };
+    let signature = read("request.sig").unwrap_or_default();
+    let invite = read("invite").ok();
+    // Gone before anything is erased, so a request is never acted on twice.
+    remove(&dir.join("request"))?;
+    remove(&dir.join("request.sig"))?;
+    let machine = fs::read_to_string(esp.join(MACHINE))
+        .map_err(|e| format!("{MACHINE}: {e}"))
+        .and_then(|text| serde_json::from_str::<Machine>(&text).map_err(|e| e.to_string()))?;
+    let hardware = serde_json::json!({ "system": { "uuid":
+        fs::read_to_string("/sys/class/dmi/id/product_uuid").unwrap_or_default().trim() } });
+    // Base has a key of its own, so the node the request names was checked by the agent alone.
+    let node = serde_json::from_str::<crate::reset::Request>(&text)
+        .ok()
+        .and_then(|request| request.node);
+    let me = crate::reset::Me {
+        name: &machine.name,
+        node: node.as_deref(),
+        uuid: crate::machines::uuid(&hardware),
+    };
+    let keys = crate::reset::keys(&machine.signed_by)?;
+    let (request, kind) = crate::reset::verify(text.as_bytes(), &signature, &keys, &me, None)?;
+    println!(
+        "{} {}, as a signed request asks",
+        kind.as_str(),
+        machine.name
+    );
+    erase(&machine.erase, request.clean)?;
+    remove(&dir.join("invite"))?;
+    match kind {
+        crate::reset::Kind::Reset => {
+            if let Some(invite) = invite {
+                let join = Path::new("/etc/starmole/join");
+                fs::create_dir_all("/etc/starmole").map_err(|e| format!("/etc/starmole: {e}"))?;
+                whole::replace(join, invite, 0o600)
+                    .map_err(|e| format!("{}: {e}", join.display()))?;
+                println!("joining starmole as a pending machine, for `wrath install --host`");
+            }
+            Ok(())
+        }
+        crate::reset::Kind::Wipe => {
+            remove(&esp.join(ENTRY))?;
+            remove_all(&esp.join(DIR))?;
+            // Asks the firmware to clear the TPM at the next boot, where it can: 5 is the physical
+            // presence request to clear it. A kernel file, so nothing is kept to make durable.
+            #[allow(clippy::disallowed_methods)]
+            let _ = fs::write("/sys/class/tpm/tpm0/ppi/request", "5");
+            println!("wiped; powering off");
+            crate::activate::run(
+                Command::new("/run/system/systemd/bin/systemctl").args(["poweroff", "--no-block"]),
+            )
+        }
+    }
+}
+
+/// Erases the partitions in `erase`: an encrypted one's keys, every one's signatures, and with
+/// `clean` every block, then takes them off their disks, so install lays them out again.
+fn erase(erase: &[Erase], clean: bool) -> Result<(), String> {
+    let tool = |name: &str| Command::new(Path::new("/run/system/bin").join(name));
+    for partition in erase {
+        let device = Path::new("/dev/disk/by-partlabel").join(&partition.label);
+        let Ok(device) = fs::canonicalize(&device) else {
+            println!("{} isn't there", partition.label);
+            continue;
+        };
+        println!("erasing {}", partition.label);
+        let luks = partition.encrypted
+            && tool("cryptsetup")
+                .arg("isLuks")
+                .arg(&device)
+                .status()
+                .is_ok_and(|status| status.success());
+        if luks {
+            crate::activate::run(
+                tool("cryptsetup")
+                    .args(["erase", "--batch-mode"])
+                    .arg(&device),
+            )?;
+        }
+        crate::activate::run(tool("wipefs").args(["--all", "--quiet"]).arg(&device))?;
+        if clean && crate::activate::run(tool("blkdiscard").arg("--force").arg(&device)).is_err() {
+            crate::style::warning(&format!("{} can't discard its blocks", partition.label));
+        }
+        let (disk, number) = disk_and_number(&device)?;
+        crate::activate::run(tool("sfdisk").arg("--delete").arg(&disk).arg(&number))?;
+    }
     Ok(())
+}
+
+/// The disk partition `device` is on, and its number there.
+fn disk_and_number(device: &Path) -> Result<(PathBuf, String), String> {
+    let name = device.file_name().ok_or("a partition has a name")?;
+    let sys = fs::canonicalize(Path::new("/sys/class/block").join(name))
+        .map_err(|e| format!("{}: {e}", device.display()))?;
+    let number = fs::read_to_string(sys.join("partition"))
+        .map_err(|_| format!("{} isn't a partition", device.display()))?;
+    let disk = sys
+        .parent()
+        .and_then(Path::file_name)
+        .ok_or_else(|| format!("{} is on no disk", device.display()))?;
+    Ok((Path::new("/dev").join(disk), number.trim().to_owned()))
 }
 
 fn remove(path: &Path) -> Result<(), String> {
@@ -184,18 +446,34 @@ fn remove(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Removes base's kernels and initrds from `dir`, keeping the sealed identity.
+/// Removes base's kernels and initrds from `dir`, keeping the sealed keys, what base knows of the
+/// machine and a request waiting for it.
 fn remove_files(dir: &Path) -> Result<(), String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
     };
-    let keep = Path::new(IDENTITY).file_name();
+    let machine = Path::new(MACHINE).file_name();
     for entry in entries.flatten() {
-        if Some(entry.file_name().as_os_str()) != keep {
-            remove(&entry.path())?;
+        let path = entry.path();
+        let kept = path.is_dir()
+            || path
+                .extension()
+                .is_some_and(|extension| extension == "cred")
+            || path.file_name() == machine;
+        if !kept {
+            remove(&path)?;
         }
     }
     Ok(())
+}
+
+/// Removes everything in `dir`, a wipe's end.
+fn remove_all(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("{}: {e}", dir.display())),
+    }
 }
 
 #[cfg(test)]

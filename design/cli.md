@@ -203,7 +203,11 @@ the live system lays out its disks (0070). A fleet's machines start pending: an 
 starmole with an enrolment invite as `pending-ID`. `wrath machines pending` lists them with
 their hardware, `wrath machines accept pending-ID --as NAME --role ROLE` writes the machine's
 entry in `machines.toml` with its firmware UUID, by which `install --host` then finds it, and
-`wrath machines remove NAME` revokes its starmole key and takes the entry out.
+`wrath machines remove NAME` revokes its starmole key and takes the entry out. `wrath machines
+reset NAME` has a machine with a base partition erase its data disks through base, with a
+request signed by a key it lists in `updates.signed_by`, and come back pending for `install
+--host`, which then needs no passphrase for a TPM-sealed identity; `remove --wipe` erases the
+identity too (0071).
 
 ## Output and the API
 

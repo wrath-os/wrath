@@ -1,0 +1,37 @@
+title = "a machine reset through base erases its data disks and is installed again, as itself"
+notes = "The host signs a reset request for the installed machine with a key its configuration lists in `updates.signed_by`. Its agent checks it, leaves it on the ESP and boots base, which checks it again, erases the encrypted data partition and takes it off the disk. The host then installs the machine again over SSH with no key passphrase: base opens the identity sealed to the TPM itself, so the machine comes back with its own host key and its secrets readable. A request signed by a key it doesn't list changes nothing. Decision 0071."
+
+[vm]
+config = "scenarios/fixtures/native-install-host"
+store = "wrath"
+tpm = true
+blank_disks = ["8G"]
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+steps = [
+  { install_host = "scenarios/fixtures/native-reset", args = [
+    "--disk", "/dev/vdb",
+    "--passphrase-file", "scenarios/fixtures/native-install-host/passphrase",
+    "--key-passphrase-file", "scenarios/fixtures/native-install-host/key-passphrase",
+  ] },
+  { boot_installed = true },
+  { until = "systemctl is-active -q sshd" },
+  { run = "cat /run/wrath/secrets/hello; test -s /boot/EFI/base/machine.json && grep -c wrath-test-signer /boot/EFI/base/machine.json", stdout_contains = "reset-proof\n1" },
+  # A key the machine doesn't list signs nothing it takes, and it keeps running.
+  { host_wrath = ["-C", "scenarios/fixtures/native-reset", "machines", "reset", "root@127.0.0.1", "--signing-key", "private:scenarios/fixtures/native-reset/stranger", "-y"], exit = 1, stdout_contains = "not listed" },
+  { run = "test -e /boot/EFI/base/reset/request && echo left || echo none; findmnt -no SOURCE /", stdout_contains = "none\n/dev/mapper/main0-system" },
+  { host_wrath = ["-C", "scenarios/fixtures/native-reset", "machines", "reset", "root@127.0.0.1", "--signing-key", "private:scenarios/fixtures/native-reset/signer", "-y"], stdout_contains = "boots base" },
+  { until = "grep -q wrath.base /proc/cmdline" },
+  { until = "systemctl is-active -q multi-user.target" },
+  # Base erased the data partition and took it off the disk, and acted on the request once.
+  { run = "systemctl show -p Result --value wrath-base; test -e /dev/disk/by-partlabel/main0-system && echo kept || echo erased; test -e /boot/EFI/base/reset/request && echo again || echo once", stdout_contains = "success\nerased\nonce" },
+  # No key passphrase: base opens the identity sealed to its TPM. Without the stick, the disk is
+  # the first.
+  { install_host = "scenarios/fixtures/native-reset", args = [
+    "--disk", "/dev/vda",
+    "--passphrase-file", "scenarios/fixtures/native-install-host/passphrase",
+  ] },
+  { boot_installed = true },
+  { run = "hostname; findmnt -no SOURCE / | cut -d[ -f1; cat /run/wrath/secrets/hello", stdout_contains = "t-01\n/dev/mapper/main0-system\nreset-proof" },
+  { run = "cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub | grep -qxF \"$(cut -d' ' -f2 /run/wrath-share/configs/native-reset/secrets/machines/t-01/ssh_host_ed25519_key.pub)\" && echo same", stdout_contains = "same" },
+]
+timeout_secs = 3600

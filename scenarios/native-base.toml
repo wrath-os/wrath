@@ -15,11 +15,11 @@ steps = [
   ] },
   { boot_installed = true },
   # The generation carries base, and its entry starts it from its partition.
-  { run = "grep -o 'root=PARTLABEL=main0-base' /boot/loader/entries/base.conf; grep -c \"init=$(readlink /run/system/base)/init\" /boot/loader/entries/base.conf; test -s /boot/EFI/base/identity.cred && echo sealed", stdout_contains = "root=PARTLABEL=main0-base\n1\nsealed" },
+  { run = "grep -o 'root=PARTLABEL=main0-base' /boot/loader/entries/base.conf; grep -c \"init=$(readlink /run/system/base)/init\" /boot/loader/entries/base.conf; test -s /boot/EFI/base/ssh_host_ed25519_key.cred && echo sealed", stdout_contains = "root=PARTLABEL=main0-base\n1\nsealed" },
   { run = "grep '^default' /boot/loader/loader.conf", stdout_contains = "default wrath-*" },
   { until = "grep -q wrath.base /proc/cmdline || systemctl reboot --boot-loader-entry=base.conf; grep -q wrath.base /proc/cmdline" },
   { run = "hostname; lsblk -no PARTLABEL \"$(findmnt -no SOURCE /)\"; test -e /var/lib/wrath/machine.toml && echo installed || echo live", stdout_contains = "t-01\nmain0-base\nlive" },
-  { run = "/run/system/systemd/bin/systemd-creds decrypt --name=identity /boot/EFI/base/identity.cred - | head -1", stdout_contains = "-----BEGIN OPENSSH PRIVATE KEY-----" },
+  { run = "/run/system/systemd/bin/systemd-creds decrypt --name=ssh_host_ed25519_key /boot/EFI/base/ssh_host_ed25519_key.cred - | head -1", stdout_contains = "-----BEGIN OPENSSH PRIVATE KEY-----" },
   { until = "grep -q wrath.base /proc/cmdline && systemctl reboot; ! grep -q wrath.base /proc/cmdline" },
   { run = "hostname; findmnt -no SOURCE /", stdout_contains = "t-01\n/dev/mapper/main0-system" },
 ]

@@ -415,6 +415,54 @@ impl Remote {
         self.operate(apply_request(&system, how), &mut |line| self.say(line))
     }
 
+    /// The files of the machine's keys it has sealed to its TPM, which base opens itself, so
+    /// they needn't be decrypted here.
+    fn sealed(&self) -> Result<Vec<&'static str>, String> {
+        let facts = self.facts()?;
+        let names = facts["sealed"].as_array().cloned().unwrap_or_default();
+        Ok(crate::machine_keys::KEYS
+            .iter()
+            .filter(|(key, _)| names.iter().any(|name| name == key))
+            .map(|(_, file)| *file)
+            .collect())
+    }
+
+    /// What the machine says identifies it for a reset request: its name, its starmole node id
+    /// and its firmware UUID, as far as it has them.
+    pub fn identity(&self) -> Result<crate::reset::Identity, String> {
+        let facts = self.facts()?;
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        Ok(crate::reset::Identity {
+            name: text(&facts["name"]),
+            node: text(&facts["node"]),
+            uuid: crate::machines::uuid(&facts["hardware"]).map(str::to_owned),
+        })
+    }
+
+    /// Asks the machine to take a signed reset request, `text` with `signature`, and the invite
+    /// base joins starmole with. It reboots into base once it has, which may end the stream
+    /// before the agent says it's done: once it said it took the request, that's taken.
+    pub fn reset(&self, text: &str, signature: &str, invite: Option<&str>) -> Result<(), String> {
+        let mut request = json!({ "verb": "reset", "request": text, "signature": signature });
+        if let Some(invite) = invite {
+            request["invite"] = json!(invite);
+        }
+        let taken = Cell::new(false);
+        let ended = self.agent()?.client.call(&request, |said| match said {
+            Said::Out(line) => {
+                taken.set(taken.get() || line.starts_with(crate::agent::RESET_TAKEN));
+                println!("{line}");
+            }
+            Said::Err(line) => eprintln!("{line}"),
+            Said::Data(_) => {}
+        });
+        match ended {
+            Ok(ended) => self.ended("reset", ended),
+            Err(_) if taken.get() => Ok(()),
+            Err(lost) => Err(format!("{}: {lost}", self.name)),
+        }
+    }
+
     /// `keep` or `rollback` on the machine, back to `generation` when one is given.
     pub fn roll_back_or_keep(&self, verb: &str, generation: Option<u32>) -> Result<(), String> {
         let mut request = json!({ "verb": verb });
@@ -841,7 +889,10 @@ pub fn install(
         _ => None,
     };
     let name = how.name.or(hostname);
-    let keys = crate::install::decrypt_keys(config, name, how.identity, how.key_passphrase)?;
+    // Base opens the keys sealed to the machine's TPM itself.
+    let sealed = remote.sealed()?;
+    let keys =
+        crate::install::decrypt_keys(config, name, how.identity, how.key_passphrase, &sealed)?;
     let encrypted = crate::install::partitions(storage)
         .iter()
         .any(|partition| partition.encrypt);

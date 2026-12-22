@@ -114,6 +114,10 @@ pub enum Step {
     /// Shares `config` in `/run/wrath-share/configs/<name>` with the scenario's cache in it, and
     /// builds that on the host and pushes it to the cache, for the guest to fetch.
     CacheBuild { config: String },
+    /// Runs wrath on the host with `args`, reaching the VM over SSH as `root@127.0.0.1`, and
+    /// checks how it exits and what it says. An argument `private:PATH` is a copy of the file at
+    /// `PATH` only its owner reads, as SSH keys must be.
+    HostWrath { args: Vec<String>, expect: Expect },
     /// Runs a command in the VM, like an expectation.
     Run(Expect),
     /// Runs a command in one of the scenario's peers.
@@ -208,8 +212,9 @@ impl TryFrom<RawVmSpec> for VmSpec {
 }
 
 /// Every field a step may have, so scenarios using steps from later milestones can wait for them.
-pub const STEP_FIELDS: [&str; 23] = [
+pub const STEP_FIELDS: [&str; 24] = [
     "run_as",
+    "host_wrath",
     "on",
     "apply_config",
     "apply_host",
@@ -237,6 +242,7 @@ pub const STEP_FIELDS: [&str; 23] = [
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
+    host_wrath: Option<Vec<String>>,
     apply_config: Option<String>,
     apply_host: Option<String>,
     install_host: Option<String>,
@@ -305,6 +311,16 @@ impl TryFrom<RawStep> for Step {
         }
         if let Some(config) = raw.apply_host {
             return Ok(Self::ApplyHost { config });
+        }
+        if let Some(args) = raw.host_wrath {
+            return Ok(Self::HostWrath {
+                expect: Expect {
+                    run: args.join(" "),
+                    exit: raw.exit,
+                    stdout_contains: raw.stdout_contains,
+                },
+                args,
+            });
         }
         if let Some(config) = raw.install_host {
             return Ok(Self::InstallHost {
@@ -795,6 +811,17 @@ impl VmRun<'_> {
                 argv.extend(uefi_drives(firmware));
                 // So later systems can be copied in, as into the image's.
                 argv.extend(self.store_share()?);
+                // A scenario that drives it from the host reaches it at its SSH port, as the live
+                // system before it.
+                if self.reached_over_ssh() {
+                    argv.extend([
+                        "-nic".into(),
+                        format!(
+                            "user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:{}-:22",
+                            ssh_port(cid)
+                        ),
+                    ]);
+                }
             }
         }
         for n in 0..self.spec.blank_disks.len() {
@@ -1147,6 +1174,9 @@ impl VmRun<'_> {
                 Step::ApplyHost { config } => {
                     self.apply_host(agent, config, ssh_port(cid), deadline)?;
                     current = config;
+                }
+                Step::HostWrath { args, expect } => {
+                    self.host_wrath(agent, args, expect, ssh_port(cid), deadline)?;
                 }
                 Step::InstallHost { config, args } => {
                     self.install_host(agent, config, args, ssh_port(cid), deadline)?;
@@ -1548,10 +1578,12 @@ impl VmRun<'_> {
     }
 
     fn reached_over_ssh(&self) -> bool {
-        self.spec
-            .steps
-            .iter()
-            .any(|step| matches!(step, Step::ApplyHost { .. } | Step::InstallHost { .. }))
+        self.spec.steps.iter().any(|step| {
+            matches!(
+                step,
+                Step::ApplyHost { .. } | Step::InstallHost { .. } | Step::HostWrath { .. }
+            )
+        })
     }
 
     /// Switches the VM to `config` from the host with `wrath apply --host`, over SSH on `port`.
@@ -1605,8 +1637,70 @@ impl VmRun<'_> {
         self.share_config(config)
     }
 
+    /// Runs wrath on the host with `args` against the VM over SSH on `port`, and checks it as
+    /// `expect` says, with what it printed on both streams. The host's own starmole stays out of
+    /// it, so nothing joins the network the host is in.
+    fn host_wrath(
+        &self,
+        agent: &mut Client<VsockStream>,
+        args: &[String],
+        expect: &Expect,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<(), String> {
+        let ssh = self.ssh_as_root(agent, port, deadline)?;
+        let mut words = Vec::new();
+        for arg in args {
+            match arg.strip_prefix("private:") {
+                Some(file) => {
+                    let name = Path::new(file)
+                        .file_name()
+                        .ok_or("a private file has a name")?;
+                    let copy = self.dir.join(name);
+                    let failed = |e: std::io::Error| format!("{file}: {e}");
+                    let text = fs::read(self.host.workdir.join(file)).map_err(failed)?;
+                    fs::write(&copy, text).map_err(failed)?;
+                    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600))
+                        .map_err(failed)?;
+                    words.push(copy.display().to_string());
+                }
+                None => words.push(arg.clone()),
+            }
+        }
+        let output = self
+            .host
+            .command(&words)
+            .env("WRATH_SSH", ssh)
+            .env("WRATH_STARMOLE", "false")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("could not run wrath on the host: {e}"))?;
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let exit = output.status.code().unwrap_or(-1);
+        if exit != expect.exit {
+            return Err(format!(
+                "`wrath {}` exited {exit}, not {}:\n{said}",
+                expect.run, expect.exit
+            ));
+        }
+        if let Some(wanted) = &expect.stdout_contains
+            && !said.contains(wanted.as_str())
+        {
+            return Err(format!(
+                "`wrath {}` didn't say {wanted:?}:\n{said}",
+                expect.run
+            ));
+        }
+        Ok(())
+    }
+
     /// How the host reaches root on the VM over SSH on `port`, as `WRATH_SSH` says it: with a
-    /// key made for the run, which root is given the first time.
+    /// key made for the run, which root is given whenever it lacks it, as after booting another
+    /// system.
     fn ssh_as_root(
         &self,
         agent: &mut Client<VsockStream>,
@@ -1620,17 +1714,17 @@ impl VmRun<'_> {
                     .args(["-q", "-t", "ed25519", "-N", "", "-C", "wrath-check", "-f"])
                     .arg(&key),
             )?;
-            let public =
-                fs::read_to_string(key.with_extension("pub")).map_err(io_err("the SSH key"))?;
-            let authorize = format!(
-                "install -d -m 700 /root/.ssh && echo {} >> /root/.ssh/authorized_keys",
-                shell_quote(public.trim())
-            );
-            let (code, _, stderr) =
-                run_shell(agent, argv(&["/bin/sh", "-c", &authorize]), deadline)?;
-            if code != Some(0) {
-                return Err(format!("giving root the SSH key failed: {}", stderr.trim()));
-            }
+        }
+        let public =
+            fs::read_to_string(key.with_extension("pub")).map_err(io_err("the SSH key"))?;
+        let public = shell_quote(public.trim());
+        let authorize = format!(
+            "install -d -m 700 /root/.ssh && {{ grep -qxF {public} /root/.ssh/authorized_keys \
+             2>/dev/null || echo {public} >> /root/.ssh/authorized_keys; }}"
+        );
+        let (code, _, stderr) = run_shell(agent, argv(&["/bin/sh", "-c", &authorize]), deadline)?;
+        if code != Some(0) {
+            return Err(format!("giving root the SSH key failed: {}", stderr.trim()));
         }
         Ok(format!(
             "ssh -p {port} -i {} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
