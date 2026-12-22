@@ -1,0 +1,82 @@
+title = "three blank machines become a Kubernetes cluster through starmole, with no SSH anywhere"
+notes = "home holds the starmole network's key, made for tests only, and is the operator's machine. Three machines with blank disks and a TPM boot the same installer, which joins with the enrolment invite a network boot would put on its kernel command line. home accepts each as it's pending, installs it through its agent with an invite for its name, and once they've booted what they installed, makes them a cluster. Nothing runs SSH. Decisions 0070 and 0071."
+
+[vm]
+config = "scenarios/fixtures/native-fleet-home"
+store = "wrath"
+cache = true
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [
+  { name = "m1", config = "scenarios/fixtures/native-fleet-installer", tpm = true, blank_disks = ["10G"] },
+  { name = "m2", config = "scenarios/fixtures/native-fleet-installer", tpm = true, blank_disks = ["10G"] },
+  { name = "m3", config = "scenarios/fixtures/native-fleet-installer", tpm = true, blank_disks = ["10G"] },
+]
+steps = [
+  { cache_build = "scenarios/fixtures/native-fleet" },
+  { run = '''
+k=/run/wrath-share/configs/native-fleet-home/test-keys
+install -m 600 $k/identity.key $k/network.key /etc/starmole/
+systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done
+starmole net sign --name home --tags admin | starmole cert install -
+starmole net sign-issuer --any | starmole cert install -
+starmole reload
+starmole id
+''', stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
+  # Nothing here or on the machines listens for SSH.
+  { run = "ss -Hltn 'sport = :22' | wc -l", stdout_contains = "0" },
+  { on = "m1", run = "ss -Hltn 'sport = :22' | wc -l", stdout_contains = "0" },
+  # The fleet's repository, with its one role and no machines yet.
+  { run = "cp -r /run/wrath-share/configs/native-fleet /srv/fleet && wrath -C /srv/fleet machines pending", stdout_contains = "no pending machines" },
+  # One invite for all three, as a network boot hands every installer the same one.
+  { run = '''
+starmole invite --uses 3 --prefix pending --tags pending --renew-until 7d > /tmp/invite 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
+printf 'starmole.invite=%s\n' "$(cat /tmp/invite)" > /tmp/invite.options && echo made
+''', stdout_contains = "made" },
+  { boot_peer = "m1", kernel_options_from = "/tmp/invite.options" },
+  { boot_peer = "m2", kernel_options_from = "/tmp/invite.options" },
+  { boot_peer = "m3", kernel_options_from = "/tmp/invite.options" },
+  { on = "m1", run = "grep -c starmole.invite= /proc/cmdline", stdout_contains = "1" },
+  { until = "[ $(starmole status --json | grep -o '\"pending-[0-9a-f]*\"' | sort -u | wc -l) = 3 ]" },
+  { until = "for n in $(starmole status --json | grep -o 'pending-[0-9a-f]*' | sort -u); do timeout 10 starmole services $n --json | grep -q wrath || exit 1; done" },
+  { run = "wrath -C /srv/fleet machines pending 2>&1 | grep -c seen", stdout_contains = "3" },
+  # Each is accepted by what it proves of its TPM, and named in turn.
+  { run = '''
+n=0
+for p in $(starmole status --json | grep -o 'pending-[0-9a-f]*' | sort -u); do
+  n=$((n + 1))
+  wrath -C /srv/fleet --source grapes=/run/system/grapes machines accept $p --as n$n --role control-plane || exit 1
+done
+cat /srv/fleet/machines.toml
+''', stdout_contains = "n3 = { role = \"control-plane\"" },
+  { run = "wrath -C /srv/fleet machines pending 2>&1", stdout_contains = ", is n3" },
+  # Installed through the agent, each with an invite for its name, which its first boot joins with.
+  { run = '''
+printf 'correct horse battery staple' > /tmp/passphrase
+n=0
+for p in $(starmole status --json | grep -o 'pending-[0-9a-f]*' | sort -u); do
+  n=$((n + 1))
+  starmole invite --name n$n --replace --tags control-plane > /tmp/n$n.join 2> /tmp/invite.err || { cat /tmp/invite.err; exit 1; }
+  wrath -C /srv/fleet --source grapes=/run/system/grapes install --host $p --disk /dev/vdb --passphrase-file /tmp/passphrase --join /tmp/n$n.join --test -y 2>&1 | tail -n 20
+  [ "${PIPESTATUS[0]}" = 0 ] || exit 1
+done
+echo installed all
+''', stdout_contains = "installed all" },
+  { on = "m1", boot_installed = true },
+  { on = "m2", boot_installed = true },
+  { on = "m3", boot_installed = true },
+  { on = "m1", run = "ss -Hltn 'sport = :22' | wc -l; findmnt -no SOURCE / | cut -d[ -f1", stdout_contains = "0\n/dev/mapper/main0-system" },
+  { until = "for n in n1 n2 n3; do starmole status --json | grep -q \"\\\"$n\\\"\" || exit 1; done" },
+  { until = "for n in n1 n2 n3; do timeout 10 starmole services $n --json | grep -q wrath || exit 1; done" },
+  # One command makes them a cluster, through their agents.
+  { run = '''
+export HOME=/root
+mkdir -p /root/.keys && cd /root/.keys
+f=/run/wrath-share/configs/native-fleet-home
+install -m 600 $f/operator.key operator && cp $f/operator.pub operator.pub
+wrath cluster create fleet n1 n2 n3 --keys-for operator.pub --yes 2>&1 | tail -n 5
+echo "exit=${PIPESTATUS[0]}"
+''', stdout_contains = "exit=0" },
+  { until = "cd /root/.keys; HOME=/root wrath cluster status fleet 2>&1 | grep 'the cluster is well'" },
+  { run = "cd /root/.keys; export HOME=/root; wrath cluster kubeconfig fleet > /root/kubeconfig; kubectl --kubeconfig /root/kubeconfig get nodes --no-headers | grep -cw Ready", stdout_contains = "3" },
+]
+timeout_secs = 5400

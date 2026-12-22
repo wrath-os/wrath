@@ -1,0 +1,32 @@
+# The installer every machine boots, as a network boot would hand it out: the same for all, with
+# no secret, joining the starmole network with the enrolment invite on its kernel command line,
+# as `pending-` and its node id. Only home may read its facts and install it.
+packages = ["cryptsetup", "btrfs-progs", "dosfstools"]
+
+[system]
+hostname = "installer"
+
+[networking.networks.lan]
+match = ["eth0"]
+required_for_online = false
+
+[services.starmole]
+enable = true
+
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+issuer = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+relays = []
+address_lookup = false
+port = 7777
+
+[[services.starmole.peers]]
+name = "home"
+node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+caps = []
+addrs = ["10.79.0.1:7777"]
+
+[agent]
+allow = [
+  { from = "node:b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a", verbs = ["facts", "install"] },
+]

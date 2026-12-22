@@ -6,7 +6,7 @@
 //! the disk, writable UEFI variables, an optional software TPM, logs, and a script that boots the
 //! same VM interactively.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -69,6 +69,9 @@ pub struct Peer {
     /// Whether it has a TPM, as the VM itself has with `tpm`.
     #[serde(default)]
     pub tpm: bool,
+    /// Sizes of empty disks attached to it, as the VM's own `blank_disks`.
+    #[serde(default)]
+    pub blank_disks: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +138,17 @@ pub enum Step {
     ExpectNoReboot,
     /// The VM powers itself off, as a wipe ends. It's the last step, since nothing runs after.
     PowersOff,
+    /// Starts a peer's live system again from the start, with the kernel options in the file at
+    /// `kernel_options_from` in the VM added to its command line, as a network boot hands an
+    /// installer an invite. The firmware passes them to the kernel, so nothing reaches the peer
+    /// any other way.
+    BootPeer {
+        peer: String,
+        kernel_options_from: Option<String>,
+    },
+    /// As [`Self::BootInstalled`], in one of the scenario's peers, with its disks unlocked by its
+    /// TPM.
+    BootInstalledOn { peer: String },
 }
 
 #[derive(Deserialize)]
@@ -181,7 +195,10 @@ impl TryFrom<RawVmSpec> for VmSpec {
             .map(Step::try_from)
             .collect::<Result<_, _>>()?;
         for step in &steps {
-            if let Step::RunOn { peer, .. } | Step::UntilOn { peer, .. } = step
+            if let Step::RunOn { peer, .. }
+            | Step::UntilOn { peer, .. }
+            | Step::BootPeer { peer, .. }
+            | Step::BootInstalledOn { peer } = step
                 && !raw.peers.iter().any(|p| p.name == *peer)
             {
                 return Err(format!(
@@ -223,7 +240,9 @@ impl TryFrom<RawVmSpec> for VmSpec {
 }
 
 /// Every field a step may have, so scenarios using steps from later milestones can wait for them.
-pub const STEP_FIELDS: [&str; 25] = [
+pub const STEP_FIELDS: [&str; 27] = [
+    "boot_peer",
+    "kernel_options_from",
     "run_as",
     "host_wrath",
     "on",
@@ -254,6 +273,8 @@ pub const STEP_FIELDS: [&str; 25] = [
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawStep {
+    boot_peer: Option<String>,
+    kernel_options_from: Option<String>,
     host_wrath: Option<Vec<String>>,
     apply_config: Option<String>,
     apply_host: Option<String>,
@@ -288,7 +309,22 @@ impl TryFrom<RawStep> for Step {
     type Error = String;
 
     fn try_from(mut raw: RawStep) -> Result<Self, Self::Error> {
+        if let Some(peer) = raw.boot_peer {
+            return Ok(Self::BootPeer {
+                peer,
+                kernel_options_from: raw.kernel_options_from,
+            });
+        }
         if let Some(peer) = raw.on.take() {
+            if raw.boot_installed == Some(true) {
+                let unlocking = raw.passphrase.is_some() || raw.pin.is_some();
+                if unlocking || raw.ssh_key.is_some() || raw.refused.is_some() {
+                    return Err("a peer's installed system boots with its TPM, so \
+                                `boot_installed` with `on` takes nothing else"
+                        .into());
+                }
+                return Ok(Self::BootInstalledOn { peer });
+            }
             if (raw.run.is_none() && raw.until.is_none()) || raw.run_as.is_some() {
                 return Err("only a `run` or `until` step, without `run_as`, can say `on`".into());
             }
@@ -603,7 +639,14 @@ impl VmRun<'_> {
     /// Builds and boots the scenario's peers, each in a run directory of its own inside this one.
     fn start_peers(&self, firmware: &FirmwarePaths) -> Result<Vec<PeerVm>, String> {
         let mut peers = Vec::new();
+        // Peers with one configuration share one image: building it again would make a new one
+        // under the overlays of those already running, which then break on their next boot.
+        let mut images = BTreeMap::from([(self.spec.config.clone(), self.image.to_path_buf())]);
         for (n, peer) in self.spec.peers.iter().enumerate() {
+            if !images.contains_key(&peer.config) {
+                let image = build_config_image(self.host, &peer.config)?;
+                images.insert(peer.config.clone(), image);
+            }
             let spec = VmSpec {
                 config: peer.config.clone(),
                 firmware: self.spec.firmware,
@@ -611,7 +654,7 @@ impl VmRun<'_> {
                 wait_for: Vec::new(),
                 expect: Vec::new(),
                 steps: Vec::new(),
-                blank_disks: Vec::new(),
+                blank_disks: peer.blank_disks.clone(),
                 emulated: Vec::new(),
                 cache: false,
                 builder: false,
@@ -622,7 +665,7 @@ impl VmRun<'_> {
             };
             let vm = OwnedVm {
                 spec,
-                image: build_config_image(self.host, &peer.config)?,
+                image: images[&peer.config].clone(),
                 dir: self.dir.join(PEERS).join(&peer.name),
             };
             let cid = pick_cid();
@@ -639,7 +682,8 @@ impl VmRun<'_> {
                 vm,
                 cid,
                 qemu,
-                _swtpm: swtpm,
+                lan,
+                swtpm,
                 agent: None,
             });
         }
@@ -652,7 +696,7 @@ impl VmRun<'_> {
             .append(true)
             .open(self.dir.join("qemu.log"))
             .map_err(io_err("qemu.log"))?;
-        let qemu = Command::new("qemu-system-x86_64")
+        let qemu = dies_with_us("qemu-system-x86_64")
             .args(&args.argv)
             .current_dir(self.dir)
             .stdin(Stdio::null())
@@ -709,7 +753,7 @@ impl VmRun<'_> {
 
     fn start_swtpm(&self) -> Result<KillOnDrop, String> {
         fs::create_dir_all(self.dir.join("tpm")).map_err(io_err("the TPM state directory"))?;
-        let child = Command::new("swtpm")
+        let child = dies_with_us("swtpm")
             .args(swtpm_args())
             .current_dir(self.dir)
             .stdin(Stdio::null())
@@ -1118,14 +1162,48 @@ fn lan_nic(n: usize) -> [String; 2] {
     ]
 }
 
+/// A command for `program` that the kernel kills when the process starting it ends, however it
+/// ends, so a run that's stopped leaves no VM behind. `setpriv` asks for that where it's found.
+fn dies_with_us(program: &str) -> Command {
+    let setpriv = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("setpriv"))
+            .find(|candidate| candidate.is_file())
+    });
+    match setpriv {
+        Some(setpriv) => {
+            let mut command = Command::new(setpriv);
+            command.args(["--pdeathsig", "KILL", "--", program]);
+            command
+        }
+        None => Command::new(program),
+    }
+}
+
+/// QEMU's arguments that add `options` to the kernel's command line of a system booted through
+/// systemd's stub, which takes them from the firmware's SMBIOS strings unless Secure Boot is on.
+fn kernel_options(options: &str) -> Vec<String> {
+    if options.is_empty() {
+        return Vec::new();
+    }
+    // A comma ends a QEMU option's value unless it's doubled.
+    let value = options.replace(',', ",,");
+    vec![
+        "-smbios".into(),
+        format!("type=11,value=io.systemd.stub.kernel-cmdline-extra={value}"),
+    ]
+}
+
 /// One of a scenario's peers as it runs.
 struct PeerVm {
     name: String,
     vm: OwnedVm,
     cid: u32,
     qemu: KillOnDrop,
+    /// Its NIC on the scenario's network, which it keeps across boots.
+    lan: Vec<String>,
     /// The peer's TPM, which goes with it.
-    _swtpm: Option<KillOnDrop>,
+    swtpm: Option<KillOnDrop>,
     agent: Option<Client<VsockStream>>,
 }
 
@@ -1159,6 +1237,70 @@ impl PeerVm {
         let what = format!("{}'s multi-user.target", self.name);
         wait_for_active(self.agent.insert(agent), up, &what, deadline)
     }
+
+    /// Powers it off as someone at it would, so its disks are left whole for the next boot, and
+    /// stops QEMU when that takes longer than two minutes.
+    fn power_off(&mut self, deadline: Instant) {
+        if let Some(mut agent) = self.agent.take() {
+            let off = argv(&["systemctl", "poweroff", "--no-block"]);
+            let _ = run_shell(&mut agent, off, deadline);
+            self.wait_exit(Duration::from_secs(120));
+        }
+        // QEMU ends on SIGTERM as it would on power-off, writing out the disk image's tables it
+        // holds in memory; killed outright, it loses them and the next boot finds the disk broken.
+        if matches!(self.qemu.0.try_wait(), Ok(None)) {
+            let pid = self.qemu.0.id().to_string();
+            let _ = Command::new("kill").args(["-TERM", &pid]).status();
+            self.wait_exit(Duration::from_secs(30));
+        }
+        let _ = self.qemu.0.kill();
+        let _ = self.qemu.0.wait();
+    }
+
+    /// Waits up to `limit` for QEMU to end.
+    fn wait_exit(&mut self, limit: Duration) {
+        let until = Instant::now() + limit;
+        while Instant::now() < until && matches!(self.qemu.0.try_wait(), Ok(None)) {
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    /// Stops it and boots it again as `boot` says, with `extra` QEMU arguments, and reaches its
+    /// agent once its system is up.
+    fn restart(
+        &mut self,
+        host: Host<'_>,
+        firmware: &FirmwarePaths,
+        boot: Boot,
+        extra: &[String],
+        deadline: Instant,
+    ) -> Result<(), String> {
+        self.power_off(deadline);
+        // The boot before keeps its console, beside the next one's.
+        let dir = &self.vm.dir;
+        let _ = fs::rename(dir.join("console.log"), dir.join("console-before.log"));
+        let run = self.vm.run(host);
+        // QEMU tells the TPM to shut down as it powers off cleanly, which ends swtpm; its state
+        // stays in the peer's directory for the next one.
+        if let Some(swtpm) = &mut self.swtpm
+            && !matches!(swtpm.0.try_wait(), Ok(None))
+        {
+            *swtpm = run.start_swtpm()?;
+        }
+        let mut args = run.qemu_args(boot, firmware, pick_cid(), &self.lan)?;
+        args.argv.extend_from_slice(extra);
+        self.qemu = run.spawn(&args)?;
+        self.cid = args.cid;
+        self.connect(host, deadline)
+    }
+}
+
+/// The one of `peers` called `name`.
+fn peer_named<'a>(peers: &'a mut [PeerVm], name: &str) -> Result<&'a mut PeerVm, String> {
+    peers
+        .iter_mut()
+        .find(|peer| peer.name == name)
+        .ok_or_else(|| format!("there's no peer called `{name}`"))
 }
 
 impl VmRun<'_> {
@@ -1262,6 +1404,30 @@ impl VmRun<'_> {
                     if boot_id(agent, deadline)? != booted {
                         return Err("the VM rebooted".into());
                     }
+                }
+                Step::BootPeer {
+                    peer: name,
+                    kernel_options_from,
+                } => {
+                    let extra = match kernel_options_from {
+                        Some(file) => {
+                            let (code, stdout, stderr) =
+                                run_shell(agent, argv(&["cat", file]), deadline)?;
+                            if code != Some(0) {
+                                return Err(format!("reading {file}{}", said(&stdout, &stderr)));
+                            }
+                            kernel_options(stdout.trim())
+                        }
+                        None => Vec::new(),
+                    };
+                    peer_named(peers, name)?
+                        .restart(self.host, firmware, Boot::Image, &extra, deadline)
+                        .map_err(|e| format!("booting {name} again: {e}"))?;
+                }
+                Step::BootInstalledOn { peer: name } => {
+                    peer_named(peers, name)?
+                        .restart(self.host, firmware, Boot::Installed, &[], deadline)
+                        .map_err(|e| format!("booting {name}'s installed system: {e}"))?;
                 }
                 Step::PowersOff => loop {
                     match qemu.0.try_wait() {
@@ -1581,18 +1747,36 @@ impl VmRun<'_> {
             .ok_or("a configuration needs a name")?;
         let shared = std::path::absolute(self.dir.join(SHARE).join("configs").join(name))
             .map_err(io_err("the shared configuration"))?;
-        let system = shared.join("system.toml");
-        let text = fs::read_to_string(&system).map_err(io_err("the shared configuration"))?;
         let table = &crate::served::cache(self.host)?.table;
-        fs::write(&system, format!("{text}\n{table}"))
-            .map_err(io_err("the shared configuration"))?;
+        let roles = roles_of(&shared)?;
+        // Each role is a starting file, as `system.toml` is for a configuration without them, with
+        // the arguments that build it.
+        let starts: Vec<(PathBuf, Vec<&str>)> = if roles.is_empty() {
+            vec![(shared.join("system.toml"), Vec::new())]
+        } else {
+            let dir = shared.join("roles");
+            roles
+                .iter()
+                .map(|role| (dir.join(format!("{role}.toml")), vec!["--role", role]))
+                .collect()
+        };
+        for (start, _) in &starts {
+            let text = fs::read_to_string(start).map_err(io_err("the shared configuration"))?;
+            fs::write(start, format!("{text}\n{table}"))
+                .map_err(io_err("the shared configuration"))?;
+        }
         // Locked as a repository is before it's pushed, since a configuration read from a URL is
         // read as it is.
         let shared = shared.display().to_string();
         self.host.wrath(&["check", "--config", &shared])?;
-        self.host.wrath(&["build", "--config", &shared, "--test"])?;
-        // And as a generation, as `apply --host` from the guest builds one for another machine.
-        self.host.wrath(&["build", "--config", &shared])?;
+        for (_, role) in starts {
+            let mut words = vec!["build", "--config", &shared];
+            words.extend(role);
+            self.host.wrath(&[words.as_slice(), &["--test"]].concat())?;
+            // And as a generation, as `apply --host` or `install --host` from the guest builds
+            // one for another machine.
+            self.host.wrath(&words)?;
+        }
         crate::served::push(self.host)
     }
 
@@ -1864,6 +2048,24 @@ impl Host<'_> {
     pub(crate) fn wrath(&self, args: &[&str]) -> Result<String, String> {
         host_command(&mut self.command(args))
     }
+}
+
+/// The roles of the configuration at `dir`, by name: its `roles/*.toml`, sorted.
+fn roles_of(dir: &Path) -> Result<Vec<String>, String> {
+    let Ok(entries) = fs::read_dir(dir.join("roles")) else {
+        return Ok(Vec::new());
+    };
+    let mut roles = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(io_err("the configuration's roles"))?.path();
+        if path.extension().is_some_and(|e| e == "toml")
+            && let Some(name) = path.file_stem()
+        {
+            roles.push(name.to_string_lossy().into_owned());
+        }
+    }
+    roles.sort();
+    Ok(roles)
 }
 
 /// Copies the directory `from` to `to`, files and subdirectories.
@@ -2260,6 +2462,48 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_boots_again_with_kernel_options_and_boots_what_it_installed() {
+        let peers = "peers = [{ name = \"n1\", config = \"b\", blank_disks = [\"8G\"] }]\n";
+        let parsed = spec(&format!(
+            "config = \"a\"\n{peers}steps = [\
+             {{ boot_peer = \"n1\", kernel_options_from = \"/tmp/options\" }}, \
+             {{ on = \"n1\", boot_installed = true }}]\n"
+        ))
+        .unwrap();
+        assert_eq!(parsed.peers[0].blank_disks, ["8G"]);
+        assert_eq!(
+            parsed.steps,
+            [
+                Step::BootPeer {
+                    peer: "n1".into(),
+                    kernel_options_from: Some("/tmp/options".into()),
+                },
+                Step::BootInstalledOn { peer: "n1".into() },
+            ]
+        );
+        let unknown = spec("config = \"a\"\nsteps = [{ boot_peer = \"n2\" }]\n").unwrap_err();
+        assert!(unknown.to_string().contains("none of `peers`"), "{unknown}");
+        let unlocked = spec(&format!(
+            "config = \"a\"\n{peers}steps = [{{ on = \"n1\", boot_installed = true, \
+             passphrase = \"x\" }}]\n"
+        ))
+        .unwrap_err();
+        assert!(unlocked.to_string().contains("with its TPM"), "{unlocked}");
+    }
+
+    #[test]
+    fn kernel_options_reach_the_stub_with_commas_doubled() {
+        assert!(kernel_options("").is_empty());
+        assert_eq!(
+            kernel_options("starmole.invite=a,b"),
+            [
+                "-smbios",
+                "type=11,value=io.systemd.stub.kernel-cmdline-extra=starmole.invite=a,,b"
+            ]
+        );
+    }
+
+    #[test]
     fn firmware_is_found_in_the_first_data_dir_that_has_it() {
         let dir = tempfile::tempdir().unwrap();
         let (empty, first, second) = (
@@ -2510,7 +2754,8 @@ mod tests {
             [Peer {
                 name: "server".into(),
                 config: "b".into(),
-                tpm: false
+                tpm: false,
+                blank_disks: Vec::new(),
             }]
         );
         let expect = |run: &str| Expect {
