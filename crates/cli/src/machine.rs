@@ -12,6 +12,7 @@ const ROLE: &str = "role";
 const NAME: &str = "name";
 const HARDWARE: &str = wrath_eval::HARDWARE;
 const UUID: &str = wrath_eval::UUID;
+const TPM: &str = wrath_eval::TPM;
 const DISKS: &str = "disks";
 
 /// What a machine was given: `role = "worker"`, `name = "w-03"`, `hardware = "server"`, values
@@ -129,6 +130,8 @@ pub(crate) struct Listed {
     pub hardware: Option<String>,
     /// The firmware UUID of the hardware it was accepted on.
     pub uuid: Option<String>,
+    /// The digest of the endorsement key of the TPM it was accepted with.
+    pub tpm: Option<String>,
     pub values: BTreeMap<String, String>,
 }
 
@@ -141,6 +144,7 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
     let mut values = BTreeMap::new();
     let mut role = None;
     let mut uuid = None;
+    let mut tpm = None;
     let mut hardware = None;
     for (key, item) in entry.iter() {
         let value = item.as_str()?.to_owned();
@@ -148,6 +152,7 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
             ROLE => role = Some(value),
             HARDWARE => hardware = Some(value),
             UUID => uuid = Some(value),
+            TPM => tpm = Some(value),
             _ => {
                 values.insert(key.to_owned(), value);
             }
@@ -158,6 +163,7 @@ pub(crate) fn listed(config: &Path, name: &str) -> Option<Listed> {
         role: role?,
         hardware,
         uuid,
+        tpm,
         values,
     })
 }
@@ -321,6 +327,7 @@ mod tests {
             role: role.into(),
             hardware: None,
             uuid: None,
+            tpm: None,
             values: BTreeMap::from([("zone".into(), zone.into())]),
         }
     }

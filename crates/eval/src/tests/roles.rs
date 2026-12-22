@@ -117,7 +117,8 @@ fn with_machines(machines: &str) -> Vec<(&str, &str)> {
 #[test]
 fn machines_are_listed_with_their_role_and_values() {
     let files = with_machines(
-        "w-01 = { role = \"worker\", zone = \"eu-north-1a\", uuid = \"4c4c4544-0042\" }\n\
+        "w-01 = { role = \"worker\", zone = \"eu-north-1a\", uuid = \"4c4c4544-0042\",\
+         tpm = \"sha256:9f2c1e8a8b4d7c6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e\" }\n\
          w-gpu-01 = { role = \"gpu-worker\", zone = \"eu-north-1b\" }\n",
     );
     let evaluation = eval_role(&files, &[], Some("worker")).unwrap();
@@ -221,4 +222,18 @@ fn error_a_uuid_that_isnt_a_string() {
         "{error}"
     );
     assert!(!error.contains("machine value `uuid`"), "{error}");
+}
+
+#[test]
+fn error_a_tpm_that_isnt_a_digest() {
+    for tpm in ["4", "\"9f2c\"", "\"sha256:xyz\""] {
+        let machines = format!("w-01 = {{ role = \"worker\", zone = \"a\", tpm = {tpm} }}\n");
+        let files = with_machines(&machines);
+        let error = err(&files, Some("worker"));
+        assert!(
+            error.contains("error: a machine's tpm is its TPM's digest"),
+            "{error}"
+        );
+        assert!(!error.contains("machine value `tpm`"), "{error}");
+    }
 }

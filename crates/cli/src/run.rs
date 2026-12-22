@@ -36,6 +36,15 @@ pub fn program(model: &Model, package: &str) -> Result<Command, String> {
     Ok(environment.command(&environment.bin().join(program)))
 }
 
+/// `package`'s program `program`, for a package with several.
+pub fn program_of(model: &Model, package: &str, program: &str) -> Result<Command, String> {
+    let environment = Environment::build(model, &[package.to_owned()], None)?;
+    if !environment.programs().iter().any(|name| name == program) {
+        return Err(format!("`{package}` has no program `{program}`"));
+    }
+    Ok(environment.command(&environment.bin().join(program)))
+}
+
 /// Where `program` is on the `PATH`, when it's there.
 pub fn installed(program: &str) -> Option<PathBuf> {
     inherited_path()

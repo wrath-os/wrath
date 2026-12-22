@@ -17,8 +17,11 @@ const ROLE: &str = "role";
 /// The hardware it was accepted on, as its firmware names it, for telling it apart from other
 /// machines when it boots an installer.
 pub const UUID: &str = "uuid";
+/// The TPM it was accepted with, as `sha256:` and the digest of its endorsement key, which
+/// `wrath machines pending` proves a machine still has.
+pub const TPM: &str = "tpm";
 /// Keys of a machine that aren't values it's given.
-const NOT_VALUES: [&str; 3] = [ROLE, HARDWARE, UUID];
+const NOT_VALUES: [&str; 4] = [ROLE, HARDWARE, UUID, TPM];
 
 /// A machine named in `machines.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +151,16 @@ impl Check<'_> {
                     "expected its firmware's UUID, as `wrath machines accept` writes it",
                 ));
         }
+        if let Some(tpm) = entry.get(TPM)
+            && !matches!(tpm.get_ref(), DeValue::String(digest) if is_digest(digest))
+        {
+            self.diagnostics.push(
+                Diagnostic::error("a machine's tpm is its TPM's digest").label(
+                    self.span(tpm),
+                    "expected `sha256:` and 64 hex digits, as `wrath machines accept` writes it",
+                ),
+            );
+        }
         let mut values = BTreeMap::new();
         for (key, value) in entry
             .iter()
@@ -207,4 +220,11 @@ impl Check<'_> {
             }
         }
     }
+}
+
+/// Whether `text` is a digest as `tpm` holds it: `sha256:` and 64 lowercase hex digits.
+pub fn is_digest(text: &str) -> bool {
+    text.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }

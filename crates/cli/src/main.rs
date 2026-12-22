@@ -24,6 +24,7 @@ mod agent;
 mod answers;
 mod apply_lock;
 mod apply_record;
+mod attest;
 mod base;
 mod boot_failed;
 mod boot_trial;
@@ -1037,6 +1038,10 @@ fn run() -> ExitCode {
         .set(root.to_path_buf())
         .expect("the repository is set once");
     let config = || config_dir(cli.config.as_deref());
+    // tpm2-tools' `tpm2`, for proving a machine's TPM: installed, or built from the recipes.
+    let tpm2 = || {
+        attest::tpm2(|| package_context(cli.config.as_deref(), &modules).map(|(model, _)| model))
+    };
     // Commands that switch the machine, which a project has nothing to do with.
     let machine = || config().and_then(|config| refuse_project(&config).map(|()| config));
     // A home has its own generations, so the verbs about them act on its.
@@ -1420,7 +1425,7 @@ fn run() -> ExitCode {
             // role given there.
             let name = match name {
                 Some(name) => Some(name),
-                None => machines::listed_by_uuid(&config, &remote)?,
+                None => machines::listed_for(&config, &remote, &tpm2)?,
             };
             let listed = name
                 .as_deref()
@@ -1519,11 +1524,19 @@ fn run() -> ExitCode {
             )
         }),
         Command::Machines { command } => config().and_then(|config| match command {
-            MachinesCommand::Pending => machines::pending(&config),
+            MachinesCommand::Pending => machines::pending(&config, &tpm2),
             MachinesCommand::Accept { machine, name } => {
                 let roles: Vec<String> = all_roles(&config)?.into_iter().flatten().collect();
                 let hardware = HARDWARE.get().and_then(Option::as_deref);
-                machines::accept(&config, &machine, &name, given_role(), hardware, &roles)
+                machines::accept(
+                    &config,
+                    &machine,
+                    &name,
+                    given_role(),
+                    hardware,
+                    &roles,
+                    &tpm2,
+                )
             }
             MachinesCommand::Remove {
                 name,

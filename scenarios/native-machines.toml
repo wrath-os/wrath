@@ -5,7 +5,7 @@ notes = "Two VMs on a link of their own. home holds the network key, made for te
 config = "scenarios/fixtures/native-starmole-join-home"
 store = "wrath"
 wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
-peers = [{ name = "stick", config = "scenarios/fixtures/native-machines-stick" }]
+peers = [{ name = "stick", config = "scenarios/fixtures/native-machines-stick", tpm = true }]
 steps = [
   { run = '''
 k=/run/wrath-share/configs/native-starmole-join-home/test-keys
@@ -47,8 +47,12 @@ mount --bind /run/cmdline /proc/cmdline && systemctl start --no-block starmole-j
 n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1)
 wrath -C /tmp/fleet machines accept $n --as n1 2>&1 && cat /tmp/fleet/machines.toml
 ''', stdout_contains = "n1 = { role = \"server\"" },
-  # Its UUID is listed now, so it looks like n1.
-  { run = "grep -q uuid /tmp/fleet/machines.toml && wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "looks like n1" },
+  # Accepting it recorded its TPM, which it proved it has, so it is n1.
+  { run = "grep -q 'tpm = \"sha256:' /tmp/fleet/machines.toml && wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = ", is n1" },
+  # With another TPM recorded, its UUID alone doesn't make it n1.
+  { run = "sed -i 's/tpm = \"sha256:[0-9a-f]*\"/tpm = \"sha256:0000000000000000000000000000000000000000000000000000000000000000\"/' /tmp/fleet/machines.toml && wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "has n1's UUID but another TPM" },
+  # Without one, it looks like n1 by its UUID.
+  { run = "sed -i 's/, tpm = \"sha256:[0-9]*\"//' /tmp/fleet/machines.toml && wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "looks like n1" },
   # Accepting it again, under another name, says which machine has its UUID.
   { run = "n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1); wrath -C /tmp/fleet machines accept $n --as n2 2>&1", exit = 1, stdout_contains = "which `machines.toml` gives n1" },
   # starmole knows no n1 to revoke, so the entry stays, until the key is left alone.

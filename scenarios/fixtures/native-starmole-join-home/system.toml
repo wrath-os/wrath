@@ -2,6 +2,8 @@
 # person would. The keys here were made for tests only; the scenario puts them in place, so the
 # network's id and this machine's node id are known in the other machine's configuration.
 include = ["../native-cluster-join/ssh.toml"]
+# tpm2-tools, which `wrath machines` challenges a pending machine's TPM with.
+packages = ["tpm2-tools"]
 
 [system]
 hostname = "home"

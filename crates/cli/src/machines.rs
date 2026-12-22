@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use wrath_build::whole;
 
+use crate::attest::{self, Seen, Tpm2};
 use crate::host::Remote;
 use crate::machine::{self, Listed};
 use crate::reset::{Kind, Request};
@@ -24,8 +25,8 @@ const PENDING: &str = "pending-";
 const PENDING_TAG: &str = "pending";
 
 /// Lists the pending machines the local starmole knows, each with its hardware in a line and the
-/// machine in `machines.toml` it looks like, when its UUID is listed there.
-pub fn pending(config: &Path) -> Result<ExitCode, String> {
+/// machine in `machines.toml` it is: proved by its TPM, or only looking like it by its UUID.
+pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
     let starmole = crate::host::starmole();
     let status = wrath_build::process::output(
         Command::new(&starmole[0])
@@ -49,16 +50,15 @@ pub fn pending(config: &Path) -> Result<ExitCode, String> {
         let seen = seen.map_or("never seen".to_owned(), |seen| {
             format!("seen {} ago", ago(now.saturating_sub(seen)))
         });
-        let what = match Remote::through_starmole(&name).and_then(|remote| remote.hardware()) {
-            Ok(hardware) => {
-                let looks = uuid(&hardware)
-                    .and_then(|uuid| listed_as(&listed, uuid))
-                    .map(|name| format!(", looks like {name}"))
-                    .unwrap_or_default();
-                format!("{}{looks}", describe(&hardware))
-            }
-            Err(why) => format!("no facts: {why}"),
-        };
+        let what = Remote::through_starmole(&name).and_then(|remote| {
+            let hardware = remote.hardware()?;
+            let seen = match attest::which(&listed, &remote, &hardware, tpm2)? {
+                Seen::Unknown => String::new(),
+                seen => format!(", {seen}"),
+            };
+            Ok(format!("{}{seen}", describe(&hardware)))
+        });
+        let what = what.unwrap_or_else(|why| format!("no facts: {why}"));
         println!("{name}  {seen}  {what}");
     }
     Ok(ExitCode::SUCCESS)
@@ -66,7 +66,8 @@ pub fn pending(config: &Path) -> Result<ExitCode, String> {
 
 /// Gives the machine reached as `host` the name `name` in `machines.toml`, with `role` (needed
 /// when the configuration has several), `hardware` when given, and the firmware UUID its agent
-/// reports. Nothing changes in the network: installing it is what makes its key one to trust.
+/// reports, with its TPM's endorsement key once it proves it has that TPM. Nothing changes in
+/// the network: installing it is what makes its key one to trust.
 pub fn accept(
     config: &Path,
     host: &str,
@@ -74,6 +75,7 @@ pub fn accept(
     role: Option<&str>,
     hardware: Option<&str>,
     roles: &[String],
+    tpm2: Tpm2,
 ) -> Result<ExitCode, String> {
     let role = match (role, roles) {
         (Some(role), _) if roles.iter().any(|known| known == role) => role,
@@ -101,12 +103,32 @@ pub fn accept(
     let uuid = uuid(&facts);
     let listed = machine::all_listed(config);
     if let Some(uuid) = uuid
-        && let Some(other) = listed_as(&listed, uuid).filter(|other| *other != name)
+        && let Some(other) = listed_as(&listed, uuid)
+            .map(|other| other.name.as_str())
+            .filter(|other| *other != name)
     {
         return Err(format!(
             "{host} has the UUID {uuid}, which `machines.toml` gives {other}; remove {other} \
              first with `wrath machines remove {other}` if it's the same machine"
         ));
+    }
+    let claim = attest::claim(&remote);
+    if let Some(claim) = &claim {
+        if let Some(other) = listed
+            .iter()
+            .find(|l| l.name != name && l.tpm.as_deref() == Some(claim.digest.as_str()))
+        {
+            return Err(format!(
+                "{host} has the TPM `machines.toml` gives {other}; remove {other} first with \
+                 `wrath machines remove {other}` if it's the same machine",
+                other = other.name
+            ));
+        }
+        if !attest::proves(&remote, claim, tpm2)? {
+            return Err(format!(
+                "{host} reports a TPM it couldn't prove it has; nothing was written"
+            ));
+        }
     }
     let file = config.join(MACHINES);
     let text = match std::fs::read_to_string(&file) {
@@ -119,6 +141,7 @@ pub fn accept(
         role,
         hardware,
         uuid,
+        tpm: claim.as_ref().map(|claim| claim.digest.as_str()),
     };
     let text = with_entry(&text, &entry)?;
     whole::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -127,6 +150,9 @@ pub fn accept(
         file.display(),
         describe(&facts)
     );
+    if claim.is_some() {
+        println!("it proved it has the TPM it reports, which `machines pending` knows it by");
+    }
     if uuid.is_none() {
         println!("its firmware gives no UUID, so `install --host` needs `--name {name}`");
     }
@@ -294,14 +320,19 @@ pub fn reach(host: &str) -> Result<Remote, String> {
     }
 }
 
-/// The machine `machines.toml` in `config` lists with the firmware UUID `remote` reports, when
-/// there is one.
-pub fn listed_by_uuid(config: &Path, remote: &Remote) -> Result<Option<String>, String> {
+/// The machine `machines.toml` in `config` lists that `remote` is: the one whose TPM it proves it
+/// has, or else the one with the firmware UUID it reports. A machine that claims a listed TPM and
+/// can't prove it, or has a listed UUID with another TPM, is refused.
+pub fn listed_for(config: &Path, remote: &Remote, tpm2: Tpm2) -> Result<Option<String>, String> {
     let hardware = remote.hardware()?;
     let listed = machine::all_listed(config);
-    Ok(uuid(&hardware)
-        .and_then(|uuid| listed_as(&listed, uuid))
-        .map(str::to_owned))
+    match attest::which(&listed, remote, &hardware, tpm2)? {
+        Seen::Is(name) | Seen::LooksLike(name) => Ok(Some(name.to_owned())),
+        Seen::Unknown => Ok(None),
+        seen => Err(format!(
+            "the machine {seen}; nothing was installed, and `--name` installs it anyway"
+        )),
+    }
 }
 
 /// The machines `starmole status --json` lists as pending, each with when it was last seen: named
@@ -340,17 +371,14 @@ pub(crate) fn uuid(hardware: &Value) -> Option<&str> {
     })
 }
 
-/// The machine `machines.toml` gives `uuid`, by name.
-fn listed_as<'a>(listed: &'a [Listed], uuid: &str) -> Option<&'a str> {
-    listed
-        .iter()
-        .find(|listed| {
-            listed
-                .uuid
-                .as_deref()
-                .is_some_and(|known| known.eq_ignore_ascii_case(uuid))
-        })
-        .map(|listed| listed.name.as_str())
+/// The machine `machines.toml` gives `uuid`.
+pub(crate) fn listed_as<'a>(listed: &'a [Listed], uuid: &str) -> Option<&'a Listed> {
+    listed.iter().find(|listed| {
+        listed
+            .uuid
+            .as_deref()
+            .is_some_and(|known| known.eq_ignore_ascii_case(uuid))
+    })
 }
 
 /// What a hardware inventory says the machine is, in a few words.
@@ -388,6 +416,7 @@ struct Entry<'a> {
     role: &'a str,
     hardware: Option<&'a str>,
     uuid: Option<&'a str>,
+    tpm: Option<&'a str>,
 }
 
 /// `text`, a `machines.toml`, with `entry` added, keeping everything else as it's written.
@@ -408,6 +437,9 @@ fn with_entry(text: &str, entry: &Entry) -> Result<String, String> {
     }
     if let Some(uuid) = entry.uuid {
         table.insert(wrath_eval::UUID, uuid.into());
+    }
+    if let Some(tpm) = entry.tpm {
+        table.insert(wrath_eval::TPM, tpm.into());
     }
     doc.insert(entry.name, toml_edit::value(table));
     Ok(doc.to_string())
@@ -484,11 +516,15 @@ mod tests {
             role: "worker".into(),
             hardware: None,
             uuid: uuid.map(str::to_owned),
+            tpm: None,
             values: Default::default(),
         };
         let listed = [listed("n1", None), listed("n2", Some("4c4c4544-0042"))];
-        assert_eq!(listed_as(&listed, uuid(&hardware).unwrap()), Some("n2"));
-        assert_eq!(listed_as(&listed, "other"), None);
+        assert_eq!(
+            listed_as(&listed, uuid(&hardware).unwrap()).map(|l| l.name.as_str()),
+            Some("n2")
+        );
+        assert!(listed_as(&listed, "other").is_none());
     }
 
     #[test]
@@ -499,11 +535,13 @@ mod tests {
             role: "worker",
             hardware: Some("server"),
             uuid: Some("4c4c4544-0042"),
+            tpm: Some("sha256:9f"),
         };
         assert_eq!(
             with_entry(text, &entry).unwrap(),
             "# The lab.\nn1 = { role = \"control-plane\" }\n\
-             n2 = { role = \"worker\", hardware = \"server\", uuid = \"4c4c4544-0042\" }\n"
+             n2 = { role = \"worker\", hardware = \"server\", uuid = \"4c4c4544-0042\", \
+             tpm = \"sha256:9f\" }\n"
         );
         let taken = Entry {
             name: "n1",

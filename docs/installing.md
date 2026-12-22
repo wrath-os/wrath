@@ -369,11 +369,14 @@ $ wrath machines accept pending-3f9a12bc04 --as n1 --role control-plane
 $ wrath install --host pending-3f9a12bc04 --join invite.txt
 ```
 
-`accept` writes `n1 = { role = "control-plane", uuid = "..." }` in `machines.toml`, the firmware
-UUID it was accepted on, for you to commit. `install --host` finds the entry by that UUID, so it
-needs no `--name`, and a pending machine whose UUID is listed shows as "looks like n1". A UUID is
-easy to copy, so it only matches machines; it proves nothing. `wrath machines remove n1` revokes
-n1's starmole key and takes its entry out.
+`accept` writes `n1 = { role = "control-plane", uuid = "...", tpm = "sha256:..." }` in
+`machines.toml` for you to commit: the firmware UUID it was accepted on, and the digest of its
+TPM's endorsement key. A UUID is easy to copy, so it only matches machines and proves nothing. The
+TPM is checked: `accept` and `machines pending` send a challenge only that TPM can open, made with
+tpm2-tools. A pending machine that opens it shows as "is n1", one with only a listed UUID as
+"looks like n1", and one that claims n1's TPM and fails as "claims n1's TPM but failed the
+challenge". `install --host` finds the entry the same way, so it needs no `--name`, and refuses a
+machine that fails. `wrath machines remove n1` revokes n1's starmole key and takes its entry out.
 
 ### Resetting a machine
 

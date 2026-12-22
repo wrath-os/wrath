@@ -202,7 +202,8 @@ the system is built where the command runs and sent with the machine's keys, dec
 the live system lays out its disks (0070). A fleet's machines start pending: an installer joins
 starmole with an enrolment invite as `pending-ID`. `wrath machines pending` lists them with
 their hardware, `wrath machines accept pending-ID --as NAME --role ROLE` writes the machine's
-entry in `machines.toml` with its firmware UUID, by which `install --host` then finds it, and
+entry in `machines.toml` with its firmware UUID and the digest of its TPM's endorsement key, once
+it proves it has that TPM, by which `machines pending` and `install --host` then know it, and
 `wrath machines remove NAME` revokes its starmole key and takes the entry out. `wrath machines
 reset NAME` has a machine with a base partition erase its data disks through base, with a
 request signed by a key it lists in `updates.signed_by`, and come back pending for `install

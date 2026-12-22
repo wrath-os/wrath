@@ -45,6 +45,7 @@ const ALLOW_FILE: &str = "etc/wrath/agent.json";
 /// The verbs that only read.
 const READING: &[&str] = &[
     "facts",
+    "attest",
     "status",
     "plan",
     "logs",
@@ -68,10 +69,13 @@ pub const RESET_TAKEN: &str = "taken";
 /// The verbs the grant `install` gives besides itself: a live machine is sent what it installs.
 const INSTALLING: &[&str] = &["have", "send"];
 
-/// What a rule names to allow `verb`.
+/// What a rule names to allow `verb`. `attest` proves the TPM whose endorsement key `facts`
+/// shows, so whoever may read the one may ask for the other.
 fn grant(verb: &str) -> &str {
     if PUSHING.contains(&verb) {
         "push"
+    } else if verb == "attest" {
+        "facts"
     } else {
         verb
     }
@@ -523,6 +527,10 @@ impl Agent {
                 out.data(self.facts());
                 Ok(0)
             }
+            "attest" => self.attest(request).map(|answer| {
+                out.data(answer);
+                0
+            }),
             "status" => Ok(out.run(self.wrath().args(["status", "--json"]))),
             "have" => self.have(request).map(|missing| {
                 out.data(json!({ "missing": missing }));
@@ -778,6 +786,27 @@ impl Agent {
             "--no-block",
             &format!("--boot-loader-entry={}", crate::base::ENTRY_NAME),
         ])))
+    }
+
+    /// What proves the machine's TPM: with no `credential`, its endorsement key and the name of
+    /// the attestation key a challenge is bound to; with one, the secret it holds, which only
+    /// this TPM can open.
+    fn attest(&self, request: &Value) -> Result<Value, String> {
+        use base64::Engine;
+        let tpm2 = self.path("/run/system/bin/tpm2");
+        let device = self.path("/dev/tpmrm0");
+        if device.exists() && !tpm2.exists() {
+            return Err("this machine has a TPM, and no tpm2-tools to prove it with".into());
+        }
+        match request["credential"].as_str() {
+            None => crate::attest::keys(&tpm2, &device),
+            Some(text) => {
+                let credential = base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .map_err(|e| format!("the credential isn't base64: {e}"))?;
+                crate::attest::activate(&tpm2, &credential)
+            }
+        }
     }
 
     /// The name of `path` in the store, when it's a path there.
@@ -1923,7 +1952,7 @@ pub(crate) mod tests {
         assert_eq!(
             said,
             [Said::Data(
-                json!({ "protocol": PROTOCOL, "format": 1, "verbs": ["facts", "status"] })
+                json!({ "protocol": PROTOCOL, "format": 1, "verbs": ["facts", "attest", "status"] })
             )]
         );
 
@@ -1965,6 +1994,31 @@ pub(crate) mod tests {
                 "{verb}"
             );
         }
+    }
+
+    #[test]
+    fn whoever_may_read_facts_may_ask_the_tpm_to_prove_itself() {
+        let root = machine();
+        allow(
+            root.path(),
+            json!([{ "from": "group:ops", "verbs": ["facts"] }]),
+        );
+        let mut ops = connect(root.path(), Opened::Starmole, laptop(&[], &["ops"]));
+        let (said, ended) = call(&mut ops, json!({ "verb": "attest" }));
+        assert_eq!(ended.exit, 0, "{:?}", ended.error);
+        assert_eq!(said, [Said::Data(json!({ "tpm": false }))]);
+
+        fs::create_dir_all(root.path().join("dev")).unwrap();
+        fs::write(root.path().join("dev/tpmrm0"), "").unwrap();
+        let (_, ended) = call(&mut ops, json!({ "verb": "attest" }));
+        assert_eq!(
+            ended.error.as_deref(),
+            Some("this machine has a TPM, and no tpm2-tools to prove it with")
+        );
+
+        let mut dev = connect(root.path(), Opened::Starmole, laptop(&[], &["dev"]));
+        let (_, ended) = call(&mut dev, json!({ "verb": "attest" }));
+        assert!(ended.error.unwrap().contains("verbs = [\"facts\"]"));
     }
 
     #[test]

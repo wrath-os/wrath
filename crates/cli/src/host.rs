@@ -427,6 +427,19 @@ impl Remote {
             .collect())
     }
 
+    /// What the machine's agent answers to `attest`: without `credential`, what it claims of its
+    /// TPM; with one, the secret it opened.
+    pub fn attest(&self, credential: Option<&[u8]>) -> Result<Value, String> {
+        let mut request = json!({ "verb": "attest" });
+        if let Some(credential) = credential {
+            request["credential"] = json!(BASE64.encode(credential));
+        }
+        self.call(&request)?
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("{}: the agent said nothing to `attest`", self.name))
+    }
+
     /// What the machine says identifies it for a reset request: its name, its starmole node id
     /// and its firmware UUID, as far as it has them.
     pub fn identity(&self) -> Result<crate::reset::Identity, String> {
