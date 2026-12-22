@@ -490,7 +490,7 @@ wrath machines remove [OPTIONS] <NAME>
 - `<NAME>`
 - `--keep-key`: Leave its starmole key alone, for a machine starmole doesn't know
 - `--wipe`: Have the machine erase its disks and its sealed identity, and power off
-- `--signing-key <FILE>`: The SSH key to sign the request with, one the machine lists in `updates.signed_by`
+- `--signing-key <FILE>`: The SSH key to sign the request with, one the machine lists in `agent.reset_signed_by`
 - `-y, --yes`: Go ahead without asking
 
 ## `wrath machines reset`
@@ -504,7 +504,7 @@ wrath machines reset [OPTIONS] <HOST>
 - `<HOST>`: The machine, by its name or as SSH reaches it
 - `--clean`: Discard every block of the data disks, not only their keys
 - `--install`: Have base install the system the machine runs now, which signs in by its identity
-- `--signing-key <FILE>`: The SSH key to sign the request with, one the machine lists in `updates.signed_by`
+- `--signing-key <FILE>`: The SSH key to sign the request with, one the machine lists in `agent.reset_signed_by`
 - `-y, --yes`: Go ahead without asking
 
 ## `wrath dev`

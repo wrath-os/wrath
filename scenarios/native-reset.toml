@@ -1,5 +1,5 @@
 title = "a machine reset through base erases its data disks and is installed again, as itself, and a wipe powers it off"
-notes = "The host signs a reset request for the installed machine with a key its configuration lists in `updates.signed_by`. Its agent checks it, leaves it on the ESP and boots base, which checks it again, erases the encrypted data partition and takes it off the disk. The host then installs the machine again over SSH with no key passphrase: base opens the identity sealed to the TPM itself, so the machine comes back with its own host key and its secrets readable. A request signed by a key it doesn't list changes nothing. Removing it with `--wipe` erases its disks and sealed identity the same way and powers it off. Decision 0071."
+notes = "The host signs a reset request for the installed machine with a key its configuration lists in `agent.reset_signed_by`. Its agent checks it, leaves it on the ESP and boots base, which checks it again, erases the encrypted data partition and takes it off the disk. The host then installs the machine again over SSH with no key passphrase: base opens the identity sealed to the TPM itself, so the machine comes back with its own host key and its secrets readable. A request signed by a key it only takes releases from changes nothing. Removing it with `--wipe` erases its disks and sealed identity the same way and powers it off. Decision 0071."
 
 [vm]
 config = "scenarios/fixtures/native-install-host"
@@ -16,7 +16,7 @@ steps = [
   { boot_installed = true },
   { until = "systemctl is-active -q sshd" },
   { run = "cat /run/wrath/secrets/hello; test -s /boot/EFI/base/machine.json && grep -c wrath-test-signer /boot/EFI/base/machine.json", stdout_contains = "reset-proof\n1" },
-  # A key the machine doesn't list signs nothing it takes, and it keeps running.
+  # A key that only signs releases signs no reset, and the machine keeps running.
   { host_wrath = ["-C", "scenarios/fixtures/native-reset", "machines", "reset", "root@127.0.0.1", "--signing-key", "private:scenarios/fixtures/native-reset/stranger", "-y"], exit = 1, stdout_contains = "not listed" },
   { run = "test -e /boot/EFI/base/reset/request && echo left || echo none; findmnt -no SOURCE /", stdout_contains = "none\n/dev/mapper/main0-system" },
   { host_wrath = ["-C", "scenarios/fixtures/native-reset", "machines", "reset", "root@127.0.0.1", "--signing-key", "private:scenarios/fixtures/native-reset/signer", "-y"], stdout_contains = "boots base" },

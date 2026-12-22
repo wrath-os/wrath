@@ -56,10 +56,11 @@ agent:
 
 1. The operator's machine signs a request naming the machine's name, node id and UUID, and an
    expiry ten minutes away, with `ssh-keygen -Y sign` in a namespace of its own and a key the
-   machine lists in `updates.signed_by`, the keys 0066 takes releases from. Neither a wrong host
-   name nor a compromised coordinator can reset a machine, since the request names exactly one
-   and expires. With it goes a single-use enrolment invite, made where the command runs, which
-   base joins starmole with as a pending machine. A pending invite grants nothing.
+   machine lists in `agent.reset_signed_by`. That list is apart from the keys 0066 takes releases
+   from, so a key for releases, such as CI's, signs no reset. Neither a wrong host name nor a
+   compromised coordinator can reset a machine, since the request names exactly one and expires.
+   With it goes a single-use enrolment invite, made where the command runs, which base joins
+   starmole with as a pending machine. A pending invite grants nothing.
 2. The agent's `reset` grant lets a caller ask. The agent checks the signature against the
    signers in its configuration, writes the request and the invite to the ESP and boots base once
    (`systemctl reboot --boot-loader-entry=base.conf`). If base doesn't come up, the next boot is
@@ -197,5 +198,3 @@ two things above, beside its auth services.
 
 - A motherboard replaced: a new TPM, so the sealed identity is gone and the endorsement key
   changes. `accept --as n1 --replace` through an operator, as 0070 has it.
-- Who may sign reset requests, if not the release signers: maybe a role of their own in the
-  signers file.

@@ -45,8 +45,7 @@ port = 7777
 node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
 addrs = ["10.79.0.1:7777"]
 
-[updates]
-from = "path:/etc/wrath"
-signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJS5deJ66iluqmv5DXDAjoJpT7DqOZ6Bj2dtYnl/J0kT wrath-test-signer"]
+[agent]
+reset_signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJS5deJ66iluqmv5DXDAjoJpT7DqOZ6Bj2dtYnl/J0kT wrath-test-signer"]
 
 [secrets.hello]

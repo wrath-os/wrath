@@ -270,7 +270,7 @@ struct Machine {
     role: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hardware: Option<String>,
-    /// The keys that may sign a reset request, `updates.signed_by`.
+    /// The keys that may sign a reset request, `agent.reset_signed_by`.
     signed_by: Vec<String>,
     /// The partitions a reset erases: all but the ESP and base's own.
     erase: Vec<Erase>,
@@ -296,14 +296,11 @@ impl Machine {
                 encrypted: partition.encrypt,
             })
             .collect();
-        let signed_by = crate::release::follow::Settings::of(model)
-            .map(|settings| settings.signed_by)
-            .unwrap_or_default();
         Machine {
             name,
             role: given.role,
             hardware: given.hardware,
-            signed_by,
+            signed_by: crate::reset::signers(model),
             erase,
         }
     }

@@ -60,18 +60,23 @@ pub(crate) struct Settings {
     warn_days: i64,
 }
 
+/// The strings `model` lists for `option`, or none when it has no such list.
+pub(crate) fn listed(model: &Model, option: &str) -> Vec<String> {
+    let Some(Value::List(items)) = model.options.get(option) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Value::Str(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 impl Settings {
     pub(crate) fn of(model: &Model) -> Option<Settings> {
-        let signed_by: Vec<String> = match model.options.get("updates.signed_by")? {
-            Value::List(keys) => keys
-                .iter()
-                .filter_map(|key| match key {
-                    Value::Str(key) => Some(key.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => return None,
-        };
+        let signed_by = listed(model, "updates.signed_by");
         if signed_by.is_empty() {
             return None;
         }

@@ -392,15 +392,12 @@ $ wrath install --host pending-9d0e41ab27
 
 The request is signed with your SSH key (`--signing-key`, `~/.ssh/id_ed25519` unless you say),
 names the machine by its name, starmole node id and firmware UUID, and lasts ten minutes. The
-machine takes it only when its configuration lists that key in `updates.signed_by`, the keys it
-takes releases from, and its agent allows the caller `reset`:
+machine takes it only when its configuration lists that key in `agent.reset_signed_by`, which is
+apart from the keys it takes releases from, and its agent allows the caller `reset`:
 
 ```toml
-[updates]
-from = "github:you/machines"
-signed_by = ["ssh-ed25519 AAAA... ann"]
-
 [agent]
+reset_signed_by = ["ssh-ed25519 AAAA... ann"]
 allow = [{ from = "group:admins", verbs = ["reset"] }]
 ```
 

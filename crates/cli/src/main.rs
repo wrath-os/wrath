@@ -621,7 +621,8 @@ enum MachinesCommand {
 /// How `machines reset` and `remove --wipe` sign their request.
 #[derive(clap::Args)]
 struct Signing {
-    /// The SSH key to sign the request with, one the machine lists in `updates.signed_by`
+    /// The SSH key to sign the request with, one the machine lists in
+    /// `agent.reset_signed_by`
     #[arg(long, value_name = "FILE", default_value = "~/.ssh/id_ed25519")]
     signing_key: String,
     /// Go ahead without asking

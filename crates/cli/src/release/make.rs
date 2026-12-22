@@ -188,7 +188,12 @@ fn changes(name: &str, pinned: &Pinned, before: Option<&Release>, model: &Model)
         lines.push("  (the system before isn't here, so what it trusted can't be compared)".into());
         return lines;
     };
-    for option in ["updates.signed_by", "updates.signatures", "agent.allow"] {
+    for option in [
+        "updates.signed_by",
+        "updates.signatures",
+        "agent.allow",
+        "agent.reset_signed_by",
+    ] {
         if old.options.get(option) != model.options.get(option) {
             lines.push(format!("  changes `{option}`"));
         }

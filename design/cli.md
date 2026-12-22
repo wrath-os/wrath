@@ -206,7 +206,7 @@ entry in `machines.toml` with its firmware UUID and the digest of its TPM's endo
 it proves it has that TPM, by which `machines pending` and `install --host` then know it, and
 `wrath machines remove NAME` revokes its starmole key and takes the entry out. `wrath machines
 reset NAME` has a machine with a base partition erase its data disks through base, with a
-request signed by a key it lists in `updates.signed_by`, and come back pending for `install
+request signed by a key it lists in `agent.reset_signed_by`, and come back pending for `install
 --host`, which then needs no passphrase for a TPM-sealed identity; `remove --wipe` erases the
 identity too (0071). A machine with `services.starmole.sign_in` gets its starmole certificate by
 itself, its host key vouching for its node key at an auth service that checks the fleet's

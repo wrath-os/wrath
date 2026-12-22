@@ -25,8 +25,12 @@ dhcp = true
 [services.ssh]
 enable = true
 
+# Signs releases, which gives it no say over resets: the scenario tries.
 [updates]
 from = "path:/etc/wrath"
-signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJS5deJ66iluqmv5DXDAjoJpT7DqOZ6Bj2dtYnl/J0kT wrath-test-signer"]
+signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM5K0j6y7EGTN1bT7Npgda4uoYk0h35yVgBOZXouXUD7 wrath-test-stranger"]
+
+[agent]
+reset_signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJS5deJ66iluqmv5DXDAjoJpT7DqOZ6Bj2dtYnl/J0kT wrath-test-signer"]
 
 [secrets.hello]

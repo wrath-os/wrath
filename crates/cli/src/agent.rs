@@ -737,8 +737,8 @@ impl Agent {
     }
 
     /// Takes a signed request to reset or wipe the machine, checked against the keys its
-    /// configuration lists in `updates.signed_by`, puts it on the ESP with the invite base joins
-    /// starmole with, and reboots into base once, which checks it again and acts on it.
+    /// configuration lists in `agent.reset_signed_by`, puts it on the ESP with the invite base
+    /// joins starmole with, and reboots into base once, which checks it again and acts on it.
     fn reset(&self, request: &Value, out: &Out) -> Result<i32, String> {
         let esp = self.path("/boot");
         if !esp.join(crate::base::ENTRY).is_file() {
@@ -759,8 +759,7 @@ impl Agent {
             .and_then(|text| wrath_model::Model::from_json(&text).ok());
         let signed_by = model
             .as_ref()
-            .and_then(crate::release::follow::Settings::of)
-            .map(|settings| settings.signed_by)
+            .map(crate::reset::signers)
             .unwrap_or_default();
         let name = self
             .name()
@@ -2447,7 +2446,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&entries).unwrap();
         fs::write(entries.join("base.conf"), "title base\n").unwrap();
         let (_, ended) = call(&mut ops, reset);
-        assert!(ended.error.unwrap().contains("updates.signed_by"));
+        assert!(ended.error.unwrap().contains("agent.reset_signed_by"));
         assert!(!root.path().join("boot/EFI/base/reset").exists());
     }
 

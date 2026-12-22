@@ -1,12 +1,13 @@
 //! Requests to reset or wipe a machine (decision 0071): a person signs one naming exactly one
-//! machine, for minutes, with a key `updates.signed_by` lists. The machine's agent checks it and
-//! hands over to base, which checks it again before it erases anything.
+//! machine, for minutes, with a key `agent.reset_signed_by` lists. The machine's agent checks it
+//! and hands over to base, which checks it again before it erases anything.
 
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
+use wrath_model::Model;
 
 use crate::release::signature::{self, Key};
 
@@ -98,7 +99,7 @@ pub fn verify(
     if keys.is_empty() {
         return Err(
             "this machine takes no reset requests: its configuration lists no keys in \
-             `updates.signed_by`"
+             `agent.reset_signed_by`"
                 .into(),
         );
     }
@@ -149,11 +150,16 @@ pub fn verify(
     Ok((request, kind))
 }
 
-/// The keys `lines` lists, as `updates.signed_by` gives them.
+/// The keys `model` lists for reset requests, as written.
+pub fn signers(model: &Model) -> Vec<String> {
+    crate::release::follow::listed(model, "agent.reset_signed_by")
+}
+
+/// The keys `lines` lists, as `agent.reset_signed_by` gives them.
 pub fn keys(lines: &[String]) -> Result<Vec<Key>, String> {
     lines
         .iter()
-        .map(|line| Key::parse(line).map_err(|e| format!("updates.signed_by: {e}")))
+        .map(|line| Key::parse(line).map_err(|e| format!("agent.reset_signed_by: {e}")))
         .collect()
 }
 
@@ -333,7 +339,7 @@ mod tests {
         let text = request().text();
         let signature = FileKey::new(1).sign_in(NAMESPACE, text.as_bytes());
         let error = verify(text.as_bytes(), &signature, &[], &me(), Some(NOW)).unwrap_err();
-        assert!(error.contains("updates.signed_by"), "{error}");
+        assert!(error.contains("agent.reset_signed_by"), "{error}");
     }
 
     #[test]
