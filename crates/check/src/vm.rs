@@ -66,6 +66,9 @@ pub struct Peer {
     pub name: String,
     /// The configuration it boots, relative to the repository root.
     pub config: String,
+    /// Whether it has a TPM, as the VM itself has with `tpm`.
+    #[serde(default)]
+    pub tpm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +118,9 @@ pub enum Step {
     /// builds that on the host and pushes it to the cache, for the guest to fetch.
     CacheBuild { config: String },
     /// Runs wrath on the host with `args`, reaching the VM over SSH as `root@127.0.0.1`, and
-    /// checks how it exits and what it says. An argument `private:PATH` is a copy of the file at
-    /// `PATH` only its owner reads, as SSH keys must be.
+    /// checks how it exits and what it says, with any host name reaching it. An argument
+    /// `private:PATH` is a copy of the file at `PATH` only its owner reads, as SSH keys must be,
+    /// and `copy:DIR` a copy of the directory at `DIR`, made once, for a command that changes it.
     HostWrath { args: Vec<String>, expect: Expect },
     /// Runs a command in the VM, like an expectation.
     Run(Expect),
@@ -129,6 +133,8 @@ pub enum Step {
     UntilOn { peer: String, run: String },
     /// The VM has not rebooted since it booted for the scenario.
     ExpectNoReboot,
+    /// The VM powers itself off, as a wipe ends. It's the last step, since nothing runs after.
+    PowersOff,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +189,11 @@ impl TryFrom<RawVmSpec> for VmSpec {
                 ));
             }
         }
+        if let Some(n) = steps.iter().position(|step| *step == Step::PowersOff)
+            && n + 1 != steps.len()
+        {
+            return Err("nothing runs after a step that powers the VM off".into());
+        }
         for (n, peer) in raw.peers.iter().enumerate() {
             // Each has a directory in the run called that.
             if peer.name.is_empty() || peer.name.contains(['/', '.', ',']) {
@@ -212,7 +223,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
 }
 
 /// Every field a step may have, so scenarios using steps from later milestones can wait for them.
-pub const STEP_FIELDS: [&str; 24] = [
+pub const STEP_FIELDS: [&str; 25] = [
     "run_as",
     "host_wrath",
     "on",
@@ -235,6 +246,7 @@ pub const STEP_FIELDS: [&str; 24] = [
     "expect_no_reboot",
     "reboot",
     "soft_reboot",
+    "powers_off",
     "cache_build",
     "until",
 ];
@@ -266,6 +278,7 @@ struct RawStep {
     expect_no_reboot: Option<bool>,
     reboot: Option<bool>,
     soft_reboot: Option<bool>,
+    powers_off: Option<bool>,
     cache_build: Option<String>,
     until: Option<String>,
     on: Option<String>,
@@ -302,6 +315,9 @@ impl TryFrom<RawStep> for Step {
         }
         if raw.soft_reboot == Some(true) {
             return Ok(Self::SoftReboot);
+        }
+        if raw.powers_off == Some(true) {
+            return Ok(Self::PowersOff);
         }
         if let Some(config) = raw.cache_build {
             return Ok(Self::CacheBuild { config });
@@ -591,7 +607,7 @@ impl VmRun<'_> {
             let spec = VmSpec {
                 config: peer.config.clone(),
                 firmware: self.spec.firmware,
-                tpm: false,
+                tpm: peer.tpm,
                 wait_for: Vec::new(),
                 expect: Vec::new(),
                 steps: Vec::new(),
@@ -612,6 +628,7 @@ impl VmRun<'_> {
             let cid = pick_cid();
             let run = vm.run(self.host);
             run.prepare_dir(firmware)?;
+            let swtpm = peer.tpm.then(|| run.start_swtpm()).transpose()?;
             let mut lan = link("lan", "lan.sock", "hub.sock");
             lan.extend(lan_nic(n + 2));
             let args = run.qemu_args(Boot::Image, firmware, cid, &lan)?;
@@ -622,6 +639,7 @@ impl VmRun<'_> {
                 vm,
                 cid,
                 qemu,
+                _swtpm: swtpm,
                 agent: None,
             });
         }
@@ -1106,6 +1124,8 @@ struct PeerVm {
     vm: OwnedVm,
     cid: u32,
     qemu: KillOnDrop,
+    /// The peer's TPM, which goes with it.
+    _swtpm: Option<KillOnDrop>,
     agent: Option<Client<VsockStream>>,
 }
 
@@ -1243,6 +1263,16 @@ impl VmRun<'_> {
                         return Err("the VM rebooted".into());
                     }
                 }
+                Step::PowersOff => loop {
+                    match qemu.0.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) if Instant::now() < deadline => {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        Ok(None) => return Err("the VM never powered off".into()),
+                        Err(e) => return Err(format!("waiting for the VM to power off: {e}")),
+                    }
+                },
             }
         }
         Ok(())
@@ -1651,20 +1681,32 @@ impl VmRun<'_> {
         let ssh = self.ssh_as_root(agent, port, deadline)?;
         let mut words = Vec::new();
         for arg in args {
-            match arg.strip_prefix("private:") {
-                Some(file) => {
-                    let name = Path::new(file)
-                        .file_name()
-                        .ok_or("a private file has a name")?;
-                    let copy = self.dir.join(name);
-                    let failed = |e: std::io::Error| format!("{file}: {e}");
-                    let text = fs::read(self.host.workdir.join(file)).map_err(failed)?;
-                    fs::write(&copy, text).map_err(failed)?;
-                    fs::set_permissions(&copy, fs::Permissions::from_mode(0o600))
-                        .map_err(failed)?;
-                    words.push(copy.display().to_string());
+            if let Some(dir) = arg.strip_prefix("copy:") {
+                let name = Path::new(dir)
+                    .file_name()
+                    .ok_or("a copied directory has a name")?;
+                let copy = self.dir.join(name);
+                if !copy.exists() {
+                    host_command(
+                        Command::new("cp")
+                            .arg("-r")
+                            .arg(self.host.workdir.join(dir))
+                            .arg(&copy),
+                    )?;
                 }
-                None => words.push(arg.clone()),
+                words.push(copy.display().to_string());
+            } else if let Some(file) = arg.strip_prefix("private:") {
+                let name = Path::new(file)
+                    .file_name()
+                    .ok_or("a private file has a name")?;
+                let copy = self.dir.join(name);
+                let failed = |e: std::io::Error| format!("{file}: {e}");
+                let text = fs::read(self.host.workdir.join(file)).map_err(failed)?;
+                fs::write(&copy, text).map_err(failed)?;
+                fs::set_permissions(&copy, fs::Permissions::from_mode(0o600)).map_err(failed)?;
+                words.push(copy.display().to_string());
+            } else {
+                words.push(arg.clone());
             }
         }
         let output = self
@@ -1728,7 +1770,8 @@ impl VmRun<'_> {
         }
         Ok(format!(
             "ssh -p {port} -i {} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-             -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=10",
+             -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=10 -o HostName=127.0.0.1 \
+             -o User=root",
             key.display()
         ))
     }
@@ -2207,6 +2250,16 @@ mod tests {
     }
 
     #[test]
+    fn powering_off_is_the_last_step() {
+        let last = spec("config = \"a\"\nsteps = [{ run = \"x\" }, { powers_off = true }]\n");
+        assert_eq!(last.unwrap().steps.last(), Some(&Step::PowersOff));
+        let error = spec("config = \"a\"\nsteps = [{ powers_off = true }, { run = \"x\" }]\n")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("nothing runs after"), "{error}");
+    }
+
+    #[test]
     fn firmware_is_found_in_the_first_data_dir_that_has_it() {
         let dir = tempfile::tempdir().unwrap();
         let (empty, first, second) = (
@@ -2456,7 +2509,8 @@ mod tests {
             parsed.peers,
             [Peer {
                 name: "server".into(),
-                config: "b".into()
+                config: "b".into(),
+                tpm: false
             }]
         );
         let expect = |run: &str| Expect {

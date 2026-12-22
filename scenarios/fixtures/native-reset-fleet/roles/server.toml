@@ -1,0 +1,4 @@
+# A fleet that lists the machine native-reset installs, which `machines remove --wipe` wipes and
+# takes out of `machines.toml`.
+[system]
+hostname = "server"

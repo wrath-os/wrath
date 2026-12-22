@@ -183,7 +183,8 @@ pub fn install(model: Model, how: &Install) -> Result<ExitCode, String> {
     }
     let partitions = partitions(storage);
     let disks = if how.disks.is_empty() {
-        match_disks(storage, &list_blocks()?, how.wipe)?
+        let base = base_partition(&model).filter(|_| crate::base::on_base());
+        match_disks(storage, &list_blocks()?, how.wipe, base.as_ref())?
     } else {
         named(storage, &how.disks)?
     };
@@ -317,9 +318,12 @@ pub struct Block {
     pub partitioned: bool,
     /// Something on it is mounted, such as the live system install runs from.
     pub mounted: bool,
+    /// Its partitions' labels.
+    pub labels: Vec<String>,
 }
 
-/// The disks in `lsblk --json --bytes --output NAME,PATH,SIZE,TYPE,TRAN,PTTYPE,MOUNTPOINTS`.
+/// The disks in `lsblk --json --bytes --output NAME,PATH,SIZE,TYPE,TRAN,PTTYPE,PARTLABEL,
+/// MOUNTPOINTS`.
 pub fn blocks(json: &str) -> Result<Vec<Block>, String> {
     let parsed: serde_json::Value =
         serde_json::from_str(json).map_err(|e| format!("cannot read what lsblk says: {e}"))?;
@@ -336,6 +340,12 @@ pub fn blocks(json: &str) -> Result<Vec<Block>, String> {
             partitioned: !device["pttype"].is_null()
                 || device["children"].as_array().is_some_and(|c| !c.is_empty()),
             mounted: mounted(device),
+            labels: device["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|part| part["partlabel"].as_str().map(str::to_owned))
+                .collect(),
         })
         .collect())
 }
@@ -352,10 +362,13 @@ fn mounted(device: &serde_json::Value) -> bool {
 /// The machine's disks for each disk the layout describes: those it names by path, or those of
 /// the kind and size it asks for. Disks with partitions count only with `wipe`, and mounted ones
 /// never do. More disks fitting than a description wants is an error, rather than a guess.
+/// On base, `base` is its partition, and the disk holding it fits the disk it names, though base
+/// runs from it: install lays out the rest of it again.
 pub fn match_disks(
     storage: &Value,
     blocks: &[Block],
     wipe: bool,
+    base: Option<&Partition>,
 ) -> Result<BTreeMap<String, Vec<PathBuf>>, String> {
     let Value::Table(disks) = field(storage, "disks") else {
         return Err("the configuration describes no disks".into());
@@ -377,7 +390,11 @@ pub fn match_disks(
         let least = bytes(&at_least);
         let fits: Vec<&Block> = blocks
             .iter()
-            .filter(|block| !block.mounted && (wipe || !block.partitioned))
+            .filter(|block| {
+                let runs_base = base
+                    .is_some_and(|base| base.disk == *name && block.labels.contains(&base.label));
+                runs_base || !block.mounted && (wipe || !block.partitioned)
+            })
             .filter(|block| block.size >= least && !taken.contains(&block.path))
             .filter(|block| match kind.as_str() {
                 "nvme" => block.transport == "nvme" || block.name.starts_with("nvme"),
@@ -438,7 +455,7 @@ pub(crate) fn list_blocks() -> Result<Vec<Block>, String> {
             "--json",
             "--bytes",
             "--output",
-            "NAME,PATH,SIZE,TYPE,TRAN,PTTYPE,MOUNTPOINTS",
+            "NAME,PATH,SIZE,TYPE,TRAN,PTTYPE,PARTLABEL,MOUNTPOINTS",
         ])
         .output()
         .map_err(|e| format!("cannot run lsblk: {e}"))?;
@@ -1373,7 +1390,7 @@ mod tests {
     #[test]
     fn disks_are_matched_by_kind_and_size_and_never_guessed() {
         let blocks = blocks(LSBLK).unwrap();
-        let matched = |storage: &Value, wipe| match_disks(storage, &blocks, wipe);
+        let matched = |storage: &Value, wipe| match_disks(storage, &blocks, wipe, None);
 
         let one = matched(&wanting(&[("main", 1, "nvme", "500G")]), false).unwrap();
         assert_eq!(one["main"], [PathBuf::from("/dev/nvme0n1")]);
@@ -1400,5 +1417,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(split["slow"], [PathBuf::from("/dev/sdb")]);
+    }
+
+    #[test]
+    fn on_base_the_disk_base_runs_from_is_the_one_its_partition_names() {
+        let lsblk = r#"{"blockdevices": [
+          {"name": "vda", "path": "/dev/vda", "size": 8000000000, "type": "disk", "tran": null,
+           "pttype": "gpt", "mountpoints": [null],
+           "children": [{"name": "vda1", "path": "/dev/vda1", "size": 500000000, "type": "part",
+             "partlabel": "main0-base", "mountpoints": ["/"]}]},
+          {"name": "vdb", "path": "/dev/vdb", "size": 8000000000, "type": "disk", "tran": null,
+           "pttype": "gpt", "mountpoints": [null],
+           "children": [{"name": "vdb1", "path": "/dev/vdb1", "size": 500000000, "type": "part",
+             "partlabel": "data0-x", "mountpoints": [null]}]}
+        ]}"#;
+        let blocks = blocks(lsblk).unwrap();
+        let base = |disk: &str| Partition {
+            label: format!("{disk}0-base"),
+            disk: disk.into(),
+            device: 0,
+            size: "8G".into(),
+            format: String::new(),
+            encrypt: false,
+            base: true,
+        };
+        let main = wanting(&[("main", 1, "any", "")]);
+        let chosen = match_disks(&main, &blocks, false, Some(&base("main"))).unwrap();
+        assert_eq!(chosen["main"], [PathBuf::from("/dev/vda")]);
+        // Off base, or for another disk, it's mounted and partitioned like any other.
+        assert!(match_disks(&main, &blocks, false, None).is_err());
+        let other = wanting(&[("other", 1, "any", "")]);
+        assert!(match_disks(&other, &blocks, false, Some(&base("main"))).is_err());
     }
 }

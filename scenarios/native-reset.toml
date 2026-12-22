@@ -1,5 +1,5 @@
-title = "a machine reset through base erases its data disks and is installed again, as itself"
-notes = "The host signs a reset request for the installed machine with a key its configuration lists in `updates.signed_by`. Its agent checks it, leaves it on the ESP and boots base, which checks it again, erases the encrypted data partition and takes it off the disk. The host then installs the machine again over SSH with no key passphrase: base opens the identity sealed to the TPM itself, so the machine comes back with its own host key and its secrets readable. A request signed by a key it doesn't list changes nothing. Decision 0071."
+title = "a machine reset through base erases its data disks and is installed again, as itself, and a wipe powers it off"
+notes = "The host signs a reset request for the installed machine with a key its configuration lists in `updates.signed_by`. Its agent checks it, leaves it on the ESP and boots base, which checks it again, erases the encrypted data partition and takes it off the disk. The host then installs the machine again over SSH with no key passphrase: base opens the identity sealed to the TPM itself, so the machine comes back with its own host key and its secrets readable. A request signed by a key it doesn't list changes nothing. Removing it with `--wipe` erases its disks and sealed identity the same way and powers it off. Decision 0071."
 
 [vm]
 config = "scenarios/fixtures/native-install-host"
@@ -24,14 +24,17 @@ steps = [
   { until = "systemctl is-active -q multi-user.target" },
   # Base erased the data partition and took it off the disk, and acted on the request once.
   { run = "systemctl show -p Result --value wrath-base; test -e /dev/disk/by-partlabel/main0-system && echo kept || echo erased; test -e /boot/EFI/base/reset/request && echo again || echo once", stdout_contains = "success\nerased\nonce" },
-  # No key passphrase: base opens the identity sealed to its TPM. Without the stick, the disk is
-  # the first.
+  # No key passphrase: base opens the identity sealed to its TPM. No `--disk` either: the disk
+  # base runs from is the one its partition names.
   { install_host = "scenarios/fixtures/native-reset", args = [
-    "--disk", "/dev/vda",
     "--passphrase-file", "scenarios/fixtures/native-install-host/passphrase",
   ] },
   { boot_installed = true },
   { run = "hostname; findmnt -no SOURCE / | cut -d[ -f1; cat /run/wrath/secrets/hello", stdout_contains = "t-01\n/dev/mapper/main0-system\nreset-proof" },
   { run = "cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub | grep -qxF \"$(cut -d' ' -f2 /run/wrath-share/configs/native-reset/secrets/machines/t-01/ssh_host_ed25519_key.pub)\" && echo same", stdout_contains = "same" },
+  # Removing it with `--wipe` erases its disks and its sealed identity through base, which powers
+  # it off, and takes it out of the fleet's `machines.toml`.
+  { host_wrath = ["-C", "copy:scenarios/fixtures/native-reset-fleet", "machines", "remove", "t-01", "--wipe", "--keep-key", "--signing-key", "private:scenarios/fixtures/native-reset/signer", "-y"], stdout_contains = "t-01 is out of" },
+  { powers_off = true },
 ]
 timeout_secs = 3600
