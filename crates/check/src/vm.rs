@@ -591,6 +591,80 @@ pub fn build_config_image(host: Host<'_>, config: &str) -> Result<PathBuf, Strin
     Ok(out)
 }
 
+/// Where the images built for the run in `dir` are listed: beside it, as each run makes it anew.
+fn images_list(dir: &Path) -> PathBuf {
+    let mut name = dir.file_name().unwrap_or_default().to_owned();
+    name.push(".images");
+    dir.with_file_name(name)
+}
+
+/// Lists `image` as built for the run in `dir`, so it's removed with that run whatever stops it.
+/// Best effort: one that isn't listed only takes up room.
+pub fn record_image(dir: &Path, image: &Path) {
+    let list = images_list(dir);
+    if let Some(parent) = list.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(list) {
+        let _ = writeln!(file, "{}", image.display());
+    }
+}
+
+/// Removes the images built for the last run in `dir`, all but `keep`, which stays listed when it's
+/// one of them. Scenarios with the same configuration share an image, so one that another run
+/// lists stays too, and goes with that run.
+pub fn forget_images(dir: &Path, keep: Option<&Path>) {
+    let list = images_list(dir);
+    let Ok(listed) = fs::read_to_string(&list) else {
+        return;
+    };
+    let _ = fs::remove_file(&list);
+    let elsewhere = listed_beside(&list);
+    let keep = keep.and_then(|path| std::path::absolute(path).ok());
+    for image in listed.lines().map(Path::new) {
+        if keep.as_deref() == Some(image) {
+            record_image(dir, image);
+        } else if !elsewhere.contains(image) {
+            let _ = fs::remove_file(image);
+        }
+    }
+}
+
+/// The images named in the other lists beside `list`.
+fn listed_beside(list: &Path) -> BTreeSet<PathBuf> {
+    let files = list.parent().and_then(|dir| fs::read_dir(dir).ok());
+    let lists = files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|file| file.path())
+        .filter(|path| path != list && path.extension().is_some_and(|ext| ext == "images"));
+    let mut images = BTreeSet::new();
+    for listed in lists.filter_map(|path| fs::read_to_string(path).ok()) {
+        images.extend(listed.lines().map(PathBuf::from));
+    }
+    images
+}
+
+/// Removes the disks of the VMs that ran in `dir` and its peers' directories, leaving their logs.
+pub fn remove_disks(dir: &Path) {
+    let peers = fs::read_dir(dir.join(PEERS))
+        .into_iter()
+        .flatten()
+        .flatten();
+    for dir in peers.map(|peer| peer.path()).chain([dir.to_path_buf()]) {
+        for file in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = file.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "qcow2")
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
 impl VmRun<'_> {
     /// Boots the VM, waits for the declared conditions and checks the expectations. On failure,
     /// the run directory keeps the console log, the guest journal when the agent answered, and a
@@ -645,6 +719,7 @@ impl VmRun<'_> {
         for (n, peer) in self.spec.peers.iter().enumerate() {
             if !images.contains_key(&peer.config) {
                 let image = build_config_image(self.host, &peer.config)?;
+                record_image(self.dir, &image);
                 images.insert(peer.config.clone(), image);
             }
             let spec = VmSpec {
@@ -2449,6 +2524,61 @@ mod tests {
 
     fn spec(text: &str) -> Result<VmSpec, toml::de::Error> {
         toml::from_str(text)
+    }
+
+    #[test]
+    fn a_run_s_images_go_with_it_but_one_to_try_again_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("scenarios-a");
+        let image = |name: &str| {
+            let path = root.path().join(name);
+            fs::write(&path, "image").unwrap();
+            path
+        };
+        let (own, peer, other) = (image("own.img"), image("peer.img"), image("other.img"));
+        forget_images(&dir, None);
+        record_image(&dir, &own);
+        record_image(&dir, &peer);
+        // Tried again with `--image`: that one stays, and goes with the next run that builds.
+        forget_images(&dir, Some(&own));
+        assert!(own.exists() && !peer.exists());
+        forget_images(&dir, None);
+        assert!(!own.exists() && other.exists());
+        assert!(!images_list(&dir).exists());
+    }
+
+    #[test]
+    fn an_image_two_runs_share_goes_with_the_last_of_them() {
+        let root = tempfile::tempdir().unwrap();
+        let (a, b) = (
+            root.path().join("scenarios-a"),
+            root.path().join("scenarios-b"),
+        );
+        let shared = root.path().join("shared.img");
+        fs::write(&shared, "image").unwrap();
+        record_image(&a, &shared);
+        record_image(&b, &shared);
+        forget_images(&b, None);
+        assert!(shared.exists());
+        forget_images(&a, None);
+        assert!(!shared.exists());
+    }
+
+    #[test]
+    fn a_run_s_disks_go_and_its_logs_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = dir.path().join(PEERS).join("home");
+        fs::create_dir_all(&peer).unwrap();
+        for at in [dir.path(), peer.as_path()] {
+            for name in ["disk.qcow2", "blank0.qcow2", "console.log"] {
+                fs::write(at.join(name), "").unwrap();
+            }
+        }
+        remove_disks(dir.path());
+        for at in [dir.path(), peer.as_path()] {
+            assert!(at.join("console.log").exists());
+            assert!(!at.join("disk.qcow2").exists() && !at.join("blank0.qcow2").exists());
+        }
     }
 
     #[test]

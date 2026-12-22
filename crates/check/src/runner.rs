@@ -99,21 +99,26 @@ pub fn run(scenario: &Scenario, ctx: &RunContext) -> Outcome {
 
 fn run_vm(scenario: &Scenario, spec: &VmSpec, ctx: &RunContext) -> Outcome {
     let host = ctx.host();
-    let built = match &ctx.image_override {
-        // Absolute, as the overlay names it from the run directory.
-        Some(image) => std::path::absolute(image).map_err(|e| format!("{}: {e}", image.display())),
-        None => vm::build_config_image(host, &spec.config),
-    };
-    let image = match built {
-        Ok(image) => image,
-        Err(reason) => return fail(reason),
-    };
     let name = if scenario.milestone.is_empty() {
         scenario.id.clone()
     } else {
         format!("{}-{}", scenario.milestone, scenario.id)
     };
     let dir = ctx.run_root.join(name);
+    // What the run before left to look into. Before building, as that can make the same image.
+    // One given with `--image` can be from that run, to try again.
+    let given = ctx.image_override.as_deref();
+    vm::forget_images(&dir, given);
+    let built = match given {
+        // Absolute, as the overlay names it from the run directory.
+        Some(image) => std::path::absolute(image).map_err(|e| format!("{}: {e}", image.display())),
+        None => vm::build_config_image(host, &spec.config)
+            .inspect(|image| vm::record_image(&dir, image)),
+    };
+    let image = match built {
+        Ok(image) => image,
+        Err(reason) => return fail(reason),
+    };
     let run = VmRun {
         spec,
         image: &image,
@@ -122,11 +127,10 @@ fn run_vm(scenario: &Scenario, spec: &VmSpec, ctx: &RunContext) -> Outcome {
     };
     match run.execute() {
         Ok(()) => {
-            // Each run builds its image again, so one that passed isn't kept; one given with
-            // `--image` isn't the harness's to remove.
-            if ctx.image_override.is_none() {
-                let _ = std::fs::remove_file(&image);
-            }
+            // Each run builds its images again and starts from new disks, so one that passed
+            // keeps only its logs. An image given with `--image` stays.
+            vm::forget_images(&dir, given);
+            vm::remove_disks(&dir);
             Outcome::Pass
         }
         Err(reason) => {
