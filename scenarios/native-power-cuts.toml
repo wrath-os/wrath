@@ -190,6 +190,8 @@ while [ "$round" -le $((rounds * 2)) ]; do
     # /boot was in use when the power went, so it's checked before it's mounted.
     ls /boot/loader > /dev/null || failed "/boot isn't there"
     ! journalctl -k -b | grep -q 'FAT-fs.*Please run fsck' || failed "/boot wasn't checked"
+    empty=$(find /boot/loader /boot/EFI -type f -size 0)
+    [ -z "$empty" ] || failed "the cut left these empty: $empty"
     # A lost boot entry would start an older system without a word.
     grep -qxF -e "round $round" -e "$(cat /srv/switched)" /run/system-booted/etc/round ||
       failed "it started neither the system it switched to nor the one before"

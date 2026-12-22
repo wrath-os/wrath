@@ -179,6 +179,19 @@ fn put(
     made.and_then(|()| keep_name(path))
 }
 
+/// What `statfs` says a FAT file system is, as an ESP has.
+const FAT: i64 = 0x4d44;
+
+/// Waits until the names in `dir` are on the disk. FAT keeps a file's length and where it starts
+/// with its name, and after a rename syncing the directory leaves those out: the file is there
+/// after a power cut, and empty. So there everything on the file system is waited for.
+fn sync_names(dir: &File) -> io::Result<()> {
+    if rustix::fs::fstatfs(dir)?.f_type as i64 == FAT {
+        return Ok(rustix::fs::syncfs(dir)?);
+    }
+    dir.sync_all()
+}
+
 /// Waits until the name `path` is on the disk.
 fn keep_name(path: &Path) -> io::Result<()> {
     let dir = match path.parent() {
@@ -186,7 +199,7 @@ fn keep_name(path: &Path) -> io::Result<()> {
         _ => Path::new("."),
     };
     // Some file systems can't sync a directory, and one can be written to without being read.
-    match File::open(dir).and_then(|dir| dir.sync_all()) {
+    match File::open(dir).and_then(|dir| sync_names(&dir)) {
         Err(e)
             if matches!(
                 e.kind(),
