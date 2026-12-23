@@ -4,6 +4,6 @@ version = 4
 
 [sources.grapes]
 url = "github:wrath-os/grapes"
-rev = "bdca5802818111a25d216e12e53cc521d090a6bf"
-hash = "sha256-374b6001350c4107393a0bc508289b37f637f7af099b9b342bd2551a1a26272e"
+rev = "ab4f48c4a2920132080a4fef697d3a9b76d6b9cb"
+hash = "sha256-9a977ffb5b568aed58dc41a8dfa5337b2787cfa62e1b557e8cbbed7797b3eb57"
 date = "2026-12-23"
