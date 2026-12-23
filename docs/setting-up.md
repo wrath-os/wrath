@@ -664,6 +664,9 @@ with, add `--release` to `install`:
 wrath -C github:you/machines//servers install --release --name web-1 --signed-by keys.pub
 ```
 
+The machine gets the system the release pins, so no hardware profile is made for it here: name its
+hardware in the configuration before the release is made.
+
 The releases are checked against keys you hand the installer, never against what the
 repository says: those in `--signed-by`, a file with one key per line (`--signatures` says how
 many must have signed), or the `updates.signed_by` of the image the installer runs. `--name`

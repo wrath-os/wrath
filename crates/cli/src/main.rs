@@ -1962,7 +1962,8 @@ fn names_hardware(config: &Path) -> bool {
 
 /// `config`, or when it doesn't say what hardware it's for, a copy with a profile of what the
 /// machine being installed has, from its `inventory`. The machine's entry in `machines.toml`
-/// names the profile, or else its `name` does.
+/// names the profile, or else its `name` does. A signed release is installed as it is, since a
+/// profile made here would build another system than the one it pins.
 fn with_hardware(
     config: PathBuf,
     name: Option<&str>,
@@ -1978,6 +1979,7 @@ fn with_hardware(
             MADE_HARDWARE.set(Some(listed)).expect("made once");
             Ok(config)
         }
+        _ if release::follow::chosen() => Ok(config),
         Some(listed) => with_made_profile(&config, &listed, true, inventory),
         None => with_made_profile(&config, name.unwrap_or("this-machine"), false, inventory),
     }
