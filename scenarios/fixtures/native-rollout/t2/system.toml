@@ -1,0 +1,10 @@
+include = ["../common.toml", "../test.toml"]
+
+[system]
+hostname = "t2"
+
+[networking.networks.lan]
+addresses = ["10.91.0.2/24"]
+
+[updates]
+from = "path:/srv/m//t2"

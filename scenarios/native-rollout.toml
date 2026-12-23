@@ -1,0 +1,76 @@
+title = "a release goes to the test machines first, and the machine after them takes it once they call it good"
+notes = "Four VMs on a starmole network of their own. t1, t2 and t3 go first, and p1 waits for them. p1 also makes and signs the releases and copies them to the others: `/srv/release N TEXT` makes the next one, whose `/etc/hello` says `release N` and TEXT, `/srv/tests` upgrades the machines that go first, looks at them again, and once more when they've soaked, and `/srv/upgrade` upgrades p1 and prints what it runs and waits for. The keys in the fixture were made for tests only."
+
+[vm]
+config = "scenarios/fixtures/native-rollout"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [
+  { name = "t1", config = "scenarios/fixtures/native-rollout/t1" },
+  { name = "t2", config = "scenarios/fixtures/native-rollout/t2" },
+  { name = "t3", config = "scenarios/fixtures/native-rollout/t3" },
+]
+steps = [
+  { run = '''
+mkdir -p /srv/releases /tmp/net && cp -r /run/wrath-share/configs/native-rollout /srv/m
+install -m 600 /srv/m/keys/ssh /root/key && install -m 600 /srv/m/keys/network.key /tmp/net/
+cat > /srv/on <<'END'
+#!/bin/sh
+host=$1; shift
+exec ssh -i /root/key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@10.91.0.${host#t} "$@"
+END
+cat > /srv/copy <<'END'
+#!/bin/sh
+for t in t1 t2 t3; do tar -C /srv -cf - m releases | /srv/on $t 'rm -rf /srv/m /srv/releases && mkdir -p /srv && tar -C /srv -xf -' || exit 1; done
+END
+cat > /srv/release <<'END'
+#!/bin/sh
+sed -i "s/^text = \"release .*/text = \"release $1$2\\\\n\"/" /srv/m/common.toml
+for machine in //t1 //t2 //t3 ''; do
+  wrath --source grapes=/run/system/grapes -C path:/srv/m$machine release make $3 --into /srv/releases > /tmp/make 2>&1 || { tail -n 5 /tmp/make; exit 1; }
+done
+ssh-keygen -q -Y sign -n wrath-release -f /root/key < /srv/releases/$1.toml >> /srv/releases/$1.toml.sig && /srv/copy
+END
+cat > /srv/tests <<'END'
+#!/bin/sh
+each() { for t in t1 t2 t3; do /srv/on $t systemctl start wrath-upgrade & done; wait; }
+each; each; sleep 12; each
+END
+cat > /srv/upgrade <<'END'
+#!/bin/sh
+systemctl start wrath-upgrade
+cat /etc/hello
+wrath status | sed -n "s/^the last automatic upgrade waited, [^,]* [0-9:]*: //p"
+END
+chmod +x /srv/on /srv/copy /srv/release /srv/tests /srv/upgrade
+for t in t1 t2 t3; do until /srv/on $t true 2>/dev/null; do sleep 1; done; done
+/srv/copy
+echo ready
+''', stdout_contains = "ready" },
+  # Each takes its own key, and a certificate for its name.
+  { run = '''
+join() {
+  $1 install -m 600 /srv/m/keys/$2.key /etc/starmole/identity.key
+  $1 systemctl restart starmole
+  until $1 starmole status >/dev/null 2>&1; do sleep 1; done
+  starmole net sign --config-dir /tmp/net --name $2 --tags $3 $($1 starmole id | awk '/^node/ {print $2}') | $1 starmole cert install - >/dev/null 2>&1
+}
+for t in t1 t2 t3; do join "/srv/on $t" $t test; done; join '' p1 prod
+for t in t1 t2 t3; do starmole ping -c 1 $t >/dev/null 2>&1 && echo reached $t; done
+''', stdout_contains = "reached t1\nreached t2\nreached t3" },
+  # Nobody ran the first release yet, so p1 stays on what it has and says why.
+  { run = "/srv/release 1; /srv/upgrade", stdout_contains = "release 0\nrelease 1 waits: t1 has run no release yet; t2 has run no release yet; t3 has run no release yet" },
+  # Once they call it good, p1 takes it.
+  { run = "/srv/tests; /srv/upgrade", stdout_contains = "release 1\n" },
+  # One that breaks them stops there, and p1 is told what's wrong.
+  { run = "/srv/release 2 ' broken'; /srv/tests; /srv/on t1 cat /etc/hello; /srv/upgrade", stdout_contains = "release 2 broken\nrelease 1\nrelease 2 waits: t1 says release 2 isn't good here yet: check site: the site is down; t2 says" },
+  # One machine that can't be reached holds up nothing.
+  { on = "t3", run = "systemctl stop starmole.service && echo off", stdout_contains = "off" },
+  { run = "/srv/release 3; /srv/tests; /srv/upgrade", stdout_contains = "release 3\n" },
+  # With most of them gone there's nobody to go by, and p1 waits.
+  { on = "t2", run = "systemctl stop starmole.service && echo off", stdout_contains = "off" },
+  { run = "/srv/release 4; /srv/tests; /srv/on t2 cat /etc/hello; /srv/upgrade", stdout_contains = "release 4\nrelease 3\nrelease 4 waits: it's good on t1; t2 doesn't answer (" },
+  # An urgent one is taken at once, by all of them.
+  { run = "/srv/release 5 '' --urgent; grep urgent /srv/releases/5.toml; /srv/upgrade", stdout_contains = "urgent = true\nrelease 5\n" },
+]
+timeout_secs = 2400

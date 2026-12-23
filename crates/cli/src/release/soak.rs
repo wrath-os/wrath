@@ -19,12 +19,21 @@ const MOST_ANSWERS: usize = 50;
 const HEALTH: &str = "updates health";
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-struct Answers {
+pub(crate) struct Answers {
     /// The last thing found, for people.
     message: String,
     releases: Vec<Answer>,
     /// The release on its way to being good.
     soaking: Option<Soaking>,
+}
+
+/// What a machine found of one release.
+pub(crate) enum Found {
+    Good,
+    /// Never ran it for long enough, but called a later one good.
+    Later,
+    /// Failed, or not good yet, said as what the machine does.
+    Not(String),
 }
 
 /// What became of a release here.
@@ -90,6 +99,12 @@ impl Moment {
     }
 }
 
+/// How long the release the machine at `root` runs has left before it's good, when it's soaking.
+pub(crate) fn left(root: &Path) -> Option<String> {
+    let answers = Answers::read(root);
+    answers.soaking.is_some().then_some(answers.message)
+}
+
 impl Answers {
     /// What the machine at `root` found so far. One that can't be read starts over, which only
     /// makes others wait longer.
@@ -107,6 +122,22 @@ impl Answers {
     fn found(&self, hash: &str) -> Option<bool> {
         let answer = self.releases.iter().find(|answer| answer.hash == hash);
         answer.map(|answer| answer.good)
+    }
+
+    /// What the machine whose answers these are found of release `serial`, whose record is `hash`.
+    /// None when it has run no release, as far as it knows.
+    pub(crate) fn on(&self, serial: u64, hash: &str) -> Option<Found> {
+        let soaking = self.soaking.as_ref().filter(|s| s.hash == hash);
+        let later = || self.releases.iter().any(|a| a.good && a.serial > serial);
+        let why = match (self.found(hash), soaking) {
+            (Some(true), _) => return Some(Found::Good),
+            (_, Some(soaking)) => format!("has {} left", minutes(soaking.left)),
+            (Some(false), None) => "failed it".to_owned(),
+            (None, None) if later() => return Some(Found::Later),
+            (None, None) if self.message.is_empty() => return None,
+            (None, None) => format!("says {}", self.message),
+        };
+        Some(Found::Not(why))
     }
 
     fn answer(&mut self, taken: Taken, good: bool, now: i64) {
@@ -165,10 +196,15 @@ impl Answers {
             since,
             left,
         });
-        let minutes = crate::generations::duration(left.div_ceil(60) * 60);
-        self.message = format!("release {serial} has {minutes} left before it's good here");
+        let left = minutes(left);
+        self.message = format!("release {serial} has {left} left before it's good here");
         Some(self.message.clone())
     }
+}
+
+/// `seconds` as people say them, to the minute.
+fn minutes(seconds: u64) -> String {
+    crate::generations::duration(seconds.div_ceil(60) * 60)
 }
 
 /// Notes how the machine at `root` gets on with the release it took last, and gives why it should

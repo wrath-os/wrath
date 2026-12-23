@@ -18,6 +18,8 @@ pub(crate) struct Release {
     pub commit: String,
     /// The hash of the repository's tree at `commit`, as wrath gives an unpacked tree.
     pub tree: String,
+    /// Whether machines take it without waiting for each other, or for the one before to be good.
+    pub urgent: bool,
     /// By machine name.
     pub systems: BTreeMap<String, Pinned>,
 }
@@ -90,6 +92,7 @@ impl Release {
             repository: string("repository")?,
             commit: string("commit")?,
             tree,
+            urgent: doc.get("urgent").and_then(Item::as_bool).unwrap_or(false),
             systems,
         })
     }
@@ -109,6 +112,9 @@ impl Release {
             quoted(&self.commit),
             quoted(&self.tree),
         );
+        if self.urgent {
+            text += "urgent = true\n";
+        }
         for (name, pinned) in &self.systems {
             let key = toml_edit::Key::new(name.as_str())
                 .display_repr()
@@ -197,6 +203,7 @@ system = "/wrath/store/aaa-system"
     fn reads_what_it_writes() {
         let release = Release::parse(&text(1042, "2026-12-16T10:00:00Z")).unwrap();
         let mut odd = release.clone();
+        odd.urgent = true;
         odd.systems
             .insert("w.1".into(), release.systems["cp1"].clone());
         for release in [release, odd] {

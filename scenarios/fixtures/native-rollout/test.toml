@@ -1,0 +1,10 @@
+# A machine that goes first.
+
+[updates]
+soak = "10s"
+
+[updates.checks.site]
+run = "if grep -q broken /etc/hello; then echo the site is down; exit 1; fi"
+
+[agent]
+allow = [{ from = "tag:prod", verbs = ["get:release"] }]

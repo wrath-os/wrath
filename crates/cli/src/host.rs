@@ -127,6 +127,9 @@ impl Drop for Watch {
     }
 }
 
+/// The most bytes a machine may send of one kind.
+const MOST_OF_A_KIND: u64 = 1 << 20;
+
 impl Remote {
     pub fn new(name: &str) -> Result<Self, String> {
         let starmole = starmole();
@@ -316,6 +319,14 @@ impl Remote {
     pub fn quietly(mut self) -> Self {
         self.quiet = true;
         self
+    }
+
+    /// What the machine says of itself as `kind`, null when it says nothing. One that never stops
+    /// talking is cut off.
+    pub fn kind(&self, kind: &str) -> Result<Value, String> {
+        self.agent()?.client.most = MOST_OF_A_KIND;
+        let data = self.call(&json!({ "verb": "get", "kind": kind }))?;
+        Ok(data.first().map_or(Value::Null, |said| said[kind].clone()))
     }
 
     /// What the machine recorded about itself when it was installed, such as its role.

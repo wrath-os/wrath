@@ -1,0 +1,67 @@
+# What the machines of the rollout have in common: a starmole network and the releases they follow.
+# The keys were made for tests only; the scenario hands them out from the one machine that waits,
+# whose configuration is the whole directory.
+packages = ["jq"]
+
+[files."/etc/hello"]
+text = "release 0\n"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+
+[services.ssh]
+enable = true
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINVT9i1l8CQZZsJhTRcEozCusfQYc5SO+350a7ERJoYX made for tests only\n"
+
+[services.starmole]
+enable = true
+
+# The machines reach nothing but each other.
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777
+
+[[services.starmole.peers]]
+name = "t1"
+node = "e3525916cde4e9b49c2f781b431d338880578182dec5d9c2326970aa985ca07f"
+caps = []
+addrs = ["10.91.0.1:7777"]
+
+[[services.starmole.peers]]
+name = "t2"
+node = "0068e68550aed38044920801e949a5b02273e8709b5213ead8d9222994ed48bc"
+caps = []
+addrs = ["10.91.0.2:7777"]
+
+[[services.starmole.peers]]
+name = "t3"
+node = "07fd23105bd3dbd18cc9343fe057b5261a14ca1d8bbab0cfa7a0e643ef46a68d"
+caps = []
+addrs = ["10.91.0.3:7777"]
+
+[[services.starmole.peers]]
+name = "p1"
+node = "6e359feb81c047f1d622ff062b0ed90d7d00f6dfb1c6b158dc99167c82179c05"
+caps = []
+addrs = ["10.91.0.4:7777"]
+
+[updates]
+automatic = "daily"
+releases = "path:/srv/releases"
+signed_by = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINVT9i1l8CQZZsJhTRcEozCusfQYc5SO+350a7ERJoYX made for tests only"]
+
+[units."wrath-upgrade.service.d/test.conf"]
+Service.Environment = "WRATH_GRAPES=/run/system/grapes"
+
+# What lets the harness reach a system the machine built itself. The image has an agent already,
+# and beside that this one would fail, which no release is good with.
+[units."test-agent.service"]
+Unit = { X-RestartIfChanged = "false", After = "wrath-agent.service" }
+Service = { ExecCondition = "/bin/sh -c '! systemctl is-active -q wrath-agent.service'", ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"

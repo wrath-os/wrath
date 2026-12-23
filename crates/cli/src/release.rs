@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 pub(crate) mod accept;
+pub(crate) mod after;
 pub(crate) mod follow;
 pub(crate) mod halt;
 pub(crate) mod make;
@@ -19,6 +20,10 @@ pub enum ReleaseCommand {
         /// The checkout of the releases branch
         #[arg(long, value_name = "DIR")]
         into: PathBuf,
+        /// Have machines take it at once, without waiting for each other or for the one before to
+        /// be good
+        #[arg(long)]
+        urgent: bool,
     },
     /// Write a halt of a release beside it, to sign and push, so machines pass the release over
     Halt {

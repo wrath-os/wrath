@@ -386,6 +386,7 @@ wrath release make [OPTIONS]
 ```
 
 - `--into <DIR>`: The checkout of the releases branch
+- `--urgent`: Have machines take it at once, without waiting for each other or for the one before to be good
 
 ## `wrath release halt`
 

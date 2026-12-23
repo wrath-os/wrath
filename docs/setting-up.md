@@ -695,8 +695,41 @@ A reboot starts the time over too, so time spent switched off doesn't count.
 
 `wrath status` says how it's going, such as `release: release 1042 has 40 minutes left before it's
 good here`. The agent gives out the last fifty answers as `release`, to callers whose rule allows
-`get:release`, and the starmole console shows it to them too. Other machines don't wait for these
-answers yet.
+`get:release`, and the starmole console shows it to them too.
+
+The other machines wait for those answers with `after`:
+
+```toml
+# roles/test.toml
+[agent]
+allow = [{ from = "tag:prod", verbs = ["get:release"] }]
+
+# roles/prod.toml
+[updates]
+after = ["test-1", "test-2", "test-3"]
+```
+
+The names are those the machines have on starmole. They're asked each time the machine looks for a
+release, and more than half have to answer. It takes the newest one that ran well on at least one
+of them and that the others call good too. A test machine that skipped a release for a later one
+that's good counts as well, since those that look at different times may never run the same one.
+
+So a release that fails on one test machine stops there, and one machine that's switched off holds
+nobody up. Until then `wrath status` says what it waits for, such as `release 1042 waits: it's good
+on test-1; test-2 has 40 minutes left`.
+
+`release make` refuses what would keep a machine waiting for good: a name in `after` that isn't in
+the release, one without `soak` or that lets nobody ask, and machines that wait for each other. It
+also refuses a release that takes `soak` from machines others still wait for: change `after` in one
+release, and the machines it named in the next.
+
+With several configurations in the repository, make the release for the one that goes first before
+the others. In a Kubernetes cluster, name control planes in `after` and never a worker, since a
+worker can't go to a new minor version before they have.
+
+When something can't wait, such as a security fix, make the release with `--urgent`. Machines take
+it at once, without `soak` or `after`, but still check its signatures and halts. `wrath apply` by
+hand doesn't wait either, and says what it passed over.
 
 To install a machine from a release, so it never takes one older than what it was installed
 with, add `--release` to `install`:

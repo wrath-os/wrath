@@ -1666,8 +1666,8 @@ fn run() -> ExitCode {
             None => commands::run(&args),
         },
         Command::Release { command } => match command {
-            release::ReleaseCommand::Make { into } => {
-                machine().and_then(|config| release_make(&config, &modules, &into))
+            release::ReleaseCommand::Make { into, urgent } => {
+                machine().and_then(|config| release_make(&config, &modules, &into, urgent))
             }
             release::ReleaseCommand::Halt { file, why } => release::halt::halt(&file, &why),
             release::ReleaseCommand::Check { file } => release::make::check(&file),
@@ -2908,7 +2908,12 @@ fn evaluate_as(config: &Path, modules: &Path, role: Option<&str>) -> Option<Eval
 
 /// Builds every machine of `config`, fetched from the URL machines follow, and writes a release
 /// of them into `into`.
-fn release_make(config: &Path, modules: &Path, into: &Path) -> Result<ExitCode, String> {
+fn release_make(
+    config: &Path,
+    modules: &Path,
+    into: &Path,
+    urgent: bool,
+) -> Result<ExitCode, String> {
     let Some(config_from::ConfigFrom::Url { url, rev, .. }) = config_from::get() else {
         return Err("a release is made from the URL machines follow, as \
                     `wrath -C github:owner/repo//dir release make`, so it hashes what they fetch"
@@ -2964,7 +2969,7 @@ fn release_make(config: &Path, modules: &Path, into: &Path) -> Result<ExitCode, 
             });
         }
     }
-    release::make::make(into, repository, &commit, &tree, dir, &built)
+    release::make::make(into, repository, &commit, &tree, dir, urgent, &built)
 }
 
 /// Every role of a configuration, or `[None]` for one that describes one machine.

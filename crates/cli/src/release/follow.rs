@@ -1,6 +1,7 @@
 //! Following releases on a machine whose configuration lists `updates.signed_by`: which release
 //! to apply, its configuration fetched and checked, and what's kept once it's applied.
 
+use std::cell::OnceCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -12,6 +13,7 @@ use wrath_eval::Value;
 use wrath_model::Model;
 
 use super::accept::{self, Accepted, Choice, Decision, Found, Rules};
+use super::after;
 use super::halt::HaltFile;
 use super::make::sig_file;
 use super::record::Release;
@@ -64,6 +66,8 @@ pub(crate) struct Settings {
     warn_days: i64,
     /// `updates.soak` in seconds, on a machine that goes first.
     soak: Option<u64>,
+    /// `updates.after`: the machines that have to call a release good first.
+    after: Vec<String>,
 }
 
 /// The strings `model` lists for `option`, or none when it has no such list.
@@ -104,6 +108,7 @@ impl Settings {
                 Some(Value::Str(text)) => crate::generations::parse_duration(text).ok(),
                 _ => None,
             },
+            after: listed(model, "updates.after"),
         })
     }
 }
@@ -154,19 +159,43 @@ pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, Stri
         signed_by: &settings.signed_by,
         signatures: settings.signatures,
         halted_by: &settings.halted_by,
+        waits: &|_, _| None,
     };
-    let decision = accept::choose(&found, accepted.as_ref(), &rules, now())?;
+    let mut decision = accept::choose(&found, accepted.as_ref(), &rules, now())?;
+    let asked = OnceCell::new();
+    let others_wait = |serial: u64, hash: &str| {
+        if settings.after.is_empty() {
+            return None;
+        }
+        let answers = asked.get_or_init(|| after::ask(&settings.after));
+        after::waits(answers, serial, hash)
+    };
+    if what == For::Automatic {
+        let stays = soaks(root, &settings, &found, accepted.as_ref(), &name, &decision)?;
+        let waits = |serial: u64, hash: &str| match &stays {
+            Some(why) => Some(format!("comes later: {why}")),
+            None => others_wait(serial, hash),
+        };
+        let rules = Rules {
+            waits: &waits,
+            ..rules
+        };
+        decision = accept::choose(&found, accepted.as_ref(), &rules, now())?;
+    } else if what == For::Applying
+        && let Choice::Take { release, hash } = &decision.choice
+        && !release.urgent
+    {
+        // By hand it doesn't wait.
+        let soaks = settings.soak.and_then(|_| soak::left(root));
+        let why = soaks.map(|left| format!("comes later: {left}"));
+        if let Some(why) = why.or_else(|| others_wait(release.serial, hash)) {
+            crate::style::note(&format!("on its own, release {} {why}", release.serial));
+        }
+    }
     warn(&decision);
     for (serial, why) in &decision.refused {
         if why.contains("signed two releases") {
             keep_evidence(root, *serial, &found);
-        }
-    }
-    if what == For::Automatic {
-        let stays = soaks(root, &settings, &found, accepted.as_ref(), &name, &decision)?;
-        if let (Some(why), Choice::Take { release, .. }) = (stays, &decision.choice) {
-            let why = format!("release {} comes later: {why}", release.serial);
-            return Ok(Next::Done(stop(root, Kind::Waiting, &why)));
         }
     }
     let (release, hash) = match decision.choice {
@@ -331,6 +360,7 @@ pub(crate) fn for_install(
             releases: None,
             warn_days: 0,
             soak: None,
+            after: Vec::new(),
         },
         None => crate::switching::running_model()
             .and_then(|path| crate::read_model(&path).ok())
@@ -364,6 +394,7 @@ pub(crate) fn for_install(
         signed_by: &settings.signed_by,
         signatures: settings.signatures,
         halted_by: &settings.halted_by,
+        waits: &|_, _| None,
     };
     let decision = accept::choose(&found, None, &rules, now())?;
     warn(&decision);

@@ -46,6 +46,9 @@ pub(crate) struct Rules<'a> {
     pub signatures: usize,
     /// `updates.halted_by`, as written: keys that halt releases, as those in `signed_by` do too.
     pub halted_by: &'a [String],
+    /// Why this machine leaves a release that passes for later, given its record's hash. An
+    /// urgent one isn't asked about.
+    pub waits: &'a dyn Fn(u64, &str) -> Option<String>,
 }
 
 /// A release as found where releases are kept.
@@ -195,6 +198,12 @@ pub(crate) fn choose(
                 if decision.stopped(found, &halting) {
                     continue;
                 }
+                if !release.urgent
+                    && let Some(why) = (rules.waits)(found.serial, &hash)
+                {
+                    waiting.get_or_insert((found.serial, why));
+                    continue;
+                }
                 decision.choice = Choice::Take { release, hash };
                 if let Some(took) = took {
                     decision.stopped(took, &halting);
@@ -305,6 +314,7 @@ mod tests {
             signed_by,
             signatures,
             halted_by: &[],
+            waits: &|_, _| None,
         };
         choose(found, accepted, &rules, NOW).unwrap()
     }
@@ -559,6 +569,7 @@ mod tests {
             signed_by: &[ci.line()],
             signatures: 1,
             halted_by: &[oncall.line()],
+            waits: &|_, _| None,
         };
         let found = [
             found(1, EARLIER, &[&ci]),
@@ -600,6 +611,7 @@ mod tests {
                 signed_by: &signed_by,
                 signatures: 1,
                 halted_by,
+                waits: &|_, _| None,
             };
             let decision = choose(&found, Some(&accepted), &rules, NOW).unwrap();
             assert_eq!(decision.choice == Choice::Nothing, halts);
@@ -647,6 +659,42 @@ mod tests {
     }
 
     #[test]
+    fn one_that_waits_lets_an_older_one_through_and_an_urgent_one_never_waits() {
+        let ci = FileKey::new(1);
+        let mut releases = vec![
+            found(1, EARLIER, &[&ci]),
+            found(2, EARLIER, &[&ci]),
+            found(3, EARLIER, &[&ci]),
+        ];
+        let good = hash(&releases[1].record);
+        let waits =
+            |_: u64, hash: &str| (hash != good).then(|| "waits: a has 2 hours left".to_owned());
+        let nobody = |_: u64, _: &str| Some("comes later".to_owned());
+        let signed_by = [ci.line()];
+        let decide = |found: &[Found], waits| {
+            let rules = Rules {
+                name: "cp1",
+                repository: "github:acme/fleet",
+                signed_by: &signed_by,
+                signatures: 1,
+                halted_by: &[],
+                waits,
+            };
+            choose(found, None, &rules, NOW).unwrap()
+        };
+        assert_eq!(taken(&decide(&releases, &waits)), 2);
+        let decision = decide(&releases, &nobody);
+        let why = "release 3 comes later".to_owned();
+        assert_eq!(decision.choice, Choice::Wait(why));
+
+        let urgent = text(2, EARLIER).replace("\n[systems", "urgent = true\n\n[systems");
+        let record = urgent.into_bytes();
+        releases[1].signatures = ci.sign(&record);
+        releases[1].record = record;
+        assert_eq!(taken(&decide(&releases, &nobody)), 2);
+    }
+
+    #[test]
     fn a_key_it_cant_read_is_an_error() {
         let rules = Rules {
             name: "cp1",
@@ -654,6 +702,7 @@ mod tests {
             signed_by: &["ssh-rsa AAAA".into()],
             signatures: 1,
             halted_by: &[],
+            waits: &|_, _| None,
         };
         let error = choose(&[], None, &rules, NOW).unwrap_err();
         assert!(error.starts_with("updates.signed_by: "), "{error}");

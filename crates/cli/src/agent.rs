@@ -1639,6 +1639,8 @@ pub struct Client<R, W> {
     output: W,
     /// When a line last came from the agent.
     heard: Arc<Mutex<Instant>>,
+    /// How many more bytes it reads, for a caller that asks a machine it doesn't trust.
+    pub most: u64,
 }
 
 impl<R: BufRead, W: Write> Client<R, W> {
@@ -1647,6 +1649,7 @@ impl<R: BufRead, W: Write> Client<R, W> {
             input,
             output,
             heard: Arc::new(Mutex::new(Instant::now())),
+            most: u64::MAX,
         }
     }
 
@@ -1688,7 +1691,13 @@ impl<R: BufRead, W: Write> Client<R, W> {
         let mut line = String::new();
         loop {
             line.clear();
-            if self.input.read_line(&mut line).map_err(gone)? == 0 {
+            let mut input = self.input.by_ref().take(self.most);
+            let read = input.read_line(&mut line).map_err(gone)?;
+            self.most = input.limit();
+            if self.most == 0 {
+                return Err("the agent said too much".into());
+            }
+            if read == 0 {
                 return Err("the agent closed the connection".into());
             }
             if let Ok(mut heard) = self.heard.lock() {

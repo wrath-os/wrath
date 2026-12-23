@@ -66,8 +66,13 @@ them out as `get:release`, and `wrath status` shows them.
 A machine with `after` asks over starmole, going through the releases newest first as today. It
 takes the first where:
 
-- every machine that answers has called it good, and
+- at least one machine has called it good,
+- every other that answers has too, or has called a later one good, and
 - more than half of those named answer.
+
+The later ones count because machines look at different times and skip different releases. With
+releases more often than `soak`, they might never all run the same one. A machine that has run no
+release yet counts as one that doesn't answer.
 
 So one that failed the release, or is still trying it, stops the rest. One that's switched off
 doesn't, as long as most are there. With nobody to ask, it waits. `status` says what for:
@@ -162,7 +167,8 @@ A test cluster that goes first as a whole has no such problem.
 
 `release make` evaluates every machine, so it refuses the mistakes it can see: a name in `after`
 that isn't a machine, one without `soak`, one that doesn't allow `get:release`, and machines that
-wait for each other in a circle.
+wait for each other in a circle. It also refuses one that takes `soak` or `get:release` from
+machines that others still wait for, since those could then never take it.
 
 ## In the core, and outside it
 

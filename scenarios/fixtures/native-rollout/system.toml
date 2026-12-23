@@ -1,0 +1,12 @@
+# The machine that waits for the others.
+include = ["common.toml"]
+
+[system]
+hostname = "p1"
+
+[networking.networks.lan]
+addresses = ["10.91.0.4/24"]
+
+[updates]
+from = "path:/srv/m"
+after = ["t1", "t2", "t3"]

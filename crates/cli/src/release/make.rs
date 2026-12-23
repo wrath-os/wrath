@@ -1,18 +1,24 @@
 //! `wrath release make` and `wrath release check`: writing a release into a checkout of the
 //! releases branch, and saying who signed one and which machines would take it.
 
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use wrath_build::whole;
+use wrath_eval::Value;
 use wrath_model::Model;
 
 use super::accept::Found;
-use super::follow::Settings;
+use super::follow::{Settings, listed};
 use super::halt::{self, Verdict};
 use super::record::{Pinned, Release};
 use super::signature::{self, Key};
+
+/// What's said first of an urgent release.
+const URGENT: &str = "urgent: machines take it at once, without waiting for each other";
 
 /// What a configuration's machines build to, for a release.
 pub(crate) struct Built {
@@ -31,6 +37,7 @@ pub(crate) fn make(
     commit: &str,
     tree: &str,
     configuration: &str,
+    urgent: bool,
     built: &[Built],
 ) -> Result<ExitCode, String> {
     let releases = read_all(dir)?;
@@ -54,9 +61,14 @@ pub(crate) fn make(
             repository: repository.to_owned(),
             commit: commit.to_owned(),
             tree: tree.to_owned(),
+            urgent: false,
             systems: Default::default(),
         },
     };
+    release.urgent |= urgent;
+    if release.urgent {
+        println!("{URGENT}");
+    }
     let before = newest
         .filter(|(newest, _)| newest.serial != release.serial)
         .or_else(|| releases.iter().rev().nth(1))
@@ -72,6 +84,11 @@ pub(crate) fn make(
         );
         release.systems.insert(machine.name.clone(), pinned);
     }
+    let models = models(built, &release);
+    waiting(built, &release, &models)?;
+    if let Some(before) = before.filter(|_| !release.urgent) {
+        still_waiting(before, &release, &models)?;
+    }
     let path = dir.join(format!("{}.toml", release.serial));
     whole::write(&path, release.render()).map_err(|e| format!("{}: {e}", path.display()))?;
     println!(
@@ -84,11 +101,142 @@ pub(crate) fn make(
     Ok(ExitCode::SUCCESS)
 }
 
+type Models<'a> = BTreeMap<&'a str, Cow<'a, Model>>;
+
+/// The configurations of the machines of `release`, those in `built` and the others whose systems
+/// are here.
+fn models<'a>(built: &'a [Built], release: &'a Release) -> Models<'a> {
+    let model = |name: &str, pinned: &Pinned| {
+        let here = built.iter().find(|machine| machine.name == name);
+        here.map(|machine| Cow::Borrowed(&machine.model))
+            .or_else(|| model_of(&pinned.system).map(Cow::Owned))
+    };
+    (release.systems.iter())
+        .filter_map(|(name, pinned)| Some((name.as_str(), model(name, pinned)?)))
+        .collect()
+}
+
+/// Refuses what would keep a machine of `built` waiting for good, as far as it shows here: in
+/// `updates.after`, a name `release` has no system for, a machine that never calls a release good
+/// or lets nobody ask, and machines that wait for each other.
+fn waiting(built: &[Built], release: &Release, models: &Models) -> Result<(), String> {
+    let after = |name: &str| {
+        let model = models.get(name);
+        model.map_or_else(Vec::new, |model| listed(model, "updates.after"))
+    };
+    for machine in built {
+        let name = &machine.name;
+        for first in after(name) {
+            let wrong = match models.get(first.as_str()) {
+                Some(model) => refuses_to_say(model),
+                None if release.systems.contains_key(&first) => None,
+                None => Some(
+                    "which the release has no system for; when it's in another configuration, \
+                     make the release for that one first",
+                ),
+            };
+            if let Some(wrong) = wrong {
+                return Err(format!("{name} waits for {first}, {wrong}"));
+            }
+        }
+        // Every way from it to those it waits for, those they wait for and so on.
+        let mut seen = BTreeSet::new();
+        let mut ways = vec![vec![name.clone()]];
+        while let Some(way) = ways.pop() {
+            for next in after(&way[way.len() - 1]) {
+                let mut way = way.clone();
+                way.push(next.clone());
+                if next == *name {
+                    return Err(format!(
+                        "{name} waits for itself in `updates.after`: {}",
+                        way.join(" -> ")
+                    ));
+                }
+                if seen.insert(next) {
+                    ways.push(way);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses `release` when a machine that runs the release `before` would wait for good to take it:
+/// it still asks the machines `updates.after` named then, and most of them would no longer call a
+/// release good.
+fn still_waiting(before: &Release, release: &Release, models: &Models) -> Result<(), String> {
+    // Machines of a configuration the release isn't made for yet may still come.
+    let made = |name: &str| {
+        before.systems.get(name).is_none_or(|old| {
+            (release.systems.values()).any(|new| new.configuration == old.configuration)
+        })
+    };
+    let answers = |name: &String| match models.get(name.as_str()) {
+        Some(model) => refuses_to_say(model).is_none(),
+        None => release.systems.contains_key(name) || !made(name),
+    };
+    for (name, old) in &before.systems {
+        if !release.systems.contains_key(name) && made(name) {
+            continue;
+        }
+        let Some(model) = model_of(&old.system) else {
+            continue;
+        };
+        let after = listed(&model, "updates.after");
+        let (stay, gone): (Vec<_>, Vec<_>) = after.into_iter().partition(answers);
+        if !gone.is_empty() && stay.len() <= gone.len() {
+            return Err(format!(
+                "{name} waits for {} until it has taken this release, which stops too many of \
+                 them from calling one good; change its `updates.after` in a release of its own \
+                 first, or make this one with `--urgent`",
+                gone.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Why `model` would never tell another machine that a release is good.
+fn refuses_to_say(model: &Model) -> Option<&'static str> {
+    if !model.options.contains_key("updates.soak") {
+        Some("which has no `updates.soak`, so it never calls a release good")
+    } else if !lets_ask(model) {
+        Some("whose agent lets no other machine ask for `get:release`")
+    } else {
+        None
+    }
+}
+
+/// Whether some rule of `model` lets a caller on another machine read what it says of releases.
+fn lets_ask(model: &Model) -> bool {
+    let option = |name: &str| model.options.get(name);
+    let hidden = matches!(option("agent.expose"), Some(Value::Str(at)) if at != "remote");
+    if hidden || !matches!(option("services.starmole.enable"), Some(Value::Bool(true))) {
+        return false;
+    }
+    let Some(Value::List(rules)) = option("agent.allow") else {
+        return false;
+    };
+    rules.iter().any(|rule| {
+        let Value::Table(rule) = rule else {
+            return false;
+        };
+        let elsewhere = matches!(
+            rule.get("from"), Some(Value::Str(from)) if !from.starts_with("local")
+        );
+        let says = |verb: &Value| matches!(verb, Value::Str(v) if v == "*" || v == "get:release");
+        elsewhere && matches!(rule.get("verbs"), Some(Value::List(verbs)) if verbs.iter().any(says))
+    })
+}
+
 /// Says who signed or halted the release at `file`, and for each machine whether it would take it,
 /// by the keys and count the configuration it runs now lists: the system the release before
 /// pinned for it, or this release's when there was none or it isn't here.
 pub(crate) fn check(file: &Path) -> Result<ExitCode, String> {
     let (record, release) = read_release(file)?;
+    if release.urgent {
+        println!("{URGENT}");
+    }
     let signatures = fs::read_to_string(sig_file(file)).unwrap_or_default();
     let halt = super::follow::halt_beside(file);
     let found = Found {
@@ -244,7 +392,7 @@ fn changes(name: &str, pinned: &Pinned, before: Option<&Release>, model: &Model)
 
 #[cfg(test)]
 mod tests {
-    use super::super::record::tests::TREE;
+    use super::super::record::tests::{TREE, text};
     use super::*;
 
     #[test]
@@ -280,6 +428,7 @@ mod tests {
                 commit,
                 TREE,
                 "",
+                false,
                 &[built(name)],
             )
             .unwrap()
@@ -309,6 +458,127 @@ mod tests {
     }
 
     fn make_into(dir: &Path, repository: &str) -> Result<ExitCode, String> {
-        make(dir, repository, "c3", TREE, "", &[built("cp1")])
+        make(dir, repository, "c3", TREE, "", false, &[built("cp1")])
+    }
+
+    #[test]
+    fn an_urgent_release_stays_urgent_as_machines_are_added() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, urgent) in [("cp1", true), ("cp2", false)] {
+            let (dir, built) = (dir.path(), [built(name)]);
+            make(dir, "path:/srv/fleet", "c1", TREE, "", urgent, &built).unwrap();
+        }
+        let text = fs::read_to_string(dir.path().join("1.toml")).unwrap();
+        let one = Release::parse(&text).unwrap();
+        assert!(one.urgent && one.systems.len() == 2);
+    }
+
+    /// A machine that waits for those in `after`, and goes first with `soak`, letting others ask
+    /// with `asks`.
+    fn waits_for(name: &str, after: &[&str], soak: bool, asks: Option<&str>) -> Built {
+        let mut built = built(name);
+        let text = |text: &str| Value::Str(text.to_owned());
+        let options = &mut built.model.options;
+        let after = after.iter().map(|name| text(name)).collect();
+        options.insert("updates.after".into(), Value::List(after));
+        if soak {
+            options.insert("updates.soak".into(), text("2h"));
+        }
+        if let Some(verb) = asks {
+            let rule = [
+                ("from".to_owned(), text("tag:prod")),
+                ("verbs".to_owned(), Value::List(vec![text(verb)])),
+            ];
+            let rules = vec![Value::Table(rule.into())];
+            options.insert("agent.allow".into(), Value::List(rules));
+            options.insert("services.starmole.enable".into(), Value::Bool(true));
+        }
+        built
+    }
+
+    /// A release of `built`, and of `cp1`, whose system isn't here.
+    fn release_of(built: &[Built]) -> Release {
+        let mut release = Release::parse(&text(1, "2026-12-16T10:00:00Z")).unwrap();
+        for machine in built {
+            let pinned = Pinned {
+                configuration: String::new(),
+                system: machine.system.display().to_string(),
+            };
+            release.systems.insert(machine.name.clone(), pinned);
+        }
+        release
+    }
+
+    #[test]
+    fn machines_that_would_wait_for_good_are_refused() {
+        let refused = |built: &[Built]| {
+            let release = release_of(built);
+            waiting(built, &release, &models(built, &release)).err()
+        };
+        let asks = Some("get:release");
+        let test = |name| waits_for(name, &[], true, asks);
+        let prod = |after: &[&str]| waits_for("prod", after, false, None);
+        assert_eq!(refused(&[test("a"), test("b"), prod(&["a", "b"])]), None);
+        // In another configuration, whose system isn't here to look at.
+        assert_eq!(refused(&[prod(&["cp1"])]), None);
+
+        let why = refused(&[test("a"), prod(&["a", "c"])]).unwrap();
+        assert!(why.starts_with("prod waits for c, which the release has no system for"));
+        let why = refused(&[waits_for("a", &[], false, asks), prod(&["a"])]).unwrap();
+        assert!(why.ends_with("which has no `updates.soak`, so it never calls a release good"));
+        for asks in [None, Some("status")] {
+            let why = refused(&[waits_for("a", &[], true, asks), prod(&["a"])]).unwrap();
+            assert!(why.contains("lets no other machine ask"), "{why}");
+        }
+        let everything = waits_for("a", &[], true, Some("*"));
+        assert_eq!(refused(&[everything, prod(&["a"])]), None);
+        for (option, value) in [
+            ("agent.expose", Value::Str("local".into())),
+            ("services.starmole.enable", Value::Bool(false)),
+        ] {
+            let mut hidden = test("a");
+            hidden.model.options.insert(option.into(), value);
+            let why = refused(&[hidden, prod(&["a"])]).unwrap();
+            assert!(why.contains("lets no other machine ask"), "{why}");
+        }
+        let circle = [
+            waits_for("a", &["b"], true, asks),
+            waits_for("b", &["c"], true, asks),
+            waits_for("c", &["a"], true, asks),
+        ];
+        let why = refused(&circle).unwrap();
+        assert_eq!(
+            why,
+            "a waits for itself in `updates.after`: a -> b -> c -> a"
+        );
+        assert!(refused(&[waits_for("a", &["a"], true, asks)]).is_some());
+    }
+
+    #[test]
+    fn a_release_that_would_leave_the_one_before_waiting_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let asks = Some("get:release");
+        let test = |name, soak| waits_for(name, &[], soak, asks);
+        // The one before is read from its system.
+        let mut prod = waits_for("prod", &["a", "b", "c"], false, None);
+        prod.system = dir.path().to_owned();
+        let model = dir.path().join(crate::switching::MODEL);
+        fs::create_dir_all(model.parent().unwrap()).unwrap();
+        fs::write(&model, prod.model.canonical()).unwrap();
+        let before = release_of(&[test("a", true), test("b", true), test("c", true), prod]);
+        let refused = |new: &[Built]| {
+            let release = release_of(new);
+            still_waiting(&before, &release, &models(new, &release)).err()
+        };
+
+        let after = |names: &[&str]| waits_for("prod", names, false, None);
+        let (a, b, c) = (test("a", true), test("b", true), test("c", false));
+        assert_eq!(refused(&[a, b, c, after(&["a", "b"])]), None);
+        let (a, b, c) = (test("a", true), test("b", false), test("c", false));
+        let why = refused(&[a, b, c, after(&["a"])]).unwrap();
+        assert!(why.starts_with("prod waits for b, c until"), "{why}");
+        // Gone from the fleet, and prod with them.
+        assert!(refused(&[test("a", true), after(&["a"])]).is_some());
+        assert_eq!(refused(&[test("a", true)]), None);
     }
 }
