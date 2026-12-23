@@ -83,7 +83,7 @@ runs.
    provides the image and what it expects. The network boot, enrolling and installing from afar are
    built (0070, 0073); the rules are left.
 9. **Rollouts.** Machines that go first, halts, your own checks, turns for etcd (0072; `fleet.md`,
-   step 3).
+   step 3). Built.
 10. **Trust in what runs.** One Secure Boot image per role, signed by CI, with what's particular
     to each machine sealed to its TPM; measured boot; the TPM identity attested when a machine
     enrols and when it asks for secrets.

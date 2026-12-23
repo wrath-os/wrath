@@ -1,0 +1,106 @@
+title = "members of an etcd cluster that upgrade at the same moment restart one at a time"
+notes = "Three VMs on a network of their own, in one cluster, whose etcd takes ten seconds to start. m1 tells the others what to do over SSH, and writes to the cluster all the while: /srv/gap says the longest it couldn't, in seconds. `/srv/on N COMMAND` runs one on another machine, and `/srv/version N` makes the next version and copies it to all of them."
+
+[vm]
+config = "scenarios/fixtures/native-etcd-turns"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target", "unit:sshd.service"]
+peers = [
+  { name = "m2", config = "scenarios/fixtures/native-etcd-turns/m2" },
+  { name = "m3", config = "scenarios/fixtures/native-etcd-turns/m3" },
+]
+steps = [
+  { run = '''
+mkdir -p /srv && cp -r /run/wrath-share/configs/native-etcd-turns /srv/m && install -m 600 /srv/m/keys/ssh /root/key
+cat > /srv/on <<'END'
+#!/bin/sh
+host=$1; shift
+exec ssh -i /root/key -o ConnectTimeout=5 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@10.92.0.$host "$@"
+END
+cat > /srv/version <<'END'
+#!/bin/sh
+sed -i "s/version [0-9]*/version $1/" /srv/m/common.toml
+for n in 2 3; do tar -C /srv -cf - m | /srv/on $n 'rm -rf /srv/m && mkdir -p /srv && tar -C /srv -xf -' || exit 1; done
+END
+cat > /srv/etcdctl <<'END'
+#!/bin/sh
+cd /var/lib/etcd-member/pki
+ETCDCTL_CACERT=ca.crt ETCDCTL_CERT=node.crt ETCDCTL_KEY=node.key exec etcdctl "$@"
+END
+# Writes through whichever member takes it.
+cat > /srv/write <<'END'
+#!/bin/sh
+last=$(date +%s) longest=0
+while true; do
+  for n in 1 2 3; do
+    /srv/etcdctl --endpoints https://10.92.0.$n:2379 --dial-timeout 1s --command-timeout 2s put written $last >/dev/null 2>&1 && break
+  done && {
+    now=$(date +%s)
+    [ $((now - last)) -le "$longest" ] || { longest=$((now - last)); echo $longest > /srv/gap; }
+    last=$now
+  }
+  sleep 0.2
+done
+END
+chmod +x /srv/on /srv/version /srv/etcdctl /srv/write
+for n in 2 3; do until /srv/on $n true 2>/dev/null; do sleep 1; done; done
+wrath etcd create prod
+for n in 2 3; do /srv/on $n wrath etcd join "$(wrath etcd admit "$(/srv/on $n wrath etcd request)")"; done
+''', stdout_contains = "m2 joined prod\nm3 joined prod" },
+  # All three switch to a system that restarts etcd at the same moment. The writes go on, as they
+  # couldn't with two members starting for ten seconds.
+  { run = '''
+/srv/version 2; echo 0 > /srv/gap; systemd-run --quiet --unit writes /srv/write
+apply() { echo "wrath --source grapes=/run/system/grapes -C path:/srv/m$1 apply --yes"; }
+/srv/on 2 "$(apply //m2)" > /tmp/2 2>&1 & /srv/on 3 "$(apply //m3)" > /tmp/3 2>&1 & $(apply) > /tmp/1 2>&1 & wait
+systemctl stop writes; tail -n 4 /tmp/1 /tmp/2 /tmp/3 >&2
+grep -h -o 'waiting: m[123] is upgrading' /tmp/[123] | head -n 1 | cut -c 1-10
+for n in 1 2 3; do /srv/on $n 'systemctl show -P Description etcd'; done
+echo "stopped for $(cat /srv/gap)s" >&2; [ "$(cat /srv/gap)" -lt 9 ] && echo went on
+/srv/etcdctl get wrath/turn | wc -l
+''', stdout_contains = "waiting: m\netcd, version 2\netcd, version 2\netcd, version 2\nwent on\n0" },
+  # With one member down, no other goes.
+  { on = "m3", run = "systemctl stop etcd; echo stopped", stdout_contains = "stopped" },
+  { run = "/srv/version 3; wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | tail -n 1; systemctl show -P Description etcd; /srv/etcdctl get wrath/turn | wc -l", stdout_contains = "not upgrading yet: etcd isn't well on m3\netcd, version 2\n0" },
+  { on = "m3", run = "systemctl start etcd; echo started", stdout_contains = "started" },
+  { until = "wrath etcd status | grep '3 of 3 members answer'" },
+  # Reboots take turns too, and a member gives its turn up once it's back.
+  { run = '''
+sed -i 's/^reboot = true/&\nswitch = "boot"/' /srv/m/common.toml; /srv/version 4
+echo 0 > /srv/gap; systemd-run --quiet --unit writes /srv/write
+for n in 2 3; do /srv/on $n 'cat /proc/sys/kernel/random/boot_id' > /tmp/boot$n; done
+for n in 2 3; do /srv/on $n systemctl start --no-block wrath-upgrade; done
+echo started''', stdout_contains = "started" },
+  { until = "for n in 2 3; do /srv/on $n 'grep -q \"version 4\" /etc/hello && systemctl is-active -q etcd && cat /proc/sys/kernel/random/boot_id' > /tmp/now || exit 1; ! cmp -s /tmp/now /tmp/boot$n || exit 1; done; [ \"$(/srv/etcdctl get wrath/turn | wc -l)\" = 0 ]" },
+  { run = "systemctl stop writes; echo \"stopped for $(cat /srv/gap)s\" >&2; [ \"$(cat /srv/gap)\" -lt 9 ] && echo went on", stdout_contains = "went on" },
+  # One that doesn't boot falls back and keeps its turn, though its etcd is well all along, so the
+  # others don't try the same.
+  { run = '''
+cp /srv/m/common.toml /tmp/good.toml
+cat >> /srv/m/common.toml <<'END'
+[units."never-works.service"]
+Service = { Type = "oneshot", ExecStart = "/bin/false" }
+[boot]
+tries = 1
+[boot.health]
+checks = ["never-works.service"]
+within = "3min"
+END
+/srv/version 5; /srv/on 2 systemctl start --no-block wrath-upgrade; echo started''', stdout_contains = "started" },
+  { until = "/srv/on 2 \"wrath status --json 2>/dev/null | grep -q '\\\"boot_failed\\\": {' && journalctl -b -u etcd-upgraded | grep -q 'keeps its turn'\"" },
+  { run = """
+cp /tmp/good.toml /srv/m/common.toml; /srv/version 6; /srv/on 2 cat /etc/hello
+wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | tail -n 1 | cut -d , -f 1
+/srv/on 2 wrath etcd after-upgrade; /srv/etcdctl get wrath/turn | wc -l""", stdout_contains = "version 4\nnot upgrading yet: m2 is upgrading\n0" },
+  # A switch that's killed while it restarts etcd leaves no turn behind.
+  { run = '''
+systemd-run --quiet --unit cut wrath --source grapes=/run/system/grapes -C path:/srv/m apply --yes
+until [ "$(systemctl show -P ActiveState etcd)" = activating ]; do sleep 0.2; done
+systemctl kill -s KILL cut
+/srv/etcdctl --endpoints https://10.92.0.2:2379 get wrath/turn --print-value-only | cut -c 1-3''', stdout_contains = "m1 " },
+  { until = "[ \"$(/srv/etcdctl get wrath/turn | wc -l)\" = 0 ] && wrath etcd status | grep '3 of 3 members answer'" },
+  # One that's gone for good while it had its turn holds nobody up once it's forgotten.
+  { run = "/srv/on 3 systemctl stop etcd; echo gone", stdout_contains = "gone" },
+  { run = "/srv/version 7; /srv/etcdctl put wrath/turn 'm3 2026-12-24T10:00:00Z' >/dev/null; wrath --source grapes=/run/system/grapes apply --automatic 2>&1 | tail -n 1; wrath etcd forget 10.92.0.3 | head -n 1; /srv/etcdctl get wrath/turn | wc -l", stdout_contains = "not upgrading yet: m3 is upgrading, since 2026-12-24T10:00:00Z\nforgot 10.92.0.3\n0" },
+]
+timeout_secs = 1800

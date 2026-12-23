@@ -1,0 +1,40 @@
+# What three members of an etcd cluster share, each upgrading from a copy of this directory. The
+# key was made for tests only.
+packages = ["jq"]
+
+[files."/etc/hello"]
+text = "version 1\n"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+
+[services.etcd]
+enable = true
+networks = ["10.92.0.0/24"]
+
+# Slow to start, so two of them restarting at once would be seen.
+[units."etcd.service.d/test.conf"]
+Unit.Description = "etcd, version 1"
+Service.ExecStartPre = "/run/system/bin/sleep 10"
+
+[services.ssh]
+enable = true
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOCLalU0NpHD6z/AhYq76Sf4VkmMFmNfRIIJ2AIYNJ7M made for tests only\n"
+
+[updates]
+automatic = "daily"
+reboot = true
+
+# One that waits for its turn asks again sooner than on a real machine.
+[units."wrath-upgrade.service.d/test.conf"]
+Service = { Environment = "WRATH_GRAPES=/run/system/grapes", RestartSec = "5s" }
+
+# What lets the harness reach a system the machine built itself. The image has an agent already.
+[units."test-agent.service"]
+Unit = { X-RestartIfChanged = "false", After = "wrath-agent.service" }
+Service = { ExecCondition = "/bin/sh -c '! systemctl is-active -q wrath-agent.service'", ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"

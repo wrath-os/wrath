@@ -12,6 +12,7 @@
 - [Your first cluster](first-cluster.md)
 - [A cluster over the network](netboot-cluster.md)
 - [Kubernetes](kubernetes.md)
+- [etcd](etcd.md)
 - [Packages](packages.md)
 - [A home of your own](homes.md)
 - [Projects](projects.md)
