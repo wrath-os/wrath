@@ -140,6 +140,17 @@ impl Answers {
         Some(Found::Not(why))
     }
 
+    /// When release `serial`, whose record is `hash`, or else the first later one, was called good
+    /// here.
+    pub(crate) fn good_since(&self, serial: u64, hash: &str) -> Option<i64> {
+        let good = || self.releases.iter().filter(|answer| answer.good);
+        let this = good().find(|answer| answer.hash == hash);
+        this.map(|answer| answer.at).or_else(|| {
+            let later = good().filter(|answer| answer.serial > serial);
+            later.map(|answer| answer.at).min()
+        })
+    }
+
     fn answer(&mut self, taken: Taken, good: bool, now: i64) {
         self.releases.retain(|answer| answer.hash != taken.hash);
         self.releases.push(Answer {
@@ -203,7 +214,7 @@ impl Answers {
 }
 
 /// `seconds` as people say them, to the minute.
-fn minutes(seconds: u64) -> String {
+pub(super) fn minutes(seconds: u64) -> String {
     crate::generations::duration(seconds.div_ceil(60) * 60)
 }
 

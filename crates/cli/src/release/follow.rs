@@ -68,6 +68,8 @@ pub(crate) struct Settings {
     soak: Option<u64>,
     /// `updates.after`: the machines that have to call a release good first.
     after: Vec<String>,
+    /// `updates.over` in seconds: how long the machines that waited are spread over.
+    over: Option<u64>,
 }
 
 /// The strings `model` lists for `option`, or none when it has no such list.
@@ -98,17 +100,19 @@ impl Settings {
             Some(Value::Str(url)) => Some(url.clone()),
             _ => None,
         };
+        let seconds = |name: &str| match model.options.get(name) {
+            Some(Value::Str(text)) => crate::generations::parse_duration(text).ok(),
+            _ => None,
+        };
         Some(Settings {
             signed_by,
             signatures: usize::try_from(int("updates.signatures", 1)).unwrap_or(1),
             halted_by: listed(model, "updates.halted_by"),
             releases,
             warn_days: int("updates.release_warn", 30),
-            soak: match model.options.get("updates.soak") {
-                Some(Value::Str(text)) => crate::generations::parse_duration(text).ok(),
-                _ => None,
-            },
+            soak: seconds("updates.soak"),
             after: listed(model, "updates.after"),
+            over: seconds("updates.over"),
         })
     }
 }
@@ -169,6 +173,7 @@ pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, Stri
         }
         let answers = asked.get_or_init(|| after::ask(&settings.after));
         after::waits(answers, serial, hash)
+            .or_else(|| after::later(answers, (serial, hash), (&name, settings.over?), now()))
     };
     if what == For::Automatic {
         let stays = soaks(root, &settings, &found, accepted.as_ref(), &name, &decision)?;
@@ -361,6 +366,7 @@ pub(crate) fn for_install(
             warn_days: 0,
             soak: None,
             after: Vec::new(),
+            over: None,
         },
         None => crate::switching::running_model()
             .and_then(|path| crate::read_model(&path).ok())

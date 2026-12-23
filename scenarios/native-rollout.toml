@@ -70,7 +70,11 @@ for t in t1 t2 t3; do starmole ping -c 1 $t >/dev/null 2>&1 && echo reached $t; 
   # With most of them gone there's nobody to go by, and p1 waits.
   { on = "t2", run = "systemctl stop starmole.service && echo off", stdout_contains = "off" },
   { run = "/srv/release 4; /srv/tests; /srv/on t2 cat /etc/hello; /srv/upgrade", stdout_contains = "release 4\nrelease 3\nrelease 4 waits: it's good on t1; t2 doesn't answer (" },
-  # An urgent one is taken at once, by all of them.
-  { run = "/srv/release 5 '' --urgent; grep urgent /srv/releases/5.toml; /srv/upgrade", stdout_contains = "urgent = true\nrelease 5\n" },
+  # With `over`, p1 waits for its place in that time once the others call it good. An urgent one is
+  # taken at once, by all of them, and brings it.
+  { run = "sed -i '/^after = /a over = \"6h\"' /srv/m/system.toml; /srv/release 5 '' --urgent; grep urgent /srv/releases/5.toml; /srv/upgrade", stdout_contains = "urgent = true\nrelease 5\n" },
+  { on = "t2", run = "systemctl start starmole.service && echo on", stdout_contains = "on" },
+  { run = "/srv/release 6; /srv/tests; /srv/upgrade", stdout_contains = "release 5\nrelease 6 waits: it's good on the machines that go first, and this one takes it in " },
+  { run = "date -s '+6 hours' >/dev/null; /srv/upgrade", stdout_contains = "release 6\n" },
 ]
 timeout_secs = 2400

@@ -718,6 +718,22 @@ So a release that fails on one test machine stops there, and one machine that's 
 nobody up. Until then `wrath status` says what it waits for, such as `release 1042 waits: it's good
 on test-1; test-2 has 40 minutes left`.
 
+When a release is good, everyone after the test machines takes it within the hour. To spread them
+out, say over how long:
+
+```toml
+# roles/prod.toml
+[updates]
+automatic = "hourly"
+after = ["test-1", "test-2", "test-3"]
+over = "6h"
+```
+
+The six hours count from when the last test machine that answers called the release good. Each
+machine has a place of its own in them, another one for each release, and `wrath status` says how
+long it has left. So there's time to notice what the test machines didn't, and to halt the release.
+Machines look when their upgrade timer runs, so with `automatic = "daily"` nothing is spread.
+
 `release make` refuses what would keep a machine waiting for good: a name in `after` that isn't in
 the release, one without `soak` or that lets nobody ask, and machines that wait for each other. It
 also refuses a release that takes `soak` from machines others still wait for: change `after` in one
@@ -728,8 +744,8 @@ the others. In a Kubernetes cluster, name control planes in `after` and never a 
 worker can't go to a new minor version before they have.
 
 When something can't wait, such as a security fix, make the release with `--urgent`. Machines take
-it at once, without `soak` or `after`, but still check its signatures and halts. `wrath apply` by
-hand doesn't wait either, and says what it passed over.
+it at once, without `soak`, `after` or `over`, but still check its signatures and halts. `wrath
+apply` by hand doesn't wait either, and says what it passed over.
 
 To install a machine from a release, so it never takes one older than what it was installed
 with, add `--release` to `install`:

@@ -1,10 +1,13 @@
 //! Waiting for the machines `updates.after` names to call a release good, which those with
-//! `updates.soak` do. They're asked over starmole, by the agent's `get:release`.
+//! `updates.soak` do. They're asked over starmole, by the agent's `get:release`. With
+//! `updates.over`, each machine that waited takes it at a place of its own in that time.
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::soak::{Answers, Found};
+use sha2::{Digest, Sha256};
+
+use super::soak::{Answers, Found, minutes};
 
 /// How long all of them together get to answer.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -74,6 +77,39 @@ pub(crate) fn waits(answers: &[Answer], serial: u64, hash: &str) -> Option<Strin
     Some(format!("waits: {}", crate::kinds::short(&said.join("; "))))
 }
 
+/// Why the machine `name` has to wait a while longer for release `serial`, which nothing in
+/// `answers` holds back: the machines that waited each have a place in the `over` seconds from when
+/// the last of those asked called it good.
+pub(crate) fn later(
+    answers: &[Answer],
+    (serial, hash): (u64, &str),
+    (name, over): (&str, u64),
+    now: i64,
+) -> Option<String> {
+    let good = answers
+        .iter()
+        .filter_map(|(_, answer)| answer.as_ref().ok()?.good_since(serial, hash))
+        .max()?;
+    let goes = good.saturating_add_unsigned(place(name, serial, over));
+    let left = u64::try_from(goes.saturating_sub(now))
+        .ok()
+        .filter(|left| *left > 0)?;
+    Some(format!(
+        "waits: it's good on the machines that go first, and this one takes it in {}",
+        minutes(left)
+    ))
+}
+
+/// Where in `over` seconds the machine `name` takes release `serial`: anywhere, but always the
+/// same, and another place for each release, so it isn't the same machines that go early.
+fn place(name: &str, serial: u64, over: u64) -> u64 {
+    let digest = Sha256::digest(format!("{serial} {name}"));
+    let start = digest
+        .first_chunk()
+        .map_or(0, |bytes| u64::from_be_bytes(*bytes));
+    start % over.max(1)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
@@ -137,6 +173,36 @@ mod tests {
         ] });
         let answers = [ran("b", &[3]), said("c", failed)];
         assert!(waits(&answers, 3, "sha256-3").is_some());
+    }
+
+    #[test]
+    fn machines_that_waited_take_it_spread_from_when_the_last_called_it_good() {
+        let at = |name: &str, serial: u64, at: i64| {
+            let hash = format!("sha256-{serial}");
+            let releases = json!([{ "serial": serial, "hash": hash, "good": true, "at": at }]);
+            said(name, json!({ "message": "x", "releases": releases }))
+        };
+        // The second went past it, which counts from when that one was good.
+        let answers = [at("a", 2, 1000), at("b", 3, 5000), silent("c")];
+        let place = i64::try_from(place("web-1", 2, 7200)).unwrap();
+        let later = |now| later(&answers, (2, HASH), ("web-1", 7200), now);
+        let why =
+            "waits: it's good on the machines that go first, and this one takes it in 1 minute";
+        assert_eq!(later(5000 + place - 1).as_deref(), Some(why));
+        assert_eq!(later(5000 + place), None);
+    }
+
+    #[test]
+    fn machines_go_at_places_of_their_own_that_differ_by_release() {
+        let mut places: Vec<_> = (0..200)
+            .map(|n| place(&format!("web-{n}"), 7, 1000))
+            .collect();
+        assert!(places.iter().all(|place| *place < 1000));
+        assert_eq!(place("web-0", 7, 1000), places[0]);
+        assert_ne!(place("web-0", 8, 1000), places[0]);
+        places.sort_unstable();
+        // Some go early and some late, with nothing like all of them at once.
+        assert!(places[20] < 250 && places[180] > 750, "{places:?}");
     }
 
     #[test]
