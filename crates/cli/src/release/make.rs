@@ -8,7 +8,9 @@ use std::process::ExitCode;
 use wrath_build::whole;
 use wrath_model::Model;
 
+use super::accept::Found;
 use super::follow::Settings;
+use super::halt::{self, Verdict};
 use super::record::{Pinned, Release};
 use super::signature::{self, Key};
 
@@ -21,7 +23,8 @@ pub(crate) struct Built {
 
 /// Writes a release of `built`, the machines of the configuration in `configuration` of
 /// `repository` at `commit`, whose tree hashes to `tree`, into `dir`. A release there for the
-/// same commit that nobody signed yet gets these machines added; otherwise it's the next serial.
+/// same commit that nobody signed or halted yet gets these machines added; otherwise it's the next
+/// serial.
 pub(crate) fn make(
     dir: &Path,
     repository: &str,
@@ -42,7 +45,7 @@ pub(crate) fn make(
         ));
     }
     let pending = newest
-        .filter(|(release, signed)| !signed && release.commit == commit && release.tree == tree);
+        .filter(|(release, closed)| !closed && release.commit == commit && release.tree == tree);
     let mut release = match pending {
         Some((release, _)) => release.clone(),
         None => Release {
@@ -81,14 +84,19 @@ pub(crate) fn make(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Says who signed the release at `file`, and for each machine whether it would take it, by
-/// the keys and count the configuration it runs now lists: the system the release before
+/// Says who signed or halted the release at `file`, and for each machine whether it would take it,
+/// by the keys and count the configuration it runs now lists: the system the release before
 /// pinned for it, or this release's when there was none or it isn't here.
 pub(crate) fn check(file: &Path) -> Result<ExitCode, String> {
-    let record = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let release = Release::parse(&String::from_utf8_lossy(&record))
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let (record, release) = read_release(file)?;
     let signatures = fs::read_to_string(sig_file(file)).unwrap_or_default();
+    let halt = super::follow::halt_beside(file);
+    let found = Found {
+        serial: release.serial,
+        record,
+        signatures,
+        halt,
+    };
     let dir = file.parent().unwrap_or(Path::new("."));
     let before = read_all(dir)?
         .into_iter()
@@ -117,7 +125,17 @@ pub(crate) fn check(file: &Path) -> Result<ExitCode, String> {
             .iter()
             .filter_map(|l| Key::parse(l).ok())
             .collect();
-        let signers = signature::signers(&signatures, &record, &keys);
+        let halting = settings.signed_by.iter().chain(&settings.halted_by);
+        match halt::verdict(&found, &halting.map(String::as_str).collect::<Vec<_>>()) {
+            Some(Verdict::Halted(why)) => {
+                println!("{name}: passes it over, as it {why}");
+                everyone_takes = false;
+                continue;
+            }
+            Some(Verdict::Ignored(why)) => println!("{name}: it {why}"),
+            None => {}
+        }
+        let signers = found.signers(&keys);
         let names: Vec<&str> = signers
             .iter()
             .map(|&i| comment(&settings.signed_by[i]))
@@ -142,28 +160,37 @@ pub(crate) fn check(file: &Path) -> Result<ExitCode, String> {
     })
 }
 
-/// The signatures beside a release's file.
-fn sig_file(record: &Path) -> PathBuf {
+/// The release at `file`, and the bytes of its record.
+pub(super) fn read_release(file: &Path) -> Result<(Vec<u8>, Release), String> {
+    let record = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let release = Release::parse(&String::from_utf8_lossy(&record))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok((record, release))
+}
+
+/// The signatures beside a release's or a halt's file.
+pub(super) fn sig_file(record: &Path) -> PathBuf {
     let mut name = record.as_os_str().to_owned();
     name.push(".sig");
     PathBuf::from(name)
 }
 
 /// What a key line calls its key: its comment, or the key itself.
-fn comment(line: &str) -> &str {
+pub(super) fn comment(line: &str) -> &str {
     let mut words = line.splitn(3, ' ');
     let (_, key, comment) = (words.next(), words.next(), words.next());
     comment.or(key).unwrap_or(line)
 }
 
-/// The releases in `dir`, oldest first, each with whether anyone signed it.
+/// The releases in `dir`, oldest first, each with whether anyone signed or halted it.
 fn read_all(dir: &Path) -> Result<Vec<(Release, bool)>, String> {
     let mut releases = Vec::new();
     for found in super::follow::found_in(dir)? {
         let text = String::from_utf8_lossy(&found.record);
         let release =
             Release::parse(&text).map_err(|e| format!("release {}: {e}", found.serial))?;
-        releases.push((release, !found.signatures.trim().is_empty()));
+        let closed = !found.signatures.trim().is_empty() || found.halt.is_some();
+        releases.push((release, closed));
     }
     releases.sort_by_key(|(release, _)| release.serial);
     Ok(releases)
@@ -191,6 +218,7 @@ fn changes(name: &str, pinned: &Pinned, before: Option<&Release>, model: &Model)
     for option in [
         "updates.signed_by",
         "updates.signatures",
+        "updates.halted_by",
         "agent.allow",
         "agent.reset_signed_by",
     ] {
@@ -266,6 +294,11 @@ mod tests {
         assert!(dir.path().join("2.toml").exists());
         make("c2", "cp1");
         assert!(dir.path().join("3.toml").exists());
+
+        // One halted before anyone signed it stays as it was, or the halt would name another.
+        fs::write(dir.path().join("3.halt"), "halted").unwrap();
+        make("c2", "cp2");
+        assert!(dir.path().join("4.toml").exists());
 
         let other = make_into(dir.path(), "path:/srv/other");
         assert!(

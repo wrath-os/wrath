@@ -87,11 +87,16 @@ pub(crate) fn armored(text: &str) -> Vec<&str> {
     found
 }
 
-/// Which of `keys` signed `record` as a release, each once.
-pub(crate) fn signers(signatures: &str, record: &[u8], keys: &[Key]) -> BTreeSet<usize> {
+/// Which of `keys` signed `record` in `namespace`, each once.
+pub(crate) fn signers(
+    signatures: &str,
+    record: &[u8],
+    namespace: &str,
+    keys: &[Key],
+) -> BTreeSet<usize> {
     armored(signatures)
         .into_iter()
-        .filter_map(|armored| signer(armored, record, NAMESPACE, keys).ok())
+        .filter_map(|armored| signer(armored, record, namespace, keys).ok())
         .collect()
 }
 

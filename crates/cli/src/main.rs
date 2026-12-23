@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use generations::Switch;
-use release::follow::Next;
+use release::follow::{For, Next};
 use wrath_build::image::INSTALL;
 use wrath_build::seed_pack;
 use wrath_build::store::Lab;
@@ -896,11 +896,20 @@ fn run() -> ExitCode {
     }
     if let Some(url) = &url {
         let fetched = match (&releases, &cli.command) {
-            (Some(running), _) => match release::follow::resolve(running, url, automatic) {
-                Ok(Next::Config(dir)) => Ok(dir),
-                Ok(Next::Done(code)) => return code,
-                Err(message) => Err(message),
-            },
+            (Some(running), command) => {
+                let what = if automatic {
+                    For::Automatic
+                } else if matches!(command, Command::Apply { .. } | Command::Try { .. }) {
+                    For::Applying
+                } else {
+                    For::Reading
+                };
+                match release::follow::resolve(running, url, what) {
+                    Ok(Next::Config(dir)) => Ok(dir),
+                    Ok(Next::Done(code)) => return code,
+                    Err(message) => Err(message),
+                }
+            }
             (
                 None,
                 Command::Install {
@@ -1660,6 +1669,7 @@ fn run() -> ExitCode {
             release::ReleaseCommand::Make { into } => {
                 machine().and_then(|config| release_make(&config, &modules, &into))
             }
+            release::ReleaseCommand::Halt { file, why } => release::halt::halt(&file, &why),
             release::ReleaseCommand::Check { file } => release::make::check(&file),
         },
         Command::Cache { command } => {

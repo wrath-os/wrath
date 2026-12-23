@@ -387,9 +387,20 @@ wrath release make [OPTIONS]
 
 - `--into <DIR>`: The checkout of the releases branch
 
+## `wrath release halt`
+
+Write a halt of a release beside it, to sign and push, so machines pass the release over
+
+```text
+wrath release halt [OPTIONS] <FILE>
+```
+
+- `<FILE>`: The release, such as `releases/1042.toml`
+- `--why <TEXT>`: What's wrong with it, in a line, which machines show
+
 ## `wrath release check`
 
-Say who signed a release, and which machines would take it
+Say who signed or halted a release, and which machines would take it
 
 ```text
 wrath release check [OPTIONS] <FILE>

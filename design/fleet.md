@@ -63,8 +63,8 @@ signed releases, and 2026-12-16 by 0066. The agent's side is decision 0057.
 | Release | A step of a repository: commit, tree and lock hashes, each machine's system | a branch |
 | Signer | A key a role lists as one that may sign releases for it | git, a person |
 | Source | Where a machine fetches releases, configuration and builds | `[updates] from` |
-| Rollout | Machines moving to a release in their slots, braked by its canaries | the machines |
-| Halt | A signed record that stops a rollout; it can only delay | any source |
+| Rollout | Machines moving to a release, once those that go first call it good | the machines |
+| Halt | A signed record that stops a release; it can only delay (0072) | any source |
 | Health check | A unit a role declares; gates `boot-complete.target`, tests local function | role |
 | Guard | A module's step before or after a disruptive change: drain, wait for quorum | module |
 | Window | When reboot-tier changes may happen, per role | repository |
@@ -280,11 +280,6 @@ issued = 2026-12-11T10:00:00Z
 [systems]                    # by machine: machine values make each system its own
 cp1 = "/wrath/store/...-system"
 storage1 = "/wrath/store/...-system"
-
-[rollout]
-start = 2026-12-11T12:00:00Z
-duration = "6h"
-canaries = ["node:51f8a2c9e3...", "node:a1b2..."]
 ```
 
 Signatures are SSH signatures, kept beside the record so adding one never changes what was
@@ -352,26 +347,27 @@ serials make the machine a new, pending one.
    checkout, which shows the whole diff since the last release with changes to secrets, signer
    keys, caches and `[agent] allow` flagged) and sign it on their own devices. The release is
    published to the sources.
-3. Each machine sees the release and works out its slot from a hash of its node id and the
-   release, spread over the rollout's duration. The canaries' slots come first.
-4. Past the canaries' slot, a machine asks the canaries the release names, over starmole, and
-   moves only once enough of them report the release healthy for long enough. Stopping needs
-   several failures, so one bad node can't freeze every rollout.
-5. In its slot the machine fetches the release, checks it and applies:
+3. Each machine sees the release. Those whose role has `updates.soak` go first, and call it good
+   once they've run it that long with every check passing (0072).
+4. A machine whose role has `updates.after` asks the machines named there, over starmole, and
+   moves once those that answer, more than half of them, have called it good. One that failed it
+   stops the rest. `updates.over` spreads them out from there.
+5. In its turn the machine fetches the release, checks it and applies:
    - Live and next-login changes switch now.
    - Soft-reboot and reboot changes are staged with `--boot` and wait for a window. Guards run
      first (drain the node, wait for etcd quorum). Machines sharing a quorum take a lease from
-     what the quorum protects: an etcd lock or a Kubernetes Lease through the module's guard, or
-     a small lock service any machine can run for groups with no lock of their own.
+     what the quorum protects, through the module's guard: an etcd lock or a record in Kubernetes.
    - A change that touches the agent, starmole or networking is applied as a `try`, kept once the
      machine's starmole daemon reaches the network again, or a person confirms.
-6. Health checks pass, the machine reports, and later slots see it among the healthy.
+6. Health checks pass, and the machine reports.
 
 The decision is a pure function of the release, the machine's state and what it heard, and its
-inputs and result are in `status --json`: "waiting: slot at 14:10, 2 of 3 canaries healthy".
+inputs and result are in `status --json`: "waiting: release 1042 is good on test-1, and test-2 has
+40 minutes left".
 
-A signed halt stops a rollout wherever it's found. It can only delay, so halt keys can be handed
-out widely: to on-call people, auditors and monitoring. A signed resume lifts it.
+A signed halt stops a release wherever it's found. It can only delay, so halt keys can be handed
+out widely: to on-call people, auditors and monitoring. It isn't lifted: a new release of the same
+commit is signed again.
 
 What needs a person is set per role and per tier. Approvals are per role and release, with a
 ceiling: "live changes, restarting these units". A machine whose own plan goes past it (a reboot
@@ -383,7 +379,7 @@ A module marks the units that hold quorum or serve traffic. A live change that r
 paced like a reboot, and a role can set how many restarted units send a live change to a window.
 The plan says "restarts 140 units" as plainly as "needs a reboot".
 
-A Kubernetes version change isn't spread over slots: its cluster command sequences it.
+A Kubernetes version change isn't spread out: its cluster command sequences it.
 
 ### Going back
 
@@ -596,14 +592,14 @@ Existing verbs, with targets, before any new command:
 | `wrath apply --host SEL` | From a checkout: push to the selection now, if allowed to `push` |
 | `wrath release make URL` | Make a release candidate and show what it changes |
 | `wrath release check FILE` | Who signed, and which machines would take it |
-| `wrath halt SERIAL` | Sign a halt for a release's rollout; `--resume` lifts it |
+| `wrath release halt FILE --why TEXT` | Write a halt of a release, to sign and publish |
 | `wrath rollback --host SEL` | Sign a rollback for the selection, carried to it |
 | `wrath set OPTION VALUE` | Write an option's value where the configuration is |
 | `wrath --host SEL CMD` | A module command or operation on the selection |
 
 `SEL` is a machine name, `role:NAME`, a tag or `all`. Going through the agent when there's
 starmole, and SSH otherwise. `wrath machines` lists pending machines, accepts, rejects or resets
-them. `release` and `halt` are new because no verb makes or checks a signed record today;
+them. `release` is new because no verb makes or checks a signed record today;
 signing itself is `ssh-keygen -Y sign`. The rest are targets on verbs that exist.
 
 ## What a role configures
@@ -650,15 +646,15 @@ well, since etcd is half of the Kubernetes one.
 
 ## In the core, and outside it
 
-Core: the JSON contracts, release checks (signatures, serials, hashes, floors, slots, the canary
-brake, halts), health checks, operations, floors, the two extra plan outcomes, the agent's split
-between `push` and `follow` and its transient switches, module commands and status kinds in the
-agent, selectors for `--host`, `wrath release`, `wrath halt` and `wrath set`. Several thousand
-lines, which the core's budget has to make room for.
+Core: the JSON contracts, release checks (signatures, serials, hashes, floors, halts, going first
+and waiting for those that do), health checks, operations, floors, the two extra plan outcomes,
+the agent's split between `push` and `follow` and its transient switches, module commands and
+status kinds in the agent, selectors for `--host`, `wrath release` and `wrath set`. Several
+thousand lines, which the core's budget has to make room for.
 
 Outside, as packages and modules in grapes or their own repositories: the coordinator,
-providers, the discovery role and image, match rules, the unlock service, a small lock service,
-reconcilers and the Kubernetes modules.
+providers, the discovery role and image, match rules, the unlock service, reconcilers
+and the Kubernetes modules.
 
 ## Order
 
@@ -681,8 +677,8 @@ Trust, in order:
    older, mismatched and far-future releases are refused or wait; a machine that was off past
    everything applies the newest release when it wakes. A desktop that follows its repository
    can require signed releases as soon as this works.
-3. Self-paced rollouts: slots, the canary brake, halts, the decision in status, disruption
-   classes, quorum leases, windows. Done when, with five VMs, a bad release stops at the canaries,
+3. Self-paced rollouts (0072): machines that go first, halts, the decision in status, disruption
+   classes, turns for quorums, windows. Done when, with five VMs, a bad release stops at the first,
    a halt stops a good one partway, and at most one quorum member restarts at a time.
 4. Enrolling real hardware by hand: the discovery image and config partition, Hetzner by hand,
    `wrath machines accept`, TPM or SSH unlock. Done when a blank Hetzner server serves its role

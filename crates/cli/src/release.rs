@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 pub(crate) mod accept;
 pub(crate) mod follow;
+pub(crate) mod halt;
 pub(crate) mod make;
 pub(crate) mod record;
 pub(crate) mod signature;
@@ -18,7 +19,15 @@ pub enum ReleaseCommand {
         #[arg(long, value_name = "DIR")]
         into: PathBuf,
     },
-    /// Say who signed a release, and which machines would take it
+    /// Write a halt of a release beside it, to sign and push, so machines pass the release over
+    Halt {
+        /// The release, such as `releases/1042.toml`
+        file: PathBuf,
+        /// What's wrong with it, in a line, which machines show
+        #[arg(long, value_name = "TEXT")]
+        why: String,
+    },
+    /// Say who signed or halted a release, and which machines would take it
     Check {
         /// The release, such as `releases/1042.toml`, with its signatures beside it
         file: PathBuf,

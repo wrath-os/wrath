@@ -1,11 +1,14 @@
 //! Which release a machine takes (decision 0066): a function of the releases found, what the
 //! machine accepted before, the keys its running configuration lists, and the clock.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::halt::{self, HaltFile, Verdict};
 use super::record::Release;
-use super::signature::{self, Key};
+use super::signature::{self, Key, NAMESPACE};
 
 /// How far ahead of the clock a release may be issued and still count as issued.
 pub(crate) const SLACK: i64 = 5 * 60;
@@ -32,6 +35,8 @@ pub(crate) struct Rules<'a> {
     pub signed_by: &'a [String],
     /// `updates.signatures`.
     pub signatures: usize,
+    /// `updates.halted_by`, as written: keys that halt releases, as those in `signed_by` do too.
+    pub halted_by: &'a [String],
 }
 
 /// A release as found where releases are kept.
@@ -41,6 +46,15 @@ pub(crate) struct Found {
     pub record: Vec<u8>,
     /// Its `.sig` file, empty when there is none.
     pub signatures: String,
+    /// Its halt, when there is one.
+    pub halt: Option<HaltFile>,
+}
+
+impl Found {
+    /// Which of `keys` signed it as a release, each once.
+    pub(crate) fn signers(&self, keys: &[Key]) -> BTreeSet<usize> {
+        signature::signers(&self.signatures, &self.record, NAMESPACE, keys)
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,6 +74,37 @@ pub(crate) struct Decision {
     pub choice: Choice,
     /// Newer releases passed over, newest first, each with why.
     pub refused: Vec<(u64, String)>,
+    /// Releases this machine would otherwise take or took last that were halted, newest first,
+    /// each with by whom and why.
+    pub halted: Vec<(u64, String)>,
+    /// Halts that stop nothing on this machine, each with why.
+    pub ignored: Vec<(u64, String)>,
+}
+
+impl Decision {
+    fn only(choice: Choice) -> Self {
+        Decision {
+            choice,
+            refused: Vec::new(),
+            halted: Vec::new(),
+            ignored: Vec::new(),
+        }
+    }
+
+    /// Whether `found` was halted by one of `keys`, which this keeps, as it does an ignored halt.
+    fn stopped(&mut self, found: &Found, keys: &[&str]) -> bool {
+        match halt::verdict(found, keys) {
+            Some(Verdict::Halted(why)) => {
+                self.halted.push((found.serial, why));
+                true
+            }
+            Some(Verdict::Ignored(why)) => {
+                self.ignored.push((found.serial, why));
+                false
+            }
+            None => false,
+        }
+    }
 }
 
 /// The hash a record is accepted by.
@@ -78,6 +123,24 @@ pub(crate) fn choose(
     now: i64,
 ) -> Result<Decision, String> {
     let keys = trusted(rules, accepted)?;
+    // A key a release retired still halts where it's listed for that, since a halt only delays.
+    let signing = rules
+        .signed_by
+        .iter()
+        .filter(|line| Key::parse(line).is_ok_and(|key| keys.contains(&key)));
+    let halting: Vec<&str> = signing.chain(rules.halted_by).map(String::as_str).collect();
+    // Taking nothing newer, the machine still has to know when what it took was halted.
+    let stays = |choice| {
+        let mut decision = Decision::only(choice);
+        let took = accepted.and_then(|accepted| {
+            let mut found = found.iter();
+            found.find(|f| f.serial == accepted.serial && hash(&f.record) == accepted.hash)
+        });
+        if let Some(took) = took {
+            decision.stopped(took, &halting);
+        }
+        decision
+    };
     if keys.len() < rules.signatures {
         let held = format!(
             "the configuration that runs needs {} signatures, but only {} of the keys it lists \
@@ -86,10 +149,7 @@ pub(crate) fn choose(
             rules.signatures,
             keys.len()
         );
-        return Ok(Decision {
-            choice: Choice::Held(held),
-            refused: Vec::new(),
-        });
+        return Ok(stays(Choice::Held(held)));
     }
     if let Some(accepted) = accepted
         && now + SLACK < accepted.issued
@@ -99,14 +159,11 @@ pub(crate) fn choose(
              time to be set",
             accepted.serial
         );
-        return Ok(Decision {
-            choice: Choice::Wait(wait),
-            refused: Vec::new(),
-        });
+        return Ok(stays(Choice::Wait(wait)));
     }
     let mut newest_first: Vec<&Found> = found.iter().collect();
     newest_first.sort_by_key(|found| std::cmp::Reverse(found.serial));
-    let mut refused = Vec::new();
+    let mut decision = Decision::only(Choice::Nothing);
     let mut waiting = None;
     for found in newest_first {
         let hash = hash(&found.record);
@@ -115,33 +172,36 @@ pub(crate) fn choose(
                 break;
             }
             if found.serial == accepted.serial {
-                // Only a record enough trusted keys signed is evidence; anything else is noise
-                // whoever keeps releases could add.
-                let signed = signature::signers(&found.signatures, &found.record, &keys).len();
-                if hash != accepted.hash && signed >= rules.signatures {
+                if hash == accepted.hash {
+                    decision.stopped(found, &halting);
+                } else if found.signers(&keys).len() >= rules.signatures {
+                    // Only a record enough trusted keys signed is evidence; anything else is noise
+                    // whoever keeps releases could add.
                     let why = "isn't the record this machine took under the same serial: someone \
                                signed two releases as one";
-                    refused.push((found.serial, why.to_owned()));
+                    decision.refused.push((found.serial, why.to_owned()));
                 }
                 break;
             }
         }
         match check(found, &keys, rules, now) {
             Ok(release) => {
-                let choice = Choice::Take { release, hash };
-                return Ok(Decision { choice, refused });
+                if decision.stopped(found, &halting) {
+                    continue;
+                }
+                decision.choice = Choice::Take { release, hash };
+                return Ok(decision);
             }
             Err(Check::Wait(why)) => {
                 waiting.get_or_insert((found.serial, why));
             }
-            Err(Check::Refuse(why)) => refused.push((found.serial, why)),
+            Err(Check::Refuse(why)) => decision.refused.push((found.serial, why)),
         }
     }
-    let choice = match waiting {
-        Some((serial, why)) => Choice::Wait(format!("release {serial} {why}")),
-        None => Choice::Nothing,
-    };
-    Ok(Decision { choice, refused })
+    if let Some((serial, why)) = waiting {
+        decision.choice = Choice::Wait(format!("release {serial} {why}"));
+    }
+    Ok(decision)
 }
 
 enum Check {
@@ -182,7 +242,7 @@ fn check(found: &Found, keys: &[Key], rules: &Rules, now: i64) -> Result<Release
         );
         return Err(Check::Refuse(why));
     }
-    let signers = signature::signers(&found.signatures, &found.record, keys);
+    let signers = found.signers(keys);
     if signers.len() < rules.signatures {
         let why = format!(
             "is signed by {} of the {} keys this machine needs",
@@ -205,6 +265,7 @@ fn check(found: &Found, keys: &[Key], rules: &Rules, now: i64) -> Result<Release
 
 #[cfg(test)]
 mod tests {
+    use super::super::halt::tests::halted;
     use super::super::record::tests::text;
     use super::super::signature::tests::FileKey;
     use super::*;
@@ -219,6 +280,7 @@ mod tests {
             serial,
             record,
             signatures,
+            halt: None,
         }
     }
 
@@ -233,6 +295,7 @@ mod tests {
             repository: "github:acme/fleet",
             signed_by,
             signatures,
+            halted_by: &[],
         };
         choose(found, accepted, &rules, NOW).unwrap()
     }
@@ -435,6 +498,7 @@ mod tests {
         let sign = |text: String| Found {
             serial: 1,
             signatures: ci.sign(text.as_bytes()),
+            halt: None,
             record: text.into_bytes(),
         };
         let base = text(1, EARLIER);
@@ -453,6 +517,117 @@ mod tests {
         }
     }
 
+    /// `found`, halted by `signers`.
+    fn stopped(mut found: Found, signers: &[&FileKey]) -> Found {
+        found.halt = Some(halted(found.serial, &found.record, signers));
+        found
+    }
+
+    #[test]
+    fn passes_over_a_halted_release() {
+        let ci = FileKey::new(1);
+        let found = [
+            found(1, EARLIER, &[&ci]),
+            stopped(found(2, EARLIER, &[&ci]), &[&ci]),
+        ];
+        let decision = decide(&found, None, &[ci.line()], 1);
+        assert_eq!(taken(&decision), 1);
+        assert_eq!(decision.halted[0].0, 2);
+        assert!(decision.halted[0].1.ends_with(": it breaks etcd"));
+        assert!(decision.refused.is_empty() && decision.ignored.is_empty());
+
+        // With nothing else to take, it takes nothing.
+        let decision = decide(&found[1..], None, &[ci.line()], 1);
+        assert_eq!(decision.choice, Choice::Nothing);
+    }
+
+    #[test]
+    fn a_key_that_only_halts_does_that_and_signs_nothing() {
+        let (ci, oncall) = (FileKey::new(1), FileKey::new(2));
+        let rules = Rules {
+            name: "cp1",
+            repository: "github:acme/fleet",
+            signed_by: &[ci.line()],
+            signatures: 1,
+            halted_by: &[oncall.line()],
+        };
+        let found = [
+            found(1, EARLIER, &[&ci]),
+            stopped(found(2, EARLIER, &[&ci]), &[&oncall]),
+            found(3, EARLIER, &[&oncall]),
+        ];
+        let decision = choose(&found, None, &rules, NOW).unwrap();
+        assert_eq!(taken(&decision), 1);
+        assert_eq!(decision.halted[0].0, 2);
+        assert_eq!(decision.refused[0].0, 3);
+    }
+
+    #[test]
+    fn a_halt_nobody_listed_signed_is_ignored() {
+        let (ci, mallory) = (FileKey::new(1), FileKey::new(9));
+        let found = [stopped(found(2, EARLIER, &[&ci]), &[&mallory])];
+        let decision = decide(&found, None, &[ci.line()], 1);
+        assert_eq!(taken(&decision), 2);
+        assert_eq!(decision.ignored[0].0, 2);
+        assert!(decision.halted.is_empty());
+    }
+
+    #[test]
+    fn a_retired_key_halts_only_where_its_listed_for_that() {
+        let (old, new) = (FileKey::new(1), FileKey::new(2));
+        let accepted = Accepted {
+            serial: 1,
+            issued: NOW - 3600,
+            hash: String::new(),
+            retired: vec![old.line()],
+        };
+        let signed_by = [old.line(), new.line()];
+        let halted_by = [old.line()];
+        let found = [stopped(found(2, EARLIER, &[&new]), &[&old])];
+        for (halted_by, halts) in [(&[][..], false), (&halted_by[..], true)] {
+            let rules = Rules {
+                name: "cp1",
+                repository: "github:acme/fleet",
+                signed_by: &signed_by,
+                signatures: 1,
+                halted_by,
+            };
+            let decision = choose(&found, Some(&accepted), &rules, NOW).unwrap();
+            assert_eq!(decision.choice == Choice::Nothing, halts);
+        }
+    }
+
+    #[test]
+    fn says_when_the_release_it_took_was_halted() {
+        let ci = FileKey::new(1);
+        let taken_before = stopped(found(2, EARLIER, &[&ci]), &[&ci]);
+        let mut accepted = Accepted {
+            serial: 2,
+            issued: NOW - 3600,
+            hash: hash(&taken_before.record),
+            retired: Vec::new(),
+        };
+        let releases = [found(1, EARLIER, &[&ci]), taken_before];
+        let decision = decide(&releases, Some(&accepted), &[ci.line()], 1);
+        assert_eq!(decision.choice, Choice::Nothing);
+        assert_eq!(decision.halted[0].0, 2);
+
+        // It knows too with a clock that's wrong, and with too few keys left to take a newer one.
+        accepted.issued = NOW + 86_400;
+        let decision = decide(&releases, Some(&accepted), &[ci.line()], 1);
+        assert!(matches!(decision.choice, Choice::Wait(_)));
+        assert_eq!(decision.halted[0].0, 2);
+        accepted.issued = NOW - 3600;
+        let decision = decide(&releases, Some(&accepted), &[ci.line()], 2);
+        assert!(matches!(decision.choice, Choice::Held(_)));
+        assert_eq!(decision.halted[0].0, 2);
+
+        // A halt of another record under the same serial says nothing of the one it took.
+        accepted.hash = "sha256-other".into();
+        let decision = decide(&releases, Some(&accepted), &[ci.line()], 1);
+        assert!(decision.halted.is_empty());
+    }
+
     #[test]
     fn a_key_it_cant_read_is_an_error() {
         let rules = Rules {
@@ -460,6 +635,7 @@ mod tests {
             repository: "github:acme/fleet",
             signed_by: &["ssh-rsa AAAA".into()],
             signatures: 1,
+            halted_by: &[],
         };
         let error = choose(&[], None, &rules, NOW).unwrap_err();
         assert!(error.starts_with("updates.signed_by: "), "{error}");

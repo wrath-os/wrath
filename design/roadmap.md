@@ -81,7 +81,7 @@ runs.
    Until there's a coordinator, a match is proposed as a pull request to the fleet repository
    and accepted with `wrath machines accept`. Serving the network boot stays outside wrath; wrath
    provides the image and what it expects.
-9. **Rollouts.** Canaries that stop a bad release, halts, quorum leases, drains (`fleet.md`,
+9. **Rollouts.** Machines that go first, halts, your own checks, turns for etcd (0072; `fleet.md`,
    step 3).
 10. **Trust in what runs.** One Secure Boot image per role, signed by CI, with what's particular
     to each machine sealed to its TPM; measured boot; the TPM identity attested when a machine

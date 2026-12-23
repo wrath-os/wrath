@@ -11,7 +11,9 @@ use wrath_build::whole;
 use wrath_eval::Value;
 use wrath_model::Model;
 
-use super::accept::{self, Accepted, Choice, Found, Rules};
+use super::accept::{self, Accepted, Choice, Decision, Found, Rules};
+use super::halt::HaltFile;
+use super::make::sig_file;
 use super::record::Release;
 use super::signature::Key;
 use crate::config_from::{self, ConfigFrom};
@@ -56,6 +58,7 @@ struct Chosen {
 pub(crate) struct Settings {
     pub signed_by: Vec<String>,
     pub signatures: usize,
+    pub halted_by: Vec<String>,
     releases: Option<String>,
     warn_days: i64,
 }
@@ -91,6 +94,7 @@ impl Settings {
         Some(Settings {
             signed_by,
             signatures: usize::try_from(int("updates.signatures", 1)).unwrap_or(1),
+            halted_by: listed(model, "updates.halted_by"),
             releases,
             warn_days: int("updates.release_warn", 30),
         })
@@ -105,6 +109,17 @@ pub(crate) enum Next {
     Done(ExitCode),
 }
 
+/// What a command does with the release it acts on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    /// The upgrade timer's: nothing to apply is an outcome to keep.
+    Automatic,
+    /// Switches the machine to it, by hand.
+    Applying,
+    /// Only reads it, such as `plan`.
+    Reading,
+}
+
 /// Whether the running configuration follows releases.
 pub(crate) fn follows_releases(model: &Model) -> bool {
     Settings::of(model).is_some()
@@ -112,8 +127,9 @@ pub(crate) fn follows_releases(model: &Model) -> bool {
 
 /// Chooses the release a machine following `from` with `model` running applies, and fetches its
 /// configuration. An automatic upgrade with nothing to apply keeps why and stops; anything else
-/// acts on the release the machine took last when nothing newer passes.
-pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next, String> {
+/// acts on the release the machine took last when nothing newer passes, but never switches back
+/// to one that was halted.
+pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, String> {
     let settings = Settings::of(model).ok_or("this machine follows no releases")?;
     let root = Path::new("/");
     let (repository, _) = config_from::split_dir(from);
@@ -126,22 +142,23 @@ pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next
         repository,
         signed_by: &settings.signed_by,
         signatures: settings.signatures,
+        halted_by: &settings.halted_by,
     };
     let decision = accept::choose(&found, accepted.as_ref(), &rules, now())?;
+    warn(&decision);
     for (serial, why) in &decision.refused {
-        crate::style::warning(&format!("release {serial} {why}"));
         if why.contains("signed two releases") {
             keep_evidence(root, *serial, &found);
         }
     }
     let (release, hash) = match decision.choice {
         Choice::Take { release, hash } => (release, hash),
-        choice if automatic => {
-            let accepted = accepted.as_ref();
-            return Ok(Next::Done(stop(root, choice, accepted, settings.warn_days)));
+        _ if what == For::Automatic => {
+            let (kind, message) = outcome(&decision, accepted.as_ref(), settings.warn_days);
+            return Ok(Next::Done(stop(root, kind, &message)));
         }
-        choice => {
-            let accepted = accepted.ok_or_else(|| match &choice {
+        _ => {
+            let accepted = accepted.ok_or_else(|| match &decision.choice {
                 Choice::Wait(why) | Choice::Held(why) => format!("no release to act on yet: {why}"),
                 _ => "no release this machine takes has been found".to_owned(),
             })?;
@@ -149,11 +166,46 @@ pub(crate) fn resolve(model: &Model, from: &str, automatic: bool) -> Result<Next
                 .iter()
                 .find(|f| f.serial == accepted.serial && accept::hash(&f.record) == accepted.hash)
                 .ok_or_else(|| format!("release {} isn't there any more", accepted.serial))?;
-            let text = String::from_utf8_lossy(&taken.record);
-            (Release::parse(&text)?, accepted.hash.clone())
+            let release = Release::parse(&String::from_utf8_lossy(&taken.record))?;
+            if what == For::Applying
+                && let Some(why) = halted(&decision, accepted.serial)
+                && !runs(&release, &name)
+            {
+                return Err(format!(
+                    "release {}, the last this machine took, {why}\n\
+                     help: make a new release for it to go to",
+                    release.serial
+                ));
+            }
+            (release, accepted.hash.clone())
         }
     };
     take(release, hash, &name, settings.signed_by, from).map(Next::Config)
+}
+
+/// Shows what the releases passed over and their halts have to say.
+fn warn(decision: &Decision) {
+    let said = [&decision.refused, &decision.halted, &decision.ignored];
+    for (serial, why) in said.into_iter().flatten() {
+        crate::style::warning(&format!("release {serial} {why}"));
+    }
+}
+
+/// By whom and why release `serial` was halted, when it was.
+fn halted(decision: &Decision, serial: u64) -> Option<&str> {
+    decision
+        .halted
+        .iter()
+        .find(|(halted, _)| *halted == serial)
+        .map(|(_, why)| why.as_str())
+}
+
+/// Whether the system that runs is the one `release` pins for `name`.
+fn runs(release: &Release, name: &str) -> bool {
+    let Some(pinned) = release.systems.get(name) else {
+        return false;
+    };
+    fs::canonicalize("/run/system").is_ok_and(|running| running == Path::new(&pinned.system))
 }
 
 /// Fetches the configuration `release` pins for `name` and keeps it as the one this command
@@ -206,6 +258,7 @@ pub(crate) fn for_install(
         Some(file) => Settings {
             signed_by: read_keys(file)?,
             signatures: trust.signatures,
+            halted_by: Vec::new(),
             releases: None,
             warn_days: 0,
         },
@@ -240,11 +293,10 @@ pub(crate) fn for_install(
         repository,
         signed_by: &settings.signed_by,
         signatures: settings.signatures,
+        halted_by: &settings.halted_by,
     };
     let decision = accept::choose(&found, None, &rules, now())?;
-    for (serial, why) in &decision.refused {
-        crate::style::warning(&format!("release {serial} {why}"));
-    }
+    warn(&decision);
     match decision.choice {
         Choice::Take { release, hash } => take(release, hash, &name, Vec::new(), from),
         Choice::Wait(why) | Choice::Held(why) => Err(format!("no release to install yet: {why}")),
@@ -399,7 +451,8 @@ fn releases_url(repository: &str, releases: Option<&str>) -> Result<String, Stri
     }
 }
 
-/// The releases kept at `url`: each `SERIAL.toml`, with `SERIAL.toml.sig` beside it.
+/// The releases kept at `url`: each `SERIAL.toml`, with `SERIAL.toml.sig` beside it, and
+/// `SERIAL.halt` with its own `.sig` when it was halted.
 fn found(url: &str) -> Result<Vec<Found>, String> {
     let dir = match trees::origin(url)? {
         Origin::Path(dir) => dir,
@@ -424,23 +477,43 @@ pub(crate) fn found_in(dir: &Path) -> Result<Vec<Found>, String> {
     serials.truncate(MOST_RELEASES);
     let mut found = Vec::new();
     for serial in serials {
-        let (Some(record), signatures) = (
-            read_at_most(&dir.join(format!("{serial}.toml"))),
-            read_at_most(&dir.join(format!("{serial}.toml.sig"))),
-        ) else {
+        let file = dir.join(format!("{serial}.toml"));
+        let Some(record) = read_at_most(&file) else {
             crate::style::warning(&format!(
                 "release {serial} is too big to read, or unreadable"
             ));
             continue;
         };
-        let signatures = String::from_utf8_lossy(&signatures.unwrap_or_default()).into_owned();
         found.push(Found {
             serial,
             record,
-            signatures,
+            signatures: signatures_beside(&file),
+            halt: halt_beside(&file),
         });
     }
     Ok(found)
+}
+
+/// The halt beside the release at `file`, when there is one.
+pub(super) fn halt_beside(file: &Path) -> Option<HaltFile> {
+    let file = file.with_extension("halt");
+    let record = read_at_most(&file);
+    if record.is_none() && file.exists() {
+        crate::style::warning(&format!(
+            "{} is too big to read, or unreadable",
+            file.display()
+        ));
+    }
+    Some(HaltFile {
+        record: record?,
+        signatures: signatures_beside(&file),
+    })
+}
+
+/// What the `.sig` file beside `file` holds, empty when there's none to read.
+fn signatures_beside(file: &Path) -> String {
+    let signatures = read_at_most(&sig_file(file)).unwrap_or_default();
+    String::from_utf8_lossy(&signatures).into_owned()
 }
 
 /// The file at `path`, when it's there and no bigger than [`MOST_BYTES`].
@@ -493,29 +566,54 @@ fn configuration(release: &Release, dir: &str) -> Result<PathBuf, String> {
     Ok(config)
 }
 
-/// Keeps why an automatic upgrade took no release, and warns when releases stopped coming: by
-/// the release it took last, since a record nobody signed says nothing of that.
-fn stop(root: &Path, choice: Choice, accepted: Option<&Accepted>, warn_days: i64) -> ExitCode {
-    let (kind, message) = match choice {
-        Choice::Wait(why) => (Kind::Waiting, why),
-        Choice::Held(why) => (Kind::Held, why),
-        _ => match accepted.map(|accepted| (now() - accepted.issued) / 86_400) {
-            None => (
-                Kind::Held,
-                "no release this machine takes has been found where they're kept".to_owned(),
-            ),
-            Some(days) if days > warn_days => (
-                Kind::Held,
-                format!(
-                    "no new release for {days} days: where releases are kept may be holding them \
-                     back"
-                ),
-            ),
-            Some(_) => (Kind::Done, "no newer release".to_owned()),
-        },
+/// Why an automatic upgrade took no release, with a warning when releases stopped coming: by the
+/// release it took last, since a record nobody signed says nothing of that.
+fn outcome(decision: &Decision, accepted: Option<&Accepted>, warn_days: i64) -> (Kind, String) {
+    let why = match &decision.choice {
+        Choice::Wait(why) | Choice::Held(why) => Some(why),
+        Choice::Take { .. } | Choice::Nothing => None,
     };
+    if let Some(accepted) = accepted
+        && let Some(halted) = halted(decision, accepted.serial)
+    {
+        let message = format!(
+            "release {}, the last this machine took, {halted}; it stays there until there's a \
+             newer one{}",
+            accepted.serial,
+            why.map(|why| format!("; {why}")).unwrap_or_default()
+        );
+        return (Kind::Held, message);
+    }
+    match &decision.choice {
+        Choice::Wait(why) => return (Kind::Waiting, why.clone()),
+        Choice::Held(why) => return (Kind::Held, why.clone()),
+        Choice::Take { .. } | Choice::Nothing => {}
+    }
+    let but = match decision.halted.first() {
+        Some((serial, why)) => format!("; release {serial} {why}"),
+        None => String::new(),
+    };
+    let (kind, message) = match accepted.map(|accepted| (now() - accepted.issued) / 86_400) {
+        None => (
+            Kind::Held,
+            "no release this machine takes has been found where they're kept".to_owned(),
+        ),
+        Some(days) if days > warn_days => (
+            Kind::Held,
+            format!(
+                "no new release for {days} days: where releases are kept may be holding them \
+                     back"
+            ),
+        ),
+        Some(_) => (Kind::Done, "no newer release to take".to_owned()),
+    };
+    (kind, message + &but)
+}
+
+/// Keeps why an automatic upgrade took no release.
+fn stop(root: &Path, kind: Kind, message: &str) -> ExitCode {
     println!("{message}");
-    if let Err(e) = upgrade::keep(root, kind, &message) {
+    if let Err(e) = upgrade::keep(root, kind, message) {
         crate::style::warning(&e);
     }
     ExitCode::SUCCESS
@@ -607,6 +705,7 @@ mod tests {
             serial,
             record: text.into_bytes(),
             signatures: String::new(),
+            halt: None,
         };
         let one = text(1, "2026-12-16T10:00:00Z");
         assert_eq!(only_machine(&[found(one.clone(), 1)]).unwrap(), "cp1");
@@ -614,6 +713,70 @@ mod tests {
         let err = only_machine(&[found(one, 1), found(two, 2)]).unwrap_err();
         assert!(err.contains("cp1, cp2; say which this machine is with `--name`"));
         assert!(only_machine(&[]).is_err());
+    }
+
+    #[test]
+    fn finds_a_halt_beside_its_release() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("1.toml", "one"),
+            ("2.toml", "two"),
+            ("2.halt", "stop"),
+            ("2.halt.sig", "sig"),
+            ("3.halt", "no release"),
+        ] {
+            fs::write(dir.path().join(name), text).unwrap();
+        }
+        let found = found_in(dir.path()).unwrap();
+        assert_eq!(found.len(), 2);
+        let halt = found[0].halt.as_ref().unwrap();
+        assert_eq!(
+            (&halt.record[..], &halt.signatures[..]),
+            (&b"stop"[..], "sig")
+        );
+        assert!(found[1].halt.is_none());
+    }
+
+    #[test]
+    fn says_what_was_halted() {
+        let decision = |halted: &[u64]| Decision {
+            choice: Choice::Nothing,
+            refused: Vec::new(),
+            halted: halted
+                .iter()
+                .map(|serial| (*serial, "was halted by alice: it breaks".to_owned()))
+                .collect(),
+            ignored: Vec::new(),
+        };
+        let accepted = Accepted {
+            serial: 2,
+            issued: now(),
+            ..Accepted::default()
+        };
+        let said = |halted: &[u64]| outcome(&decision(halted), Some(&accepted), 30);
+        assert_eq!(
+            said(&[]),
+            (Kind::Done, "no newer release to take".to_owned())
+        );
+        assert_eq!(
+            said(&[3]),
+            (
+                Kind::Done,
+                "no newer release to take; release 3 was halted by alice: it breaks".to_owned()
+            )
+        );
+        let (kind, message) = said(&[3, 2]);
+        assert_eq!(kind, Kind::Held);
+        assert!(message.starts_with("release 2, the last this machine took, was halted by alice"));
+        let waits = Decision {
+            choice: Choice::Wait("release 3 is early".to_owned()),
+            ..decision(&[2])
+        };
+        let (kind, message) = outcome(&waits, Some(&accepted), 30);
+        assert_eq!(kind, Kind::Held);
+        assert!(message.ends_with("; release 3 is early"), "{message}");
+        // One that never took any has nothing to stay on.
+        assert_eq!(outcome(&decision(&[3]), None, 30).0, Kind::Held);
     }
 
     #[test]

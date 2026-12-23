@@ -635,6 +635,28 @@ catches up. A machine never goes back to an older release than it took, and a ma
 off for a while applies the newest one it finds. Two different releases under one number are
 refused and kept in `/wrath/system/release-evidence`.
 
+A release that turns out bad is stopped with a halt, a small signed file beside it:
+
+```sh
+wrath release halt releases/1042.toml --why "etcd loses its data directory"
+ssh-keygen -Y sign -n wrath-halt -f ~/.ssh/id_ed25519 < releases/1042.halt >> releases/1042.halt.sig
+```
+
+Commit and push both files. Machines then pass that release over and take the newest one that
+isn't halted. Those that took it already stay on it and say so in `wrath status` and at login, so
+they need a new release to go to, such as one of a revert.
+
+One signature is enough, from any key in `signed_by`. `halted_by` lists keys that can halt releases
+and nothing else, for people on call or for monitoring:
+
+```toml
+[updates]
+halted_by = ["ssh-ed25519 AAAA... oncall"]
+```
+
+A halt can't be lifted. If the release was fine after all, make a new one of the same commit and
+sign that.
+
 To install a machine from a release, so it never takes one older than what it was installed
 with, add `--release` to `install`:
 
@@ -646,7 +668,8 @@ The releases are checked against keys you hand the installer, never against what
 repository says: those in `--signed-by`, a file with one key per line (`--signatures` says how
 many must have signed), or the `updates.signed_by` of the image the installer runs. `--name`
 can be left out when releases name only one machine, and `--releases URL` says where they're
-kept when it isn't the repository's GitHub branch.
+kept when it isn't the repository's GitHub branch. With `--signed-by`, only halts signed by
+those keys count.
 
 Keys change through releases: a release signed by today's keys can list new ones for the next.
 A key a release drops is never trusted again on that machine, even after a rollback. Losing
