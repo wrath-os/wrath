@@ -1,0 +1,3 @@
+n1 = { role = "node", hardware = "n1" }
+n2 = { role = "node", hardware = "n2" }
+n3 = { role = "node", hardware = "n3" }

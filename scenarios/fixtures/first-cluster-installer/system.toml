@@ -1,0 +1,5 @@
+# The tutorial's installer, with a key made for tests only in place of the reader's.
+include = ["../../../examples/first-cluster/installer/system.toml"]
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = { value = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOCLalU0NpHD6z/AhYq76Sf4VkmMFmNfRIIJ2AIYNJ7M made for tests only\n", force = "the scenario's own key" }

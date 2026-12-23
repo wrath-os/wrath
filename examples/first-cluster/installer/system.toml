@@ -1,0 +1,17 @@
+# The stick each machine is installed from. It lets you in over SSH and has the tools install needs.
+packages = ["cryptsetup", "btrfs-progs", "dosfstools"]
+
+[system]
+hostname = "installer"
+
+[networking]
+dhcp = true
+
+[hardware]
+firmware = ["linux-firmware"]
+
+[services.ssh]
+enable = true
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAA... you@laptop\n"

@@ -1,0 +1,45 @@
+# The laptop of whoever follows the tutorial, which also hands out addresses on the machines'
+# network, as their router would. The microcode is what install gives a machine for its CPU, here
+# so the scenario needn't build it. `operator.key` beside this file was made for tests only.
+packages = ["age", "curl", "jq", "kubectl", "microcode-amd", "microcode-intel", "wrath-kube"]
+
+[system]
+hostname = "laptop"
+
+# Where the scenario's cache is.
+[networking.networks.cache]
+match = ["eth0"]
+required_for_online = false
+
+[networking.networks.lan]
+match = ["eth1"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.0.0.1/24"]
+
+[files."/etc/systemd/network/50-lan.network.d/dhcp-server.conf"]
+text = """
+[Network]
+DHCPServer=yes
+
+[DHCPServer]
+PoolOffset=100
+PoolSize=50
+EmitDNS=no
+EmitRouter=no
+
+[DHCPServerStaticLease]
+MACAddress=52:54:00:00:10:02
+Address=10.0.0.11
+
+[DHCPServerStaticLease]
+MACAddress=52:54:00:00:10:03
+Address=10.0.0.12
+
+[DHCPServerStaticLease]
+MACAddress=52:54:00:00:10:04
+Address=10.0.0.13
+"""
+
+[networking.firewall]
+allowed_udp_ports = [67]

@@ -1,8 +1,8 @@
 # Getting started
 
 The quickest way to see wrath is to describe a small machine, build a disk image of it and boot
-that in a VM. Nothing on your own machine changes, and it takes a few minutes plus however long
-the first build runs.
+that in a VM. Nothing on your own machine changes, and it takes about ten minutes, most of it
+waiting for wrath to compile and the first packages to download.
 
 ## What you need
 
@@ -15,23 +15,22 @@ A Linux machine on x86_64 with KVM, and these on it:
 - QEMU and OVMF (UEFI firmware for QEMU), to boot it
 
 If you use [devenv](https://devenv.sh), `devenv shell` in the repository has all of it, and sets
-`$OVMF` to the firmware.
+`$OVMF` to the firmware. It also sets `WRATH_GRAPES`, for working on grapes itself, so run
+`unset WRATH_GRAPES` in that shell to follow along here.
 
-Packages and modules come from [grapes](https://github.com/wrath-os/grapes), a repository of
-its own that a configuration's lock pins like any other source. grapes isn't published yet, so
-for now clone both repositories side by side and build wrath:
+Clone wrath and build it:
 
 ```sh
 git clone https://github.com/wrath-os/wrath
-git clone https://github.com/wrath-os/grapes
 cd wrath
 cargo build --release
-export WRATH_GRAPES=$PWD/../grapes
 ```
 
 There are no releases yet, so commands below run `./target/release/wrath` from the checkout.
-`WRATH_GRAPES` tells every command to build from that grapes checkout. To give it to one
-command instead, add `--source grapes=../grapes`. devenv's shell sets `WRATH_GRAPES` for you.
+
+Packages and modules come from [grapes](https://github.com/wrath-os/grapes), a repository of its own
+that a configuration's lock pins like any other source. To change something in it, clone it too, and
+add `--source grapes=../grapes` to a command, or set `WRATH_GRAPES` to the checkout for all of them.
 
 ## Describe a machine
 
@@ -50,19 +49,23 @@ extra_groups = ["wheel"]
 initial_hashed_password = '$6$...'
 ```
 
-`wrath check` reads it and tells you if anything's wrong, without building anything. It also
-writes `wrath.lock` next to it. Normally the lock pins wrath and grapes, and through grapes every
-package's version. With wrath built from a checkout and grapes given as a checkout, neither gets
-pinned, so for now the lock just keeps your user's uid:
+`wrath check` reads it and tells you if anything's wrong, without building anything. It also writes
+`wrath.lock` next to it, which pins grapes, and through grapes every package's version. Run it before
+the first build, since that needs the lock:
 
 ```console
 $ ./target/release/wrath -C ~/my-machine check
 config /home/me/my-machine
-no errors: 122 options, 31 packages, wrath unpinned, since it was built from a checkout, model 301cf52895ea4118
+no errors: 239 options, 46 packages, wrath unpinned until `wrath update wrath`, model a903570153d79810
+pinned grapes
 ```
 
-31 packages for one in the file? Those are what any system needs (systemd, a shell, sudo and so
-on), plus ripgrep.
+46 packages for one in the file? Those are what any system needs (systemd, a shell, sudo and so
+on), plus ripgrep. The system runs wrath too, so pin which one:
+
+```sh
+./target/release/wrath -C ~/my-machine update wrath
+```
 
 Typo an option and you get the line and a suggestion:
 
@@ -83,10 +86,10 @@ error: unknown option `system.hostnme`
 ./target/release/wrath -C ~/my-machine build --image -o playground.img
 ```
 
-The first time, this builds everything from source: the compiler, the C library, systemd, the
-kernel and the rest. That's roughly an hour on a fast machine. After that only what changed gets
-built, and a small change takes seconds. `-v` shows everything the builds print, if you want to
-watch.
+The first time, this fetches what the system needs from wrath's public cache, about 700 MB, and
+builds the wrath you pinned. That's about three minutes on a fast machine and connection. What the
+cache doesn't have is built from source. After that only what changed is fetched or built, and a
+small change takes seconds. `-v` shows everything the builds print, if you want to watch.
 
 `playground.img` is a link to the image in wrath's store, so don't edit it in place. The
 `-snapshot` below keeps QEMU from writing to it.
@@ -156,7 +159,7 @@ units
 ```
 
 Build the image again and boot it, and the new one has both. Only jq, OpenSSH and the bits that
-tie the system together get built this time.
+tie the system together are new this time.
 
 On a real machine you don't rebuild images, of course. You run `wrath apply`, which shows the
 plan, asks, and switches the running system. That's what [Setting up a machine](setting-up.md)
@@ -170,3 +173,4 @@ is about.
 - [Desktops and servers](desktops-and-servers.md), for a desktop, the network, backups and
   services.
 - [Installing](installing.md), to put it on a real machine.
+- [Your first cluster](first-cluster.md), to make three machines a Kubernetes cluster.

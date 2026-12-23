@@ -1,0 +1,21 @@
+# What every machine has.
+[disks.main]
+partitions.esp = { size = "1G", format = "vfat", mount = "/boot" }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+
+[unlock]
+tpm2 = true
+
+[networking]
+dhcp = true
+
+[services.ssh]
+enable = true
+
+[files."/etc/ssh/authorized_keys.d/root"]
+text = "ssh-ed25519 AAAA... you@laptop\n"

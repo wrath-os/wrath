@@ -67,8 +67,8 @@ tools, servers and the usual command line things), and it's running on my Framew
 installed from a USB stick onto encrypted disks that unlock with the TPM. That machine follows its
 configuration from a private repository and upgrades itself, wrath included.
 
-What's still missing: a public binary cache (so for now your machine, or one of yours, builds
-everything), aarch64, and a lot of packages.
+There's a public cache, so most of what you install is fetched and not built. What's still missing:
+releases you can download, aarch64, and a lot of packages.
 
 ## Where to go next
 
@@ -77,6 +77,7 @@ everything), aarch64, and a lot of packages.
 - [Installing](installing.md), to put it on a machine, and [Disks and encryption](disks.md) for
   how its disks are laid out.
 - [Desktops and servers](desktops-and-servers.md), for what most machines need.
+- [Your first cluster](first-cluster.md), for Kubernetes on three machines.
 
 ## Thanks
 

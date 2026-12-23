@@ -1,0 +1,79 @@
+title = "whoever follows docs/first-cluster.md ends up with a cluster, an app on it, and a way to change both"
+notes = "The tutorial's own files, from examples/first-cluster, and its commands in its order. laptop is the reader's machine. It differs from the tutorial where a VM has to: the key, the answers to questions, and the app's image, which would come from the internet."
+
+[vm]
+config = "scenarios/fixtures/first-cluster-desk"
+store = "wrath"
+cache = true
+wait_for = ["agent", "unit:multi-user.target"]
+peers = [
+  { name = "m1", config = "scenarios/fixtures/first-cluster-installer", tpm = true, blank_disks = ["10G"] },
+  { name = "m2", config = "scenarios/fixtures/first-cluster-installer", tpm = true, blank_disks = ["10G"] },
+  { name = "m3", config = "scenarios/fixtures/first-cluster-installer", tpm = true, blank_disks = ["10G"] },
+]
+steps = [
+  { cache_build = "examples/first-cluster" },
+  # The repository, with the reader's key in it, and what the machines are called.
+  { run = '''
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+install -m 600 /run/wrath-share/configs/first-cluster-desk/operator.key /root/.ssh/id_ed25519
+ssh-keygen -y -f /root/.ssh/id_ed25519 > /root/.ssh/id_ed25519.pub
+cp -r /run/wrath-share/configs/first-cluster /root/lab
+sed -i "s~ssh-ed25519 AAAA... you@laptop~$(cat /root/.ssh/id_ed25519.pub)~" /root/lab/common.toml
+for n in 1 2 3; do printf 'Host n%s\n  HostName 10.0.0.1%s\n  User root\n' $n $n; done > /root/.ssh/config
+printf 'Host *\n  StrictHostKeyChecking accept-new\n' >> /root/.ssh/config
+printf 'correct horse battery staple' > /root/passphrase
+export HOME=/root
+for n in n1 n2 n3; do until ssh $n true 2>/dev/null; do sleep 1; done; ssh $n hostname; done
+''', stdout_contains = "installer\ninstaller\ninstaller" },
+  # A hardware profile of each, which the configuration keeps, and then the disks.
+  { run = '''
+export HOME=/root; cd /root/lab; mkdir -p hardware
+for n in n1 n2 n3; do ssh $n wrath status --inventory --profile > hardware/$n.toml; done
+cat hardware/n1.toml; wrath --source grapes=/run/system/grapes -C . check 2>&1
+''', stdout_contains = "no errors" },
+  { run = '''
+export HOME=/root; cd /root/lab
+for n in n1 n2 n3; do
+  wrath --source grapes=/run/system/grapes -C . install --host $n --name $n --passphrase-file /root/passphrase --test -y > /tmp/install 2>&1 || { tail -n 20 /tmp/install; exit 1; }
+done
+grep -c "names no hardware" /tmp/install; echo installed all
+''', stdout_contains = "0\ninstalled all" },
+  { on = "m1", boot_installed = true },
+  { on = "m2", boot_installed = true },
+  { on = "m3", boot_installed = true },
+  { run = '''
+export HOME=/root
+for n in 1 2 3; do ssh-keygen -R 10.0.0.1$n >/dev/null 2>&1; until ssh n$n true 2>/dev/null; do sleep 1; done; ssh n$n hostname; done
+''', stdout_contains = "n1\nn2\nn3" },
+  { run = "export HOME=/root; cd /root/lab; wrath cluster create lab n1 n2 n3 --keys-for /root/.ssh/id_ed25519.pub --yes 2>&1 | tail -n 5; echo \"exit=${PIPESTATUS[0]}\"; ls", stdout_contains = "exit=0" },
+  { until = "cd /root/lab; HOME=/root wrath cluster status lab 2>&1 | grep 'the cluster is well'" },
+  { run = "export HOME=/root; cd /root/lab; mkdir -p /root/.kube; wrath cluster kubeconfig lab > /root/.kube/config; kubectl get nodes --no-headers | grep -cw Ready", stdout_contains = "3" },
+  # The app, with CoreDNS from the nodes' own store in place of the image it would pull.
+  { run = '''
+export HOME=/root; cd /root/lab
+coredns=$(ssh n1 readlink -f /run/system/bin/coredns)
+kubectl create configmap web --from-literal=Corefile='. {
+  health :8080
+}'
+kubectl create --dry-run=client -o json -f web.yaml | jq --arg coredns "$coredns" 'if .kind == "Deployment" then .spec.template.spec |= (
+  .containers[0] |= (. + {image: "wrath.local/pause:system", imagePullPolicy: "Never", command: [$coredns, "-conf", "/etc/web/Corefile"],
+    volumeMounts: [{name: "store", mountPath: "/wrath/store", readOnly: true}, {name: "web", mountPath: "/etc/web"}]}
+    | del(.args) | .readinessProbe.httpGet.path = "/health")
+  | .volumes = [{name: "store", hostPath: {path: "/wrath/store"}}, {name: "web", configMap: {name: "web"}}]) else . end' | kubectl apply -f -
+kubectl rollout status deployment/web --timeout 5m
+''', stdout_contains = "successfully rolled out" },
+  { until = "for n in 1 2 3; do curl -sS -m 3 http://10.0.0.1$n:30080/health || exit 1; done" },
+  # A change goes to every machine, and they restart what it touches one at a time.
+  { run = '''
+export HOME=/root; cd /root/lab
+printf '\n[services.kubernetes.kubelet]\nmaxPods = 200\n' >> roles/node.toml
+for n in n1 n2 n3; do wrath --source grapes=/run/system/grapes -C . apply --host $n -y > /tmp/apply 2>&1 || { tail -n 20 /tmp/apply; exit 1; }; done
+tail -n 4 /tmp/apply; kubectl get nodes -o jsonpath='{.items[*].status.capacity.pods}'
+''', stdout_contains = "200 200 200" },
+  # With one of them gone the others go on, app and all.
+  { on = "m3", run = "ip link set eth0 down; echo gone", stdout_contains = "gone" },
+  { until = "HOME=/root kubectl get node n3 --no-headers | grep NotReady" },
+  { until = "for i in 1 2 3 4 5 6 7 8; do curl -sS -m 3 http://10.0.0.11:30080/health >/dev/null || exit 1; done" },
+]
+timeout_secs = 5400

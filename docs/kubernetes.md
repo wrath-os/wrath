@@ -5,6 +5,9 @@ Everything a node runs is a package the lock pins, started by systemd: there's n
 nothing that makes a node a node comes from a registry. An upgrade of Kubernetes shows in
 `wrath plan` like any other.
 
+New to this? [Your first cluster](first-cluster.md) goes from three blank machines to an app that
+stays up when you switch one of them off.
+
 ## Make a cluster
 
 Say what a Kubernetes machine is, once. The configuration doesn't say which cluster it's for:

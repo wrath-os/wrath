@@ -9,6 +9,7 @@
 - [Disks and encryption](disks.md)
 - [Setting up a machine](setting-up.md)
 - [Desktops and servers](desktops-and-servers.md)
+- [Your first cluster](first-cluster.md)
 - [Kubernetes](kubernetes.md)
 - [Packages](packages.md)
 - [A home of your own](homes.md)
