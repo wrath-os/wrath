@@ -62,6 +62,9 @@ automatic = "*-01-01"
 reboot = true
 switch = "boot"
 
+[updates.checks.storage]
+run = "[ ! -e /srv/copying ] || { echo 2 volumes are still copying; exit 75; }"
+
 [units."wrath-upgrade.service.d/test.conf"]
 Service = { Environment = "WRATH_GRAPES=/run/system/grapes", RestartSec = 3 }
 

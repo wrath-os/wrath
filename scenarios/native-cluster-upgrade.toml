@@ -94,11 +94,18 @@ sed -i 's/maxPods = 99/maxPods = -1/; s/switch = "boot"/switch = "now"/' /srv/m/
 [ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -r '.data["turn.w1"]')" != null ] && wrath kube health | grep "w1 isn't ready"
 ''' },
   { on = "cp3", run = '''
-sed -i 's/maxPods = 99/maxPods = 98/; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml && systemctl start --no-block wrath-upgrade.service && echo started
+sed -i 's/maxPods = 99/maxPods = 98/; s/switch = "boot"/switch = "now"/' /srv/m/box/system.toml && touch /srv/copying && systemctl start --no-block wrath-upgrade.service && echo started
 ''', stdout_contains = "started" },
   { on = "cp3", until = "wrath status | grep 'waited.*w1 is upgrading'" },
   { run = "wrath kube health", exit = 1, stdout_contains = "w1 is upgrading, since" },
   { run = "wrath kube upgrade --resume", stdout_contains = "took the turn from w1" },
+  # It has its turn now, and its own check holds it back, so it gives the turn back and stays as it
+  # was.
+  { on = "cp3", until = "wrath status | grep 'waited.*check storage: 2 volumes are still copying'" },
+  { until = '''
+[ "$(kubectl --kubeconfig /run/kubernetes/admin.kubeconfig -n kube-system get configmap wrath-upgrade -o json | jq -c '.data | keys - ["asked"]')" = "[]" ]
+''' },
+  { on = "cp3", run = "jq .maxPods /etc/kubernetes/kubelet.json; rm /srv/copying", stdout_contains = "99" },
   { on = "cp3", until = '''
 [ "$(jq .maxPods /etc/kubernetes/kubelet.json)" = 98 ] && systemctl is-active kubelet.service && ! systemctl is-active wrath-upgrade.service
 ''' },

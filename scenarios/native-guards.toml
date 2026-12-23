@@ -28,5 +28,13 @@ steps = [
   { run = "echo go > /srv/say; cat /proc/sys/kernel/random/boot_id > /srv/boot; systemctl start --no-block wrath-upgrade.service; echo started", stdout_contains = "started" },
   { until = "test -e /srv/boot && ! cmp -s /proc/sys/kernel/random/boot_id /srv/boot && systemctl is-active -q multi-user.target" },
   { run = "systemctl show -P Description guarded.service; cat /srv/log", stdout_contains = "Guarded, five\nbefore guarded.service reboot" },
+  # Your own checks come before a reboot too, and one that says not yet for too long fails the
+  # upgrade. The current system stays the one booted next all the while.
+  { run = "touch /srv/copying; sed -i s/five/six/ /srv/m/box/system.toml; readlink /wrath/system/current > /srv/was; wrath updates check; echo exit=$?", stdout_contains = "check storage: 2 of 48 volumes are still copying\nexit=75" },
+  { run = "wrath --source grapes=/srv/grapes apply --automatic 2>&1 | tail -n 1; wrath status 2>&1 | grep -o 'upgrade waited.*'; readlink /wrath/system/current | cmp - /srv/was && echo same", stdout_contains = "not upgrading yet: check storage: 2 of 48 volumes are still copying\nupgrade waited" },
+  { run = "sleep 6; wrath --source grapes=/srv/grapes apply --automatic 2>&1 | tail -n 1; readlink /wrath/system/current | cmp - /srv/was && echo same", stdout_contains = "check storage: 2 of 48 volumes are still copying, for longer than 5s; nothing was switched\nsame" },
+  { run = "rm /srv/copying; cat /proc/sys/kernel/random/boot_id > /srv/boot; systemd-run --quiet /run/system/bin/wrath --source grapes=/srv/grapes apply --automatic; echo started", stdout_contains = "started" },
+  { until = "test -e /srv/boot && ! cmp -s /proc/sys/kernel/random/boot_id /srv/boot && systemctl is-active -q multi-user.target" },
+  { run = "systemctl show -P Description guarded.service; wrath updates check; echo exit=$?", stdout_contains = "Guarded, six\ncheck storage: passes\nexit=0" },
 ]
 timeout_secs = 900

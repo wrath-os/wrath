@@ -535,6 +535,25 @@ never reboots by itself. A system that didn't boot isn't tried again until you a
 configuration changes. `wrath status` shows how the last automatic upgrade went, and when one fails,
 logging in on the console or over SSH says so until an upgrade works again.
 
+A machine can ask checks of your own before it reboots, such as whether storage has caught up since
+the last one went down:
+
+```toml
+[updates.checks.storage]
+run = "storage-synced"
+within = "2h"       # 30min when left out
+```
+
+`run` is a shell command, run as root with the new system's programs. It exits with 0 to go on, 75
+for not yet, and anything else for no. The last line it prints is the reason, which `wrath status`
+shows. After "not yet" the upgrade tries again every two minutes, and it fails once a check has said
+so for longer than `within`. The next upgrade then asks again. A check that doesn't answer in a
+minute counts as not yet. It's asked many times, so it should only look, and change nothing.
+
+`sudo wrath updates check` shows how each one does now, which also helps when you write one. Only
+automatic upgrades reboot by themselves, so a reboot by hand asks nobody. Kubernetes nodes ask
+their checks more often, see [Upgrade it](kubernetes.md#upgrade-it).
+
 A machine that builds slowly, or can't build, can leave building to a cache with `build = false`
 under `[updates]`. An upgrade that would build anything then waits, says what it would build, and
 tries again on its next run.

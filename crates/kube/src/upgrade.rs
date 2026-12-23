@@ -7,6 +7,7 @@
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -314,18 +315,47 @@ impl<F: FnMut()> Drop for OnFailure<F> {
     }
 }
 
+/// Asks the checks in `updates.checks`, by the command `system` has for them, if it has any.
+fn checks(system: &Path) -> Result<(), Exit> {
+    let file = system.join("etc/wrath/commands.json");
+    let listed: Value =
+        serde_json::from_str(&read_text(&file)?).map_err(|e| format!("{}: {e}", file.display()))?;
+    let Some(command) = listed.get("updates check") else {
+        return Ok(());
+    };
+    let field = |name: &str| command[name].as_str().unwrap_or_default();
+    let ran = Command::new(system.join(field("run")))
+        .env("PATH", field("path"))
+        .env("WRATH_INPUT", system.join(field("input")))
+        .env("WRATH_SYSTEM", system)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cannot run `wrath updates check`: {e}"))?;
+    let said = String::from_utf8_lossy(&ran.stdout);
+    let last = said.lines().rfind(|line| !line.trim().is_empty());
+    let why = last.unwrap_or("`wrath updates check` failed").to_owned();
+    match ran.status.code() {
+        Some(0) => Ok(()),
+        Some(75) => Err(wait(why)),
+        _ => Err(refuse(why)),
+    }
+}
+
 /// Has a say before a switch to the system in `WRATH_SYSTEM`. Once this node has its turn, pods
 /// are moved off it if they can't stay.
 pub fn before(layout: &Layout, input: &Input) -> Result<(), Exit> {
-    let Some(mut node) = Node::here(layout)? else {
-        return Ok(());
-    };
-    node.reach_others();
     let system = std::env::var("WRATH_SYSTEM").map_err(|_| "`WRATH_SYSTEM` isn't set")?;
     let system = Path::new(&system);
     let reboot = std::env::var("WRATH_REBOOT").is_ok_and(|reboot| !reboot.is_empty());
+    // In no cluster, only a reboot disrupts anything.
+    let outside = || if reboot { checks(system) } else { Ok(()) };
+    let Some(mut node) = Node::here(layout)? else {
+        return outside();
+    };
+    node.reach_others();
     if look(&node, system)?.is_none() {
-        return Ok(());
+        return outside();
     }
     if node.record.controls() && !node.others.is_empty() {
         // Without this one, every other that has a vote has to be there.
@@ -418,8 +448,10 @@ pub fn before(layout: &Layout, input: &Input) -> Result<(), Exit> {
     }
     // A control plane may have upgraded between the first look and the turn. None can now.
     let Some(look) = look(&node, system)? else {
-        return Ok(());
+        return outside();
     };
+    // From here on the node is disrupted. One that waits gives its turn back.
+    checks(system)?;
     if let Some(name) = &look.before {
         eprintln!("saving the cluster's state as {name}");
         snapshot(layout, Some(name.clone()), None)
@@ -1210,6 +1242,36 @@ mod tests {
         assert_eq!(overall(&[Waits, Stuck], 0), Stuck);
         assert_eq!(overall(&[Done, Held], 0), Done);
         assert_eq!(overall(&[Done, Done], 0), Done);
+    }
+
+    #[test]
+    fn a_systems_checks_decide_whether_a_node_goes_on() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let system = tempfile::tempdir().unwrap();
+        let dir = system.path().join("etc/wrath");
+        std::fs::create_dir_all(&dir).unwrap();
+        let list = |text: &str| std::fs::write(dir.join("commands.json"), text).unwrap();
+        list("{}");
+        assert!(checks(system.path()).is_ok(), "it has none");
+
+        list(r#"{"updates check": {"run": "etc/wrath/check", "path": "", "input": "etc/in"}}"#);
+        let said = |body: &str| {
+            let script = dir.join("check");
+            std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            checks(system.path()).map_err(|exit| (exit.code, exit.message))
+        };
+        let same = "[ \"$WRATH_INPUT\" = \"$WRATH_SYSTEM/etc/in\" ]";
+        assert_eq!(said(same), Ok(()));
+        let waits = "echo 2 left; echo check storage: copying; exit 75";
+        assert_eq!(said(waits), Err((75, "check storage: copying".to_owned())));
+        let no = "echo check storage: a disk is gone; exit 1";
+        let why = "check storage: a disk is gone";
+        assert_eq!(said(no), Err((1, why.to_owned())));
+        let silent = "`wrath updates check` failed";
+        assert_eq!(said("exit 3"), Err((1, silent.to_owned())));
+        std::fs::remove_file(dir.join("check")).unwrap();
+        assert!(checks(system.path()).is_err(), "one that can't run");
     }
 
     #[test]

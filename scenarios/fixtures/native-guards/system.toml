@@ -7,3 +7,7 @@ hostname = "native-guards"
 from = "path:/srv/m//box"
 automatic = "daily"
 reboot = true
+
+[updates.checks.storage]
+run = "[ ! -e /srv/copying ] || { echo 2 of 48 volumes are still copying; exit 75; }"
+within = "5s"

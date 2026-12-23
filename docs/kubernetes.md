@@ -293,6 +293,10 @@ node waits until:
 - no other node is upgrading, or, for a worker, fewer than `upgrades.workers` are
 - etcd is healthy on the other control planes
 - every control plane has the Kubernetes version it would get, if it's a worker
+- your own checks pass, if you have any (`[updates.checks]`, see [Setting up a machine](setting-up.md))
+
+The checks come last, once it's the node's turn and before any pod moves. A node that has to wait
+for one gives its turn back, so another can go, which asks its own checks first.
 
 Before a reboot or a new minor version it also moves its pods to other nodes, as far as their
 disruption budgets allow, and gives up after 30 minutes. Pods nothing would make again elsewhere
