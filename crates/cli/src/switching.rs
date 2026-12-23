@@ -209,6 +209,12 @@ pub fn failed_to_boot(hash: &str) -> Option<u32> {
     (generation.model_hash.as_deref() == Some(hash)).then_some(failed)
 }
 
+/// Whether the last generation the boot loader gave up on has the model of `system`.
+pub fn didnt_boot(system: &Path) -> bool {
+    let hash = fs::read_to_string(system.join(MODEL_HASH));
+    hash.is_ok_and(|hash| failed_to_boot(&hash).is_some())
+}
+
 /// Reboots the machine, without waiting for it.
 pub fn reboot() -> Result<(), String> {
     run(Command::new("systemctl").args(["--no-block", "reboot"]))

@@ -676,6 +676,28 @@ halted_by = ["ssh-ed25519 AAAA... oncall"]
 A halt can't be lifted. If the release was fine after all, make a new one of the same commit and
 sign that.
 
+Machines that go first can run a release for a while before they call it good:
+
+```toml
+# roles/test.toml
+[updates]
+automatic = "hourly"
+soak = "2h"
+```
+
+A release is good on such a machine once it has run that long with everything well: no
+unit has failed, the checks in `boot.health` pass, no service says it's unhealthy, and your own
+checks in `updates.checks` pass. The machine looks each time its upgrade timer runs, so `automatic`
+says how closely it's watched.
+Until the release is good, the machine takes no newer one. When something is wrong the time starts
+over, and the machine takes the next release as soon as there is one, since that may be the repair.
+A reboot starts the time over too, so time spent switched off doesn't count.
+
+`wrath status` says how it's going, such as `release: release 1042 has 40 minutes left before it's
+good here`. The agent gives out the last fifty answers as `release`, to callers whose rule allows
+`get:release`, and the starmole console shows it to them too. Other machines don't wait for these
+answers yet.
+
 To install a machine from a release, so it never takes one older than what it was installed
 with, add `--release` to `install`:
 

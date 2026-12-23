@@ -46,12 +46,17 @@ fn within(value: &Value, depth: usize) -> bool {
 /// as when what writes it has stopped, has `healthy` null and says since when.
 pub fn said(root: &Path) -> BTreeMap<String, Value> {
     let entries = fs::read_dir(root.join(DIR)).into_iter().flatten().flatten();
-    entries
+    let mut said: BTreeMap<String, Value> = entries
         .filter_map(|entry| {
             let kind = entry.file_name().into_string().ok()?;
             Some((kind, read(&entry.path().join("status.json"))?))
         })
-        .collect()
+        .collect();
+    // wrath's own, which outlasts a boot.
+    if let Some(release) = read(&root.join(crate::release::soak::ANSWERS)) {
+        said.insert("release".to_owned(), release);
+    }
+    said
 }
 
 /// The status in `file`, never through a link: its service may have no other rights here, and

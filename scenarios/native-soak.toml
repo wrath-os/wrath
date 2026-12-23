@@ -1,0 +1,41 @@
+title = "a machine that goes first runs a release for a while before it calls it good, and leaves one that isn't well"
+notes = "Releases are kept in a directory, made and signed in the VM. `/srv/release N TEXT` makes the next one, whose `/etc/hello` says `release N` and TEXT."
+
+[vm]
+config = "scenarios/fixtures/native-soak"
+store = "wrath"
+wait_for = ["agent", "unit:multi-user.target"]
+steps = [
+  { run = '''
+ssh-keygen -q -t ed25519 -N '' -C ci -f /root/ci
+mkdir -p /srv/m /srv/releases && cp -r /run/wrath-share/configs/native-soak /srv/m/box
+printf 'soak = "20s"\nreleases = "path:/srv/releases"\nsigned_by = ["%s"]\n' "$(cat /root/ci.pub)" >> /srv/m/box/system.toml
+cat > /srv/release <<'END'
+#!/bin/sh
+sed -i "s/^text = \"release .*/text = \"release $1$2\\\\n\"/" /srv/m/box/system.toml
+wrath --source grapes=/run/system/grapes -C path:/srv/m//box release make --into /srv/releases >/dev/null 2>&1
+ssh-keygen -q -Y sign -n wrath-release -f /root/ci < /srv/releases/$1.toml >> /srv/releases/$1.toml.sig
+END
+cat > /srv/upgrade <<'END'
+#!/bin/sh
+wrath --source grapes=/run/system/grapes apply --automatic 2>&1
+END
+chmod +x /srv/release /srv/upgrade
+wrath --source grapes=/run/system/grapes -C /srv/m/box apply -y >/dev/null 2>&1; wrath status | grep -o 'running generation 2'
+''', stdout_contains = "running generation 2" },
+  # It takes the first one, and then stays on it, though there's a newer one.
+  { run = "/srv/release 1 && /srv/upgrade | grep -o 'release 1, commit'; /srv/release 2; /srv/upgrade | tail -n 1; cat /etc/hello; wrath status | grep '^release: '", stdout_contains = "release 1, commit\nrelease 2 comes later: release 1 has 1 minute left before it's good here\nrelease 1\nrelease: release 1 has 1 minute left before it's good here" },
+  # Once it ran well for long enough it's good, and the machine goes on.
+  { run = "sleep 21; /srv/upgrade | grep -o 'release 2, commit'; cat /etc/hello; wrath status | grep '^release: '; jq -c '.releases[] | [.serial, .good]' /wrath/system/soak.json", stdout_contains = "release 2, commit\nrelease 2\nrelease: release 1 is good here\n[1,true]" },
+  # One that breaks something is never good, and doesn't keep the machine from the one that repairs it.
+  { run = "/srv/upgrade >/dev/null; sleep 21; /srv/release 3 ' broken'; /srv/upgrade >/dev/null; cat /etc/hello; /srv/upgrade | tail -n 1; wrath status | grep '^release: '", stdout_contains = "release 3 broken\nno newer release to take\nrelease: release 3 isn't good here yet: check site: the site is down" },
+  { run = "/srv/release 4; /srv/upgrade | grep -o 'release 4, commit'; cat /etc/hello; jq -c '.releases[] | [.serial, .good]' /wrath/system/soak.json", stdout_contains = "release 4, commit\nrelease 4\n[1,true]\n[2,true]" },
+  # A unit that fails and a service that says it isn't well start the time over too.
+  { run = "systemd-run --quiet --unit=breaks /run/system/bin/false; sleep 1; /srv/upgrade >/dev/null; wrath status | grep '^release: '; systemctl reset-failed breaks.service; mkdir -p /run/wrath/status/backups; echo '{\"healthy\": false, \"message\": \"the last one failed\"}' > /run/wrath/status/backups/status.json; /srv/upgrade >/dev/null; wrath status | grep '^release: '; jq .soaking /wrath/system/soak.json; rm -r /run/wrath/status/backups", stdout_contains = "release: release 4 isn't good here yet: breaks.service failed\nrelease: release 4 isn't good here yet: backups: the last one failed\nnull" },
+  # One that doesn't boot failed here. The machine is back on the one before.
+  { run = "printf '\\n[boot]\\ntries = 1\\nhealth = { checks = [\"never.service\"], within = \"1min\" }\\n\\n[units.\"never.service\"]\\nService = { Type = \"oneshot\", ExecStart = \"/run/system/bin/false\" }\\n' >> /srv/m/box/system.toml; sed -i 's/^soak = /switch = \"boot\"\\n&/' /srv/m/box/system.toml; /srv/upgrade >/dev/null; sleep 21; /srv/release 5; /srv/upgrade | tail -n 1; /srv/upgrade >/dev/null; wrath status | grep '^release: '", stdout_contains = "it takes effect at the next boot\nrelease: release 5 isn't what runs here" },
+  { reboot = true },
+  { until = "test -e /wrath/system/boot-failed.json" },
+  { run = "/srv/upgrade >/dev/null; cat /etc/hello; wrath status | grep '^release: '; jq -c '.releases[] | [.serial, .good]' /wrath/system/soak.json", stdout_contains = "release 4\nrelease: release 5 didn't boot here\n[1,true]\n[2,true]\n[4,true]\n[5,false]" },
+]
+timeout_secs = 1800

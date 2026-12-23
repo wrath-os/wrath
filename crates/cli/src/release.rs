@@ -9,6 +9,7 @@ pub(crate) mod halt;
 pub(crate) mod make;
 pub(crate) mod record;
 pub(crate) mod signature;
+pub(crate) mod soak;
 
 #[derive(clap::Subcommand, Debug)]
 pub enum ReleaseCommand {

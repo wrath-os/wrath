@@ -25,6 +25,15 @@ pub(crate) struct Accepted {
     pub retired: Vec<String>,
 }
 
+impl Accepted {
+    /// The release it is, when it's still among those `found`.
+    pub(crate) fn among<'a>(&self, found: &'a [Found]) -> Option<&'a Found> {
+        found
+            .iter()
+            .find(|f| f.serial == self.serial && hash(&f.record) == self.hash)
+    }
+}
+
 /// What the running configuration says about following releases.
 pub(crate) struct Rules<'a> {
     /// The machine's name, as releases name it.
@@ -130,12 +139,9 @@ pub(crate) fn choose(
         .filter(|line| Key::parse(line).is_ok_and(|key| keys.contains(&key)));
     let halting: Vec<&str> = signing.chain(rules.halted_by).map(String::as_str).collect();
     // Taking nothing newer, the machine still has to know when what it took was halted.
+    let took = accepted.and_then(|accepted| accepted.among(found));
     let stays = |choice| {
         let mut decision = Decision::only(choice);
-        let took = accepted.and_then(|accepted| {
-            let mut found = found.iter();
-            found.find(|f| f.serial == accepted.serial && hash(&f.record) == accepted.hash)
-        });
         if let Some(took) = took {
             decision.stopped(took, &halting);
         }
@@ -190,6 +196,9 @@ pub(crate) fn choose(
                     continue;
                 }
                 decision.choice = Choice::Take { release, hash };
+                if let Some(took) = took {
+                    decision.stopped(took, &halting);
+                }
                 return Ok(decision);
             }
             Err(Check::Wait(why)) => {
@@ -610,6 +619,15 @@ mod tests {
         let releases = [found(1, EARLIER, &[&ci]), taken_before];
         let decision = decide(&releases, Some(&accepted), &[ci.line()], 1);
         assert_eq!(decision.choice, Choice::Nothing);
+        assert_eq!(decision.halted[0].0, 2);
+
+        // Also as it goes on to a newer one.
+        let newer = [
+            stopped(found(2, EARLIER, &[&ci]), &[&ci]),
+            found(3, EARLIER, &[&ci]),
+        ];
+        let decision = decide(&newer, Some(&accepted), &[ci.line()], 1);
+        assert_eq!(taken(&decision), 3);
         assert_eq!(decision.halted[0].0, 2);
 
         // It knows too with a clock that's wrong, and with too few keys left to take a newer one.

@@ -16,6 +16,7 @@ use super::halt::HaltFile;
 use super::make::sig_file;
 use super::record::Release;
 use super::signature::Key;
+use super::soak::{self, State, Taken};
 use crate::config_from::{self, ConfigFrom};
 use crate::trees::{self, Origin};
 use crate::upgrade::{self, Kind};
@@ -61,6 +62,8 @@ pub(crate) struct Settings {
     pub halted_by: Vec<String>,
     releases: Option<String>,
     warn_days: i64,
+    /// `updates.soak` in seconds, on a machine that goes first.
+    soak: Option<u64>,
 }
 
 /// The strings `model` lists for `option`, or none when it has no such list.
@@ -97,6 +100,10 @@ impl Settings {
             halted_by: listed(model, "updates.halted_by"),
             releases,
             warn_days: int("updates.release_warn", 30),
+            soak: match model.options.get("updates.soak") {
+                Some(Value::Str(text)) => crate::generations::parse_duration(text).ok(),
+                _ => None,
+            },
         })
     }
 }
@@ -135,7 +142,11 @@ pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, Stri
     let (repository, _) = config_from::split_dir(from);
     let given = crate::machine::Given::read(Path::new(crate::machine::MACHINE_FILE))?;
     let name = crate::machine::name(&given).ok_or("this machine has no name to find it by")?;
-    let found = found(&releases_url(repository, settings.releases.as_deref())?)?;
+    let found = found(&releases_url(repository, settings.releases.as_deref())?);
+    if found.is_err() && what == For::Automatic && settings.soak.is_some() {
+        soak::missed(root)?;
+    }
+    let found = found?;
     let accepted = read_accepted(root)?;
     let rules = Rules {
         name: &name,
@@ -151,6 +162,13 @@ pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, Stri
             keep_evidence(root, *serial, &found);
         }
     }
+    if what == For::Automatic {
+        let stays = soaks(root, &settings, &found, accepted.as_ref(), &name, &decision)?;
+        if let (Some(why), Choice::Take { release, .. }) = (stays, &decision.choice) {
+            let why = format!("release {} comes later: {why}", release.serial);
+            return Ok(Next::Done(stop(root, Kind::Waiting, &why)));
+        }
+    }
     let (release, hash) = match decision.choice {
         Choice::Take { release, hash } => (release, hash),
         _ if what == For::Automatic => {
@@ -162,9 +180,8 @@ pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, Stri
                 Choice::Wait(why) | Choice::Held(why) => format!("no release to act on yet: {why}"),
                 _ => "no release this machine takes has been found".to_owned(),
             })?;
-            let taken = found
-                .iter()
-                .find(|f| f.serial == accepted.serial && accept::hash(&f.record) == accepted.hash)
+            let taken = accepted
+                .among(&found)
                 .ok_or_else(|| format!("release {} isn't there any more", accepted.serial))?;
             let release = Release::parse(&String::from_utf8_lossy(&taken.record))?;
             if what == For::Applying
@@ -181,6 +198,58 @@ pub(crate) fn resolve(model: &Model, from: &str, what: For) -> Result<Next, Stri
         }
     };
     take(release, hash, &name, settings.signed_by, from).map(Next::Config)
+}
+
+/// On a machine that goes first, notes how it gets on with the release it took last. Gives why it
+/// should stay on that one for now, when it should.
+fn soaks(
+    root: &Path,
+    settings: &Settings,
+    found: &[Found],
+    accepted: Option<&Accepted>,
+    name: &str,
+    decision: &Decision,
+) -> Result<Option<String>, String> {
+    let Some(soak) = settings.soak else {
+        soak::forget(root)?;
+        return Ok(None);
+    };
+    let Some((accepted, taken)) = accepted.and_then(|a| Some((a, a.among(found)?))) else {
+        return Ok(None);
+    };
+    let release = Release::parse(&String::from_utf8_lossy(&taken.record))?;
+    let state = if let Some(why) = halted(decision, accepted.serial) {
+        State::Unwell(format!("it {why}"))
+    } else if runs(&release, name) {
+        soak::health()
+    } else if let Some(pinned) = release.systems.get(name)
+        && crate::switching::didnt_boot(Path::new(&pinned.system))
+    {
+        State::NotBooted
+    } else {
+        State::Elsewhere
+    };
+    let taken = Taken {
+        serial: accepted.serial,
+        hash: &accepted.hash,
+    };
+    soak::look(root, taken, state, soak)
+}
+
+/// Notes that switching to the chosen release, whose configuration is `model`, failed on a machine
+/// that goes first.
+pub(crate) fn switch_failed(model: &Model) {
+    let goes_first = Settings::of(model).is_some_and(|settings| settings.soak.is_some());
+    let Some(chosen) = CHOSEN.get().filter(|_| goes_first) else {
+        return;
+    };
+    let taken = Taken {
+        serial: chosen.serial,
+        hash: &chosen.hash,
+    };
+    if let Err(e) = soak::failed(Path::new("/"), taken) {
+        crate::style::warning(&e);
+    }
 }
 
 /// Shows what the releases passed over and their halts have to say.
@@ -261,6 +330,7 @@ pub(crate) fn for_install(
             halted_by: Vec::new(),
             releases: None,
             warn_days: 0,
+            soak: None,
         },
         None => crate::switching::running_model()
             .and_then(|path| crate::read_model(&path).ok())

@@ -558,7 +558,13 @@ fn upgraded(system: &Path, model: &Model, tier: Option<Tier>) -> Result<ExitCode
     let activation = crate::activate::activation(Path::new("/"), system)?;
     match ask(system, Disruption::Switch(&activation))? {
         Answer::Wait(why) => Ok(crate::upgrade::not_yet(why)),
-        Answer::Go(passed) => passed.after(switch_and_say(system, how, tier)),
+        Answer::Go(passed) => {
+            let switched = switch_and_say(system, how, tier);
+            if !matches!(&switched, Ok(code) if *code == ExitCode::SUCCESS) {
+                crate::release::follow::switch_failed(model);
+            }
+            passed.after(switched)
+        }
     }
 }
 
@@ -1102,8 +1108,8 @@ pub fn parse_duration(text: &str) -> Result<u64, String> {
     };
     let invalid = || format!("`{text}` isn't a duration such as 90s, 5m, 1h or 14d");
     let scale = match unit {
-        "s" => 1,
-        "m" => 60,
+        "s" | "sec" => 1,
+        "m" | "min" => 60,
         "h" => 3600,
         "d" => 86_400,
         _ => return Err(invalid()),
@@ -1952,6 +1958,8 @@ mod tests {
         assert_eq!(parse_duration("90s"), Ok(90));
         assert_eq!(parse_duration("14d"), Ok(14 * 86_400));
         assert_eq!(parse_duration("5m"), Ok(300));
+        assert_eq!(parse_duration("30min"), Ok(1800));
+        assert_eq!(parse_duration("90sec"), Ok(90));
         assert_eq!(parse_duration("1h"), Ok(3600));
         for bad in ["", "0", "5w", "m", "-5m", "1.5h"] {
             assert!(parse_duration(bad).is_err(), "{bad}");

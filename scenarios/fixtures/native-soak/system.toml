@@ -1,0 +1,23 @@
+# A machine that goes first with signed releases of a configuration on its own disk. The keys that
+# sign them are made in the VM, so the scenario adds the options about releases.
+packages = ["jq"]
+
+[system]
+hostname = "native-soak"
+
+[files."/etc/hello"]
+text = "release 1\n"
+
+# What lets the harness reach a system the machine built itself, once it boots. The image has an agent
+# already, and beside that this one would fail, which no release is good with.
+[units."test-agent.service"]
+Unit = { X-RestartIfChanged = "false", After = "wrath-agent.service" }
+Service = { ExecCondition = "/bin/sh -c '! systemctl is-active -q wrath-agent.service'", ExecStart = "/run/system/bin/wrath-agent", Environment = "PATH=/run/wrath/wrappers/bin:/run/system/bin", Restart = "always" }
+Install.WantedBy = "multi-user.target"
+
+[updates.checks.site]
+run = "if grep -q broken /etc/hello; then echo the site is down; exit 1; fi"
+
+[updates]
+from = "path:/srv/m//box"
+automatic = "daily"

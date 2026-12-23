@@ -167,7 +167,7 @@ fn because(said: &str) -> String {
 /// Runs the command `name` of `system` with `env`. Gives how it exited and the last line it
 /// printed, or nothing and why when it couldn't run; what it writes to stderr shows as it's
 /// written.
-fn run(system: &Path, name: &str, env: &[(&str, String)]) -> (Option<i32>, String) {
+pub(crate) fn run(system: &Path, name: &str, env: &[(&str, String)]) -> (Option<i32>, String) {
     try_run(system, name, env).unwrap_or_else(|why| (None, why))
 }
 

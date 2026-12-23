@@ -50,14 +50,15 @@ A machine with `soak` looks each time its upgrade timer runs. The release is goo
 whole of `soak`:
 
 - the system the release pins is the one running, so one that waits for a reboot doesn't count;
-- the checks in `boot.health` pass, run again;
+- no unit has failed, and the checks in `boot.health` pass, run again;
 - no module's status says it isn't healthy;
 - your own checks pass (below).
 
-A check that fails starts the time over. An upgrade that fails, or a boot that falls back, marks
-the release as failed there, and the machine may take the next one at once.
+A check that fails starts the time over, and the machine may then take the next release at once, as
+that may be the repair. So may one where the switch failed or the boot fell back, which marks the
+release as failed there. A reboot starts the time over as well.
 
-It keeps the last 50 answers in `release.json`, by serial and the record's hash. The agent gives
+It keeps the last 50 answers in `soak.json`, by serial and the record's hash. The agent gives
 them out as `get:release`, and `wrath status` shows them.
 
 ### Asking
@@ -73,8 +74,9 @@ doesn't, as long as most are there. With nobody to ask, it waits. `status` says 
 
     waiting: release 1042 is good on test-1, and test-2 has 40 minutes left
 
-`soak` keeps a machine on a release until it's done, so a repository that releases ten times a day
-still gets releases through: the others take the newest good one and skip those in between.
+`soak` keeps a machine on a release that does well until it's done, so a repository that releases
+ten times a day still gets releases through: the others take the newest good one and skip those in
+between.
 
 A machine that lies about a release can delay it or let it through early. The release still needs
 its signatures, so it can't make anyone run something else.
