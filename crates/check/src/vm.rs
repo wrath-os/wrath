@@ -64,8 +64,10 @@ pub struct VmSpec {
 pub struct Peer {
     /// What steps call it, as `on = "NAME"`.
     pub name: String,
-    /// The configuration it boots, relative to the repository root.
-    pub config: String,
+    /// The configuration it boots, relative to the repository root. Without one it's a machine
+    /// with nothing on it, which `boot_peer` turns on: its firmware starts what its disks have, or
+    /// else what the network gives it, and nothing but the network reaches it.
+    pub config: Option<String>,
     /// Whether it has a TPM, as the VM itself has with `tpm`.
     #[serde(default)]
     pub tpm: bool,
@@ -120,6 +122,9 @@ pub enum Step {
     /// Shares `config` in `/run/wrath-share/configs/<name>` with the scenario's cache in it, and
     /// builds that on the host and pushes it to the cache, for the guest to fetch.
     CacheBuild { config: String },
+    /// Builds `config` on the host to boot over the network, as `wrath build --netboot`, and shares
+    /// it as `/run/wrath-share/netboot`, for the VM to serve.
+    NetbootBuild { config: String },
     /// Runs wrath on the host with `args`, reaching the VM over SSH as `root@127.0.0.1`, and
     /// checks how it exits and what it says, with any host name reaching it. An argument
     /// `private:PATH` is a copy of the file at `PATH` only its owner reads, as SSH keys must be,
@@ -138,10 +143,10 @@ pub enum Step {
     ExpectNoReboot,
     /// The VM powers itself off, as a wipe ends. It's the last step, since nothing runs after.
     PowersOff,
-    /// Starts a peer's live system again from the start, with the kernel options in the file at
-    /// `kernel_options_from` in the VM added to its command line, as a network boot hands an
-    /// installer an invite. The firmware passes them to the kernel, so nothing reaches the peer
-    /// any other way.
+    /// Turns on a peer that has no configuration, or starts another's live system again from the
+    /// start, with the kernel options in the file at `kernel_options_from` in the VM added to its
+    /// command line, as a network boot hands an installer an invite. The firmware passes them to
+    /// the kernel, so nothing reaches the peer any other way.
     BootPeer {
         peer: String,
         kernel_options_from: Option<String>,
@@ -206,6 +211,21 @@ impl TryFrom<RawVmSpec> for VmSpec {
                 ));
             }
         }
+        for step in &steps {
+            if let Step::RunOn { peer, .. }
+            | Step::UntilOn { peer, .. }
+            | Step::BootInstalledOn { peer } = step
+                && raw
+                    .peers
+                    .iter()
+                    .any(|p| p.name == *peer && p.config.is_none())
+            {
+                return Err(format!(
+                    "`{peer}` has no `config`, so only the network reaches it: a step can turn it \
+                     on with `boot_peer` and nothing else"
+                ));
+            }
+        }
         if let Some(n) = steps.iter().position(|step| *step == Step::PowersOff)
             && n + 1 != steps.len()
         {
@@ -240,7 +260,7 @@ impl TryFrom<RawVmSpec> for VmSpec {
 }
 
 /// Every field a step may have, so scenarios using steps from later milestones can wait for them.
-pub const STEP_FIELDS: [&str; 27] = [
+pub const STEP_FIELDS: [&str; 28] = [
     "boot_peer",
     "kernel_options_from",
     "run_as",
@@ -267,6 +287,7 @@ pub const STEP_FIELDS: [&str; 27] = [
     "soft_reboot",
     "powers_off",
     "cache_build",
+    "netboot_build",
     "until",
 ];
 
@@ -301,6 +322,7 @@ struct RawStep {
     soft_reboot: Option<bool>,
     powers_off: Option<bool>,
     cache_build: Option<String>,
+    netboot_build: Option<String>,
     until: Option<String>,
     on: Option<String>,
 }
@@ -357,6 +379,9 @@ impl TryFrom<RawStep> for Step {
         }
         if let Some(config) = raw.cache_build {
             return Ok(Self::CacheBuild { config });
+        }
+        if let Some(config) = raw.netboot_build {
+            return Ok(Self::NetbootBuild { config });
         }
         if let Some(run) = raw.until {
             return Ok(Self::Until(run));
@@ -488,6 +513,8 @@ enum Boot {
     Image,
     /// What `wrath install` put on the VM's blank disks, with UEFI.
     Installed,
+    /// Whatever the firmware finds: on the blank disks, or else on the network.
+    Found,
 }
 
 /// Checks that `image` is a disk image file to boot.
@@ -688,6 +715,7 @@ impl VmRun<'_> {
             .and_then(|mut agent| {
                 let result = peers
                     .iter_mut()
+                    .filter(|peer| !peer.blank)
                     .try_for_each(|peer| peer.connect(self.host, deadline))
                     .and_then(|()| {
                         let cid = args.cid;
@@ -717,13 +745,17 @@ impl VmRun<'_> {
         // under the overlays of those already running, which then break on their next boot.
         let mut images = BTreeMap::from([(self.spec.config.clone(), self.image.to_path_buf())]);
         for (n, peer) in self.spec.peers.iter().enumerate() {
-            if !images.contains_key(&peer.config) {
-                let image = build_config_image(self.host, &peer.config)?;
+            if let Some(config) = &peer.config
+                && !images.contains_key(config)
+            {
+                let image = build_config_image(self.host, config)?;
                 record_image(self.dir, &image);
-                images.insert(peer.config.clone(), image);
+                images.insert(config.clone(), image);
             }
+            // One with nothing on it has the image too, which it never boots.
+            let config = peer.config.as_ref().unwrap_or(&self.spec.config);
             let spec = VmSpec {
-                config: peer.config.clone(),
+                config: config.clone(),
                 firmware: self.spec.firmware,
                 tpm: peer.tpm,
                 wait_for: Vec::new(),
@@ -740,7 +772,7 @@ impl VmRun<'_> {
             };
             let vm = OwnedVm {
                 spec,
-                image: images[&peer.config].clone(),
+                image: images[config].clone(),
                 dir: self.dir.join(PEERS).join(&peer.name),
             };
             let cid = pick_cid();
@@ -749,7 +781,13 @@ impl VmRun<'_> {
             let swtpm = peer.tpm.then(|| run.start_swtpm()).transpose()?;
             let mut lan = link("lan", "lan.sock", "hub.sock");
             lan.extend(lan_nic(n + 2));
-            let args = run.qemu_args(Boot::Image, firmware, cid, &lan)?;
+            let blank = peer.config.is_none();
+            let boot = if blank { Boot::Found } else { Boot::Image };
+            let mut args = run.qemu_args(boot, firmware, cid, &lan)?;
+            if blank {
+                // Off, until a step turns it on.
+                args.argv.push("-S".into());
+            }
             run.write_interactive_script(&args)?;
             let qemu = run.spawn(&args)?;
             peers.push(PeerVm {
@@ -758,6 +796,7 @@ impl VmRun<'_> {
                 cid,
                 qemu,
                 lan,
+                blank,
                 swtpm,
                 agent: None,
             });
@@ -927,6 +966,12 @@ impl VmRun<'_> {
                 if self.reached_over_ssh() || self.spec.cache {
                     argv.extend(["-nic".into(), nic]);
                 }
+            }
+            Boot::Found => {
+                // An installer that booted from the network runs from memory, and holds the system
+                // it's sent there as well.
+                argv.extend(["-m".into(), "4096".into()]);
+                argv.extend(uefi_drives(firmware));
             }
             Boot::Installed => {
                 // The console takes input, so a passphrase can be typed at it.
@@ -1231,9 +1276,11 @@ fn link(id: &str, here: &str, there: &str) -> Vec<String> {
 
 /// QEMU's arguments for the NIC of the scenario's `n`th VM on the network between them.
 fn lan_nic(n: usize) -> [String; 2] {
+    // Without QEMU's own network boot program, so one that boots over the network does it with
+    // its firmware's, as hardware does.
     [
         "-device".into(),
-        format!("virtio-net-pci,netdev=lan,mac=52:54:00:00:10:{n:02x},addr=0x10"),
+        format!("virtio-net-pci,netdev=lan,mac=52:54:00:00:10:{n:02x},addr=0x10,romfile="),
     ]
 }
 
@@ -1277,6 +1324,8 @@ struct PeerVm {
     qemu: KillOnDrop,
     /// Its NIC on the scenario's network, which it keeps across boots.
     lan: Vec<String>,
+    /// Whether it has no configuration, so nothing but the network reaches it.
+    blank: bool,
     /// The peer's TPM, which goes with it.
     swtpm: Option<KillOnDrop>,
     agent: Option<Client<VsockStream>>,
@@ -1366,6 +1415,9 @@ impl PeerVm {
         args.argv.extend_from_slice(extra);
         self.qemu = run.spawn(&args)?;
         self.cid = args.cid;
+        if self.blank {
+            return Ok(());
+        }
         self.connect(host, deadline)
     }
 }
@@ -1445,6 +1497,7 @@ impl VmRun<'_> {
                 }
                 Step::SoftReboot => *agent = self.soft_reboot(agent, qemu, cid, deadline)?,
                 Step::CacheBuild { config } => self.cache_build(config)?,
+                Step::NetbootBuild { config } => self.netboot_build(config)?,
                 Step::Run(expect) => check_expect(agent, expect, deadline)?,
                 Step::RunOn { peer: name, expect } => {
                     // The spec checked that `on` names a peer, and all were reached.
@@ -1495,8 +1548,9 @@ impl VmRun<'_> {
                         }
                         None => Vec::new(),
                     };
-                    peer_named(peers, name)?
-                        .restart(self.host, firmware, Boot::Image, &extra, deadline)
+                    let peer = peer_named(peers, name)?;
+                    let boot = if peer.blank { Boot::Found } else { Boot::Image };
+                    peer.restart(self.host, firmware, boot, &extra, deadline)
                         .map_err(|e| format!("booting {name} again: {e}"))?;
                 }
                 Step::BootInstalledOn { peer: name } => {
@@ -1853,6 +1907,16 @@ impl VmRun<'_> {
             self.host.wrath(&words)?;
         }
         crate::served::push(self.host)
+    }
+
+    /// Builds `config` to boot over the network, where the guest finds it.
+    fn netboot_build(&self, config: &str) -> Result<(), String> {
+        let to = std::path::absolute(self.dir.join(SHARE).join("netboot"))
+            .map_err(io_err("the network boot's directory"))?;
+        let to = to.display().to_string();
+        self.host
+            .wrath(&["build", "--config", config, "--netboot", "-o", &to])
+            .map(drop)
     }
 
     /// Copies `config` into `/run/wrath-share/configs/<name>`.
@@ -2883,7 +2947,7 @@ mod tests {
             parsed.peers,
             [Peer {
                 name: "server".into(),
-                config: "b".into(),
+                config: Some("b".into()),
                 tpm: false,
                 blank_disks: Vec::new(),
             }]
@@ -2916,6 +2980,10 @@ mod tests {
                 "peers = [{ name = \"other\", config = \"b\" }]\n\
                  steps = [{ run = \"x\", on = \"server\" }]",
                 "none of `peers` is called that",
+            ),
+            (
+                "peers = [{ name = \"blank\" }]\nsteps = [{ run = \"x\", on = \"blank\" }]",
+                "only the network reaches it",
             ),
             (
                 "peers = [{ name = \"server\", config = \"b\" }]\n\

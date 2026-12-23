@@ -18,6 +18,7 @@ pub mod image;
 pub mod initrd;
 pub(crate) mod integrity;
 pub(crate) mod memo;
+pub mod netboot;
 pub mod process;
 pub mod progress;
 pub mod records;

@@ -64,16 +64,26 @@ pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// How a machine being accepted gets its hardware profile.
+pub enum Hardware<'a> {
+    /// The one given with `--hardware`.
+    Given(&'a str),
+    /// The configuration names one for every machine.
+    Named,
+    /// One of its own, made from its inventory.
+    Made(&'a dyn Fn(&Value) -> Result<String, String>),
+}
+
 /// Gives the machine reached as `host` the name `name` in `machines.toml`, with `role` (needed
-/// when the configuration has several), `hardware` when given, and the firmware UUID its agent
-/// reports, with its TPM's endorsement key once it proves it has that TPM. Nothing changes in
-/// the network: installing it is what makes its key one to trust.
+/// when the configuration has several), its `hardware`, and the firmware UUID its agent reports,
+/// with its TPM's endorsement key once it proves it has that TPM. Nothing changes in the network:
+/// installing it is what makes its key one to trust.
 pub fn accept(
     config: &Path,
     host: &str,
     name: &str,
     role: Option<&str>,
-    hardware: Option<&str>,
+    hardware: Hardware,
     roles: &[String],
     tpm2: Tpm2,
 ) -> Result<ExitCode, String> {
@@ -98,6 +108,10 @@ pub fn accept(
             ));
         }
     };
+    // It names a file in `hardware/` too.
+    if name.is_empty() || name.starts_with('.') || name.contains('/') {
+        return Err(format!("`{name}` can't be a machine's name"));
+    }
     let remote = reach(host)?.quietly();
     let facts = remote.hardware()?;
     let uuid = uuid(&facts);
@@ -139,11 +153,18 @@ pub fn accept(
     let entry = Entry {
         name,
         role,
-        hardware,
+        hardware: match hardware {
+            Hardware::Given(profile) => Some(profile),
+            Hardware::Named => None,
+            Hardware::Made(_) => Some(name),
+        },
         uuid,
         tpm: claim.as_ref().map(|claim| claim.digest.as_str()),
     };
     let text = with_entry(&text, &entry)?;
+    if let Hardware::Made(make) = hardware {
+        keep_profile(config, name, &|| make(&facts))?;
+    }
     whole::write(&file, &text).map_err(|e| format!("{}: {e}", file.display()))?;
     println!(
         "{host} is {name} in {}: {}",
@@ -158,6 +179,30 @@ pub fn accept(
     }
     println!("commit it, then install it with `wrath install --host {host}`");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the hardware profile `make` gives for the machine `name` with the configuration, so what
+/// builds for the machine later has it too. One that's there already stays, as someone may have
+/// changed it.
+fn keep_profile(
+    config: &Path,
+    name: &str,
+    make: &dyn Fn() -> Result<String, String>,
+) -> Result<(), String> {
+    let dir = config.join("hardware");
+    let file = dir.join(format!("{name}.toml"));
+    if file.exists() {
+        println!("its hardware is {}, as it was", file.display());
+        return Ok(());
+    }
+    let made = make()?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    whole::write(&file, made).map_err(|e| format!("{}: {e}", file.display()))?;
+    println!(
+        "its hardware is {}, made from what it reports",
+        file.display()
+    );
+    Ok(())
 }
 
 /// Revokes the starmole key that has `name`, unless `keep_key`, and takes the machine out of
@@ -568,6 +613,19 @@ mod tests {
                 .unwrap_err()
                 .contains("has n1 already")
         );
+    }
+
+    #[test]
+    fn a_profile_is_kept_with_the_configuration_and_one_already_there_stays() {
+        let config = tempfile::tempdir().unwrap();
+        let read = || std::fs::read_to_string(config.path().join("hardware/n1.toml"));
+        let fails = || Err("no facts".to_owned());
+        assert!(keep_profile(config.path(), "n1", &fails).is_err());
+        assert!(read().is_err());
+        for made in ["first", "second"] {
+            keep_profile(config.path(), "n1", &|| Ok(made.to_owned())).unwrap();
+            assert_eq!(read().unwrap(), "first");
+        }
     }
 
     #[test]

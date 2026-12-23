@@ -45,8 +45,10 @@ mount --bind /run/cmdline /proc/cmdline && systemctl start --no-block starmole-j
   { run = "wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = "seen" },
   { run = '''
 n=$(starmole status --json | grep -o 'pending-[0-9a-f]*' | head -1)
-wrath -C /tmp/fleet machines accept $n --as n1 2>&1 && cat /tmp/fleet/machines.toml
-''', stdout_contains = "n1 = { role = \"server\"" },
+wrath -C /tmp/fleet --source grapes=/run/system/grapes machines accept $n --as n1 2>&1 && cat /tmp/fleet/machines.toml
+''', stdout_contains = "n1 = { role = \"server\", hardware = \"n1\"" },
+  # What it has is kept with the configuration.
+  { run = "grep -c matches /tmp/fleet/hardware/n1.toml", stdout_contains = "1" },
   # Accepting it recorded its TPM, which it proved it has, so it is n1.
   { run = "grep -q 'tpm = \"sha256:' /tmp/fleet/machines.toml && wrath -C /tmp/fleet machines pending 2>&1", stdout_contains = ", is n1" },
   # With another TPM recorded, its UUID alone doesn't make it n1.

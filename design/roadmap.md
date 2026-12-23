@@ -80,7 +80,8 @@ runs.
    least 80 GB of memory makes a GPU worker" or "three or more NVMe disks make a storage node".
    Until there's a coordinator, a match is proposed as a pull request to the fleet repository
    and accepted with `wrath machines accept`. Serving the network boot stays outside wrath; wrath
-   provides the image and what it expects.
+   provides the image and what it expects. The network boot, enrolling and installing from afar are
+   built (0070, 0073); the rules are left.
 9. **Rollouts.** Machines that go first, halts, your own checks, turns for etcd (0072; `fleet.md`,
    step 3).
 10. **Trust in what runs.** One Secure Boot image per role, signed by CI, with what's particular

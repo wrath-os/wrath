@@ -1,0 +1,12 @@
+#!/bin/sh
+# The root of a machine that booted over the network: the read-only image its initrd brought, with
+# what's written since on top, in memory. Both go when it powers off.
+set -eu
+image=/run/netboot/image memory=/run/netboot/memory
+mkdir -p "$image" "$memory" /sysroot
+mount -t erofs -o loop,ro /wrath-root.erofs "$image"
+# Install puts a whole system in the store here before it's on the disks, so it needs most of the
+# memory. Only what's written takes any.
+mount -t tmpfs -o size=80%,mode=0755 netboot "$memory"
+mkdir "$memory/upper" "$memory/work"
+mount -t overlay -o "lowerdir=$image,upperdir=$memory/upper,workdir=$memory/work" root /sysroot

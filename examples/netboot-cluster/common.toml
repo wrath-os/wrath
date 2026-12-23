@@ -1,0 +1,22 @@
+# What every machine has.
+[disks.main]
+partitions.esp = { size = "1G", format = "vfat", mount = "/boot" }
+partitions.system = { size = "rest", encrypt = true }
+
+[filesystems.root]
+on = ["main.system"]
+subvolumes."@root" = { mount = "/" }
+subvolumes."@wrath" = { mount = "/wrath" }
+
+[unlock]
+tpm2 = true
+
+[networking]
+dhcp = true
+
+[services.starmole]
+enable = true
+network = { id = "8a408a64...", issuer = "b0329429..." }
+
+[agent]
+allow = [{ from = "group:admins", verbs = ["*"] }]

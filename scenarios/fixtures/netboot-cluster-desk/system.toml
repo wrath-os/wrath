@@ -1,0 +1,37 @@
+# The reader's machine in docs/netboot-cluster.md. It holds the starmole network's key, serves the
+# network boot, and reaches the machines only through starmole. The keys beside this file are made
+# for tests only: the network's, this machine's, and the person's the cluster's are encrypted to.
+# The microcode is what install gives a machine for its CPU, here so the cache has it.
+packages = [
+  "caddy", "dnsmasq", "ipxe", "jq", "kubectl", "microcode-amd", "microcode-intel", "tpm2-tools",
+  "wrath-kube",
+]
+
+[system]
+hostname = "desk"
+
+# Where the harness's cache is, which building the machines fetches from.
+[networking.networks.cache]
+match = ["eth0"]
+required_for_online = false
+
+[networking.networks.lan]
+match = ["eth1"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.0.0.5/24"]
+
+# DHCP and TFTP, and the installer over HTTP, as the tutorial says to open.
+[networking.firewall]
+allowed_udp_ports = [67, 69, 4011]
+allowed_tcp_ports = [8080]
+
+[services.starmole]
+enable = true
+
+# The machines reach nothing but each other.
+[services.starmole.network]
+id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"
+relays = []
+address_lookup = false
+port = 7777

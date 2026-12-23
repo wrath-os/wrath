@@ -328,7 +328,8 @@ an invite from `--join`. The live system lays out its disks and installs, as `wr
 run there, and keeps what it was given readable only by root until install ends. Nothing is
 asked on the machine itself, so without `--disk` it matches its disks to the configuration on
 its own. When the configuration names no hardware profile, one is made from what the machine
-reports. Reboot it when install is done, and it starts from its disks.
+reports. Reboot it when install is done, and it starts from its disks. `--reboot` does that for you,
+where `[agent] allow` gives you `reboot` too.
 
 Through starmole, the live system's `[agent] allow` needs to give you `install`. It's for live
 systems only: an installed machine refuses it.
@@ -344,7 +345,8 @@ A machine that joins with it renews its certificate for 7 days at most, so one n
 off by itself.
 
 Installers take it as `starmole.invite=TOKEN` on the kernel command line, which a network-boot
-server hands every machine the same. An installer whose configuration names the network joins
+server hands every machine the same. `wrath build --netboot` makes what the server needs, and
+[A cluster over the network](netboot-cluster.md) goes through all of it. An installer whose configuration names the network joins
 with it when it starts, and lets in whoever `[agent] allow` names:
 
 ```toml
@@ -353,7 +355,7 @@ enable = true
 network = { id = "8a408a64...", issuer = "b0329429..." }
 
 [agent]
-allow = [{ from = "group:admins", verbs = ["facts", "install"] }]
+allow = [{ from = "group:admins", verbs = ["facts", "install", "reboot"] }]
 ```
 
 Joining keeps the invite out of the journal, but the kernel logs its own command line, and the
@@ -366,12 +368,13 @@ Then see what turned up, give one a name and a role, and install it:
 $ wrath machines pending
 pending-3f9a12bc04  seen 12s ago  Dell Inc. PowerEdge R650 serial 7XK2 uuid 4c4c4544-0042-...
 $ wrath machines accept pending-3f9a12bc04 --as n1 --role control-plane
-$ wrath install --host pending-3f9a12bc04 --join invite.txt
+$ wrath install --host pending-3f9a12bc04 --join invite.txt --reboot
 ```
 
-`accept` writes `n1 = { role = "control-plane", uuid = "...", tpm = "sha256:..." }` in
-`machines.toml` for you to commit: the firmware UUID it was accepted on, and the digest of its
-TPM's endorsement key. A UUID is easy to copy, so it only matches machines and proves nothing. The
+`accept` writes `n1 = { role = "control-plane", hardware = "n1", uuid = "...", tpm = "sha256:..." }`
+in `machines.toml` for you to commit: the firmware UUID it was accepted on, and the digest of its
+TPM's endorsement key. It makes the hardware profile from what the machine has, in
+`hardware/n1.toml`, unless you name one with `--hardware`, which several machines can share. A UUID is easy to copy, so it only matches machines and proves nothing. The
 TPM is checked: `accept` and `machines pending` send a challenge only that TPM can open, made with
 tpm2-tools. A pending machine that opens it shows as "is n1", one with only a listed UUID as
 "looks like n1", and one that claims n1's TPM and fails as "claims n1's TPM but failed the

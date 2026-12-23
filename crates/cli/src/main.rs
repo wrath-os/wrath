@@ -240,13 +240,17 @@ enum Command {
         /// Packages to build instead of the system, such as `jq`
         packages: Vec<String>,
         /// Every package grapes has a recipe for, instead of the system, as a cache's builder does
-        #[arg(long, conflicts_with_all = ["packages", "image"])]
+        #[arg(long, conflicts_with_all = ["packages", "image", "netboot"])]
         all: bool,
         /// A disk image of the system, to write to a USB stick or boot in a VM
-        #[arg(long, conflicts_with = "packages")]
+        #[arg(long, group = "boots", conflicts_with = "packages")]
         image: bool,
-        /// Link what was built at this path, or in this directory under its own name; an image is
-        /// moved there instead
+        /// What a machine boots the system from over the network, running it from memory: a
+        /// directory with a kernel, an initrd and an iPXE script that starts them
+        #[arg(long, group = "boots", conflicts_with_all = ["packages", "image"])]
+        netboot: bool,
+        /// Link what was built at this path, or in this directory under its own name; an image,
+        /// or what boots over the network, is moved there instead
         #[arg(short = 'o', long = "link", value_name = "PATH")]
         link: Option<PathBuf>,
         /// Then check each package: no build logs among what it installs, its smoke commands, and
@@ -256,11 +260,11 @@ enum Command {
         /// The variant the VM tests drive
         #[arg(long, hide = true)]
         test: bool,
-        /// A kernel option for an image's boot entry, instead of the screen and serial consoles
-        #[arg(long = "kernel-option", requires = "image")]
+        /// A kernel option for what boots, instead of the screen and serial consoles
+        #[arg(long = "kernel-option", requires = "boots")]
         kernel_options: Vec<String>,
-        /// Put the configuration in the image's /etc/wrath, so wrath on it can plan
-        #[arg(long, requires = "image")]
+        /// Put the configuration in /etc/wrath of what boots, so wrath on it can plan
+        #[arg(long, requires = "boots")]
         with_configuration: bool,
     },
     /// Show the system's generations; with one, what changed in it, and with two, between them
@@ -400,6 +404,9 @@ enum Command {
         /// the one an image of a configuration with disks carries to install]
         #[arg(long = "built", value_name = "PATH")]
         system: Option<PathBuf>,
+        /// Reboot the machine once it's installed, into what was installed
+        #[arg(long, requires = "host")]
+        reboot: bool,
         /// Go ahead without asking
         #[arg(short, long)]
         yes: bool,
@@ -572,7 +579,8 @@ enum MachinesCommand {
     /// the machine in `machines.toml` each looks like
     Pending,
     /// Give a machine a name and a role in `machines.toml`, with the firmware UUID its agent
-    /// reports; `--role` picks the role and `--hardware` adds a profile
+    /// reports; `--role` picks the role, and `--hardware` a profile instead of one made from what
+    /// the machine has, in `hardware/`
     Accept {
         /// The machine, as starmole names it, such as `pending-3f9a12bc04`
         machine: String,
@@ -1264,6 +1272,7 @@ fn run() -> ExitCode {
             }),
         Command::Build {
             image,
+            netboot,
             link,
             test,
             kernel_options,
@@ -1272,7 +1281,7 @@ fn run() -> ExitCode {
         } => machine().and_then(|config| match model(&config, &modules) {
             Some(model) => {
                 let name = role(&config).unwrap_or("system");
-                let built = if image {
+                let built = if image || netboot {
                     let keep = with_configuration.then_some(config.as_path());
                     // A system with disks waits for them as it boots, and they're only there once
                     // it's installed: the image boots the configuration without them and carries
@@ -1289,9 +1298,16 @@ fn run() -> ExitCode {
                         Some(live) => (live, Some(&model)),
                         None => (&model, None),
                     };
-                    let path =
-                        generations::build_image(keep, boots, install, &kernel_options, test)?;
-                    (format!("{name}.img"), path)
+                    let path = generations::build_image(
+                        keep,
+                        boots,
+                        install,
+                        &kernel_options,
+                        netboot,
+                        test,
+                    )?;
+                    let kind = if netboot { generations::NETBOOT } else { "img" };
+                    (format!("{name}.{kind}"), path)
                 } else {
                     let path = generations::build_generation(&model, test)?;
                     (name.to_owned(), path)
@@ -1444,6 +1460,7 @@ fn run() -> ExitCode {
             wipe,
             yes,
             test,
+            reboot,
             ..
         } => machine().and_then(|config| {
             let remote = machines::reach(&host)?;
@@ -1457,7 +1474,7 @@ fn run() -> ExitCode {
                 .as_deref()
                 .and_then(|name| machine::listed(&config, name));
             let role = given_role().or(listed.as_ref().map(|listed| listed.role.as_str()));
-            let config = with_hardware(config, name.as_deref(), &|| remote.hardware())?;
+            let config = with_hardware(config, name.as_deref(), true, &|| remote.hardware())?;
             let Some(model) = model_as(&config, &modules, role) else {
                 return Ok(ExitCode::FAILURE);
             };
@@ -1474,6 +1491,7 @@ fn run() -> ExitCode {
                 join: join.as_deref(),
                 yes,
                 test,
+                reboot,
             };
             host::install(&config, model, &remote, &how)
         }),
@@ -1498,7 +1516,14 @@ fn run() -> ExitCode {
             // What's built already says its own hardware.
             let config = match system {
                 Some(_) => config,
-                None => with_hardware(config, name.as_deref(), &|| Ok(hardware::inventory()))?,
+                None => {
+                    with_hardware(
+                        config,
+                        name.as_deref(),
+                        false,
+                        &|| Ok(hardware::inventory()),
+                    )?
+                }
             };
             if release && !release::follow::chosen() {
                 return Err("`--release` installs from a URL; give it with `-C URL`".to_owned());
@@ -1559,16 +1584,19 @@ fn run() -> ExitCode {
             MachinesCommand::Pending => machines::pending(&config, &tpm2),
             MachinesCommand::Accept { machine, name } => {
                 let roles: Vec<String> = all_roles(&config)?.into_iter().flatten().collect();
-                let hardware = HARDWARE.get().and_then(Option::as_deref);
-                machines::accept(
-                    &config,
-                    &machine,
-                    &name,
-                    given_role(),
-                    hardware,
-                    &roles,
-                    &tpm2,
-                )
+                let role = match (given_role(), roles.as_slice()) {
+                    (None, [only]) => Some(only.as_str()),
+                    (given, _) => given,
+                };
+                let make = |inventory: &serde_json::Value| {
+                    hardware::profile(inventory, &places::grapes()?)
+                };
+                let hardware = match HARDWARE.get().and_then(Option::as_deref) {
+                    Some(given) => machines::Hardware::Given(given),
+                    None if names_hardware(&config, role) => machines::Hardware::Named,
+                    None => machines::Hardware::Made(&make),
+                };
+                machines::accept(&config, &machine, &name, role, hardware, &roles, &tpm2)
             }
             MachinesCommand::Remove {
                 name,
@@ -1942,43 +1970,50 @@ pub(crate) fn hardware(config: &Path) -> Option<String> {
     (has || listed.is_some()).then_some(name)
 }
 
-/// Whether `config` names the hardware it's for, in its starting file or for this machine.
-fn names_hardware(config: &Path) -> bool {
+/// Whether `config` names the hardware it's for in the starting file of `role`.
+fn names_hardware(config: &Path, role: Option<&str>) -> bool {
     let fs = wrath_eval::DirFs::new(config);
-    let starting = wrath_eval::starting_file(&fs, role(config)).ok();
+    let starting = wrath_eval::starting_file(&fs, role).ok();
     let text = starting
         .and_then(|path| wrath_eval::ConfigFs::read(&fs, &path).ok())
         .unwrap_or_default();
-    let named = text
-        .parse::<toml_edit::DocumentMut>()
+    text.parse::<toml_edit::DocumentMut>()
         .ok()
         .is_some_and(|doc| {
             doc.get("machine")
                 .and_then(|machine| machine.get(wrath_eval::HARDWARE))
                 .is_some()
-        });
-    named || hardware(config).is_some()
+        })
 }
 
 /// `config`, or when it doesn't say what hardware it's for, a copy with a profile of what the
 /// machine being installed has, from its `inventory`. The machine's entry in `machines.toml`
 /// names the profile, or else its `name` does. A signed release is installed as it is, since a
-/// profile made here would build another system than the one it pins.
+/// profile made here would build another system than the one it pins. `another` is when it isn't
+/// this machine that's installed.
 fn with_hardware(
     config: PathBuf,
     name: Option<&str>,
+    another: bool,
     inventory: &dyn Fn() -> Result<serde_json::Value, String>,
 ) -> Result<PathBuf, String> {
-    let listed = name
-        .and_then(|name| machine::listed(&config, name))
+    let listed = name.and_then(|name| machine::listed(&config, name));
+    let role = given_role()
+        .map(str::to_owned)
+        .or_else(|| listed.as_ref().map(|listed| listed.role.clone()))
+        .or_else(|| role(&config).map(str::to_owned));
+    let listed = listed
         .and_then(|listed| listed.hardware)
         .filter(|_| HARDWARE.get().and_then(Option::as_deref).is_none());
     match listed {
-        _ if names_hardware(&config) => Ok(config),
+        _ if names_hardware(&config, role.as_deref()) => Ok(config),
         Some(listed) if config.join(format!("hardware/{listed}.toml")).is_file() => {
             MADE_HARDWARE.set(Some(listed)).expect("made once");
             Ok(config)
         }
+        _ if given_hardware().is_some() => Ok(config),
+        // What this machine is says nothing about another.
+        _ if !another && hardware(&config).is_some() => Ok(config),
         _ if release::follow::chosen() => Ok(config),
         Some(listed) => with_made_profile(&config, &listed, true, inventory),
         None => with_made_profile(&config, name.unwrap_or("this-machine"), false, inventory),

@@ -490,6 +490,20 @@ impl Remote {
         }
     }
 
+    /// Reboots the machine. It may go before its agent says how that went, which is as good once
+    /// it was there to ask.
+    fn reboot(&self) -> Result<(), String> {
+        self.facts()?;
+        let ended = self
+            .agent()?
+            .client
+            .call(&json!({ "verb": "reboot" }), |_| {});
+        match ended {
+            Ok(ended) => self.ended("reboot", ended),
+            Err(_) => Ok(()),
+        }
+    }
+
     /// `keep` or `rollback` on the machine, back to `generation` when one is given.
     pub fn roll_back_or_keep(&self, verb: &str, generation: Option<u32>) -> Result<(), String> {
         let mut request = json!({ "verb": verb });
@@ -891,6 +905,8 @@ pub struct Installing<'a> {
     pub join: Option<&'a Path>,
     pub yes: bool,
     pub test: bool,
+    /// Reboot the machine into what was installed.
+    pub reboot: bool,
 }
 
 /// Builds `model` here and installs it on `remote`, a machine booted from a live system: what it
@@ -974,10 +990,17 @@ pub fn install(
         }
     }
     remote.operate(request, &mut |line| remote.say(line))?;
-    println!(
-        "installed on {}; it starts from its disks at the next boot",
-        remote.name
-    );
+    if !how.reboot {
+        println!(
+            "installed on {}; it starts from its disks at the next boot",
+            remote.name
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    remote
+        .reboot()
+        .map_err(|e| format!("installed, but it couldn't be rebooted: {e}"))?;
+    println!("installed on {}, which reboots into it", remote.name);
     Ok(ExitCode::SUCCESS)
 }
 

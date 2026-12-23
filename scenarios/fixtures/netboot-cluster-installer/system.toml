@@ -1,0 +1,16 @@
+# The tutorial's installer, in the test's own starmole network, where nothing reaches the internet:
+# it finds the desk by its address.
+include = ["../../../examples/netboot-cluster/installer/system.toml"]
+
+[services.starmole.network]
+id = { value = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88", force = "the test's network" }
+issuer = { value = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a", force = "the test's network" }
+relays = []
+address_lookup = false
+port = 7777
+
+[[services.starmole.peers]]
+name = "desk"
+node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+caps = []
+addrs = ["10.0.0.5:7777"]

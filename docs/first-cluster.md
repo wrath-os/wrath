@@ -312,5 +312,7 @@ We test Cilium for the network, and have no storage system or ingress controller
 - [Upgrading from a repository](setting-up.md#upgrading-from-a-repository): have the machines follow
   your repository, so you push a change and they pick it up in turns.
 - [Secrets](setting-up.md#secrets), for the ones the machines themselves need.
+- [A cluster over the network](netboot-cluster.md): the same without a stick or a screen, for more
+  machines, or ones that are somewhere else.
 - [Managing it from somewhere else](installing.md#managing-it-from-somewhere-else): the same without
   SSH, for more machines or more people.

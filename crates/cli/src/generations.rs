@@ -14,7 +14,8 @@ use crate::switching::{self as here, Generation};
 
 /// Prints where each of `built`, by name, is, or links it at `link` when given and prints the
 /// link: a directory gets one link per name in it, any other path one link, which replaces a link
-/// already there. A disk image is moved there instead, and that's what's printed.
+/// already there. A disk image, or a directory to boot over the network from, is moved there
+/// instead, and that's what's printed.
 pub fn show_built(built: &[(String, PathBuf)], link: Option<&Path>) -> Result<ExitCode, String> {
     let Some(link) = link else {
         for (_, path) in built {
@@ -22,6 +23,20 @@ pub fn show_built(built: &[(String, PathBuf)], link: Option<&Path>) -> Result<Ex
         }
         return Ok(ExitCode::SUCCESS);
     };
+    if let [(_, from)] = built
+        && from
+            .extension()
+            .is_some_and(|extension| extension == NETBOOT)
+    {
+        // Into the directory itself, which a server may already hand out an older one from.
+        std::fs::create_dir_all(link).map_err(|e| format!("{}: {e}", link.display()))?;
+        for name in wrath_build::netboot::FILES {
+            move_file(&from.join(name), &link.join(name))?;
+        }
+        std::fs::remove_dir(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        println!("{}", link.display());
+        return Ok(ExitCode::SUCCESS);
+    }
     for (at, target) in link_places(built, link)? {
         // A disk image is a file of its own, made again by each build of it, so it moves to
         // what `-o` names rather than staying behind as well.
@@ -43,6 +58,8 @@ pub fn show_built(built: &[(String, PathBuf)], link: Option<&Path>) -> Result<Ex
             ));
         }
         let _ = std::fs::remove_file(&at);
+        // One in a checkout's store is named from where the command runs, not from the link.
+        let target = std::path::absolute(&target).map_err(|e| e.to_string())?;
         std::os::unix::fs::symlink(&target, &at).map_err(|e| format!("{}: {e}", at.display()))?;
         println!("{} -> {}", at.display(), target.display());
     }
@@ -74,7 +91,16 @@ fn link_places(
     built: &[(String, PathBuf)],
     link: &Path,
 ) -> Result<Vec<(PathBuf, PathBuf)>, String> {
-    if link.is_dir() {
+    // A link an earlier build made is replaced, though what it leads to is a directory: a link put
+    // in there would change what's in the store.
+    let store = |path: &Path| Some(path.canonicalize().ok()?.parent()?.to_owned());
+    let ours = link.is_symlink()
+        && store(link).is_some_and(|at| {
+            built
+                .iter()
+                .any(|(_, path)| store(path).as_ref() == Some(&at))
+        });
+    if link.is_dir() && !ours {
         return Ok(built
             .iter()
             .map(|(name, path)| (link.join(name), path.clone()))
@@ -332,15 +358,20 @@ fn add_test_layer(model: &mut serde_json::Value) {
 /// root, and the console on the screen with the serial port as well.
 const IMAGE_OPTIONS: &str = "wrath.rescue console=ttyS0,115200 console=tty0";
 
+/// The extension of a directory to boot over the network from.
+pub const NETBOOT: &str = "netboot";
+
 /// Builds `model` into a generation and a disk image that boots it, with `options` added to the
 /// kernel's own and, when given, `config`, the configuration it's from, as the system's own, and
-/// `install`, the system `wrath install` puts on the disks, built and in its store. Returns where
-/// the image is: in `build/work/images`, named by the generation.
+/// `install`, the system `wrath install` puts on the disks, built and in its store. With
+/// `netboot` it's a directory to boot over the network from instead. Returns where it is: in
+/// `build/work/images`, named by the generation.
 pub fn build_image(
     config: Option<&Path>,
     model: &Model,
     install: Option<&Model>,
     options: &[String],
+    netboot: bool,
     test: bool,
 ) -> Result<PathBuf, String> {
     let generation = build_generation(model, test)?;
@@ -357,14 +388,20 @@ pub fn build_image(
     let work = std::path::absolute(crate::places::work()).map_err(|e| e.to_string())?;
     let images = work.join("images");
     std::fs::create_dir_all(&images).map_err(|e| format!("{}: {e}", images.display()))?;
-    let out = images.join(format!("{}.img", generation.hash()));
+    let kind = if netboot { NETBOOT } else { "img" };
+    let out = images.join(format!("{}.{kind}", generation.hash()));
     // A test system has its console on the serial port, where the harness reads it.
     let options = if options.is_empty() && !test {
         IMAGE_OPTIONS.to_owned()
     } else {
         options.join(" ")
     };
-    wrath_build::image::image(
+    let make = if netboot {
+        wrath_build::netboot::netboot
+    } else {
+        wrath_build::image::image
+    };
+    make(
         &wrath_build::store::Lab::new(&work),
         &generation,
         config,
@@ -1237,14 +1274,18 @@ fn forget_images(work: &Path) -> Result<(usize, u64), String> {
         let path = entry
             .map_err(|e| format!("{}: {e}", images.display()))?
             .path();
-        if path.extension().is_none_or(|extension| extension != "img") {
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        if !matches!(extension, Some("img" | NETBOOT)) {
             continue;
         }
         // What it takes on disk: an image is sparse, so its length says more than that.
-        let size = path.metadata().map_or(0, |meta| {
-            std::os::unix::fs::MetadataExt::blocks(&meta) * 512
-        });
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let size = wrath_build::collect::size(&path);
+        let removed = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        removed.map_err(|e| format!("{}: {e}", path.display()))?;
         count += 1;
         bytes += size;
     }
@@ -1661,6 +1702,23 @@ mod tests {
     }
 
     #[test]
+    fn what_boots_over_the_network_moves_into_the_directory_given_replacing_an_older_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("installer");
+        for build in ["first", "second"] {
+            let from = dir.path().join("aaa.netboot");
+            std::fs::create_dir(&from).unwrap();
+            for name in wrath_build::netboot::FILES {
+                std::fs::write(from.join(name), build).unwrap();
+            }
+            show_built(&[("system.netboot".to_owned(), from.clone())], Some(&out)).unwrap();
+            assert!(!from.exists());
+            assert_eq!(std::fs::read_to_string(out.join("initrd")).unwrap(), build);
+        }
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
+    }
+
+    #[test]
     fn every_image_a_build_left_goes_and_nothing_else() {
         let work = tempfile::tempdir().unwrap();
         assert_eq!(forget_images(work.path()), Ok((0, 0)));
@@ -1668,8 +1726,9 @@ mod tests {
         std::fs::create_dir_all(&images).unwrap();
         std::fs::write(images.join("aaa-system.img"), "one").unwrap();
         std::fs::write(images.join("bbb-system.img"), "two").unwrap();
+        std::fs::create_dir(images.join("ccc-system.netboot")).unwrap();
         std::fs::write(images.join("notes.txt"), "not an image").unwrap();
-        assert_eq!(forget_images(work.path()).map(|(count, _)| count), Ok(2));
+        assert_eq!(forget_images(work.path()).map(|(count, _)| count), Ok(3));
         let mut left: Vec<String> = std::fs::read_dir(&images)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -1753,6 +1812,27 @@ mod tests {
             assert!(!image.exists());
             assert_eq!(std::fs::read_to_string(&stick).unwrap(), disk);
         }
+    }
+
+    #[test]
+    fn a_link_to_an_earlier_build_is_replaced_and_nothing_goes_in_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let at = dir.path().join("jq");
+        for version in ["a-jq", "b-jq"] {
+            let path = store.join(version);
+            std::fs::create_dir_all(&path).unwrap();
+            show_built(&[("jq".to_owned(), path.clone())], Some(&at)).unwrap();
+            assert_eq!(std::fs::read_link(&at).unwrap(), path);
+        }
+        assert_eq!(std::fs::read_dir(store.join("a-jq")).unwrap().count(), 0);
+        // A link of one's own to a directory elsewhere is that directory.
+        let tools = dir.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&tools, &link).unwrap();
+        show_built(&[("jq".to_owned(), store.join("b-jq"))], Some(&link)).unwrap();
+        assert!(tools.join("jq").is_symlink());
     }
 
     #[test]

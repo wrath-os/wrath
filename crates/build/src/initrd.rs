@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -58,15 +59,16 @@ pub fn add_tree(nodes: &mut Nodes, from: &Path, to: &str) -> Result<(), String> 
     Ok(())
 }
 
-fn pad(out: &mut Vec<u8>) {
+/// Fills `out` up to a multiple of four bytes, which entries and archives start at.
+pub(crate) fn pad(out: &mut Vec<u8>) {
     while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }
 
-fn entry(out: &mut Vec<u8>, ino: u32, mode: u32, rdev: (u32, u32), name: &str, data: &[u8]) {
+/// An entry's header and name, which its `size` bytes of data follow.
+fn header(out: &mut Vec<u8>, ino: u32, mode: u32, rdev: (u32, u32), name: &str, size: u32) {
     let name_size = u32::try_from(name.len() + 1).expect("a short name");
-    let size = u32::try_from(data.len()).expect("a file under 4 GiB");
     let nlink = if mode & S_IFDIR == S_IFDIR { 2 } else { 1 };
     let fields = [
         ino, mode, 0, 0, nlink, 0, size, 0, 0, rdev.0, rdev.1, name_size, 0,
@@ -78,12 +80,58 @@ fn entry(out: &mut Vec<u8>, ino: u32, mode: u32, rdev: (u32, u32), name: &str, d
     out.extend_from_slice(name.as_bytes());
     out.push(0);
     pad(out);
+}
+
+fn entry(out: &mut Vec<u8>, ino: u32, mode: u32, rdev: (u32, u32), name: &str, data: &[u8]) {
+    let size = u32::try_from(data.len()).expect("a file under 4 GiB");
+    header(out, ino, mode, rdev, name, size);
     out.extend_from_slice(data);
     pad(out);
 }
 
 /// The archive in the "new" cpio format, with nothing varying between runs.
 pub fn archive(nodes: &Nodes) -> Vec<u8> {
+    let mut out = entries(nodes);
+    end(&mut out);
+    out
+}
+
+/// Writes the archive of `nodes` with the file at `from` last, as `name`, without reading all of
+/// it into memory first.
+pub fn write_with_file(
+    nodes: &Nodes,
+    name: &str,
+    from: &Path,
+    to: &mut impl Write,
+) -> Result<(), String> {
+    let mut file = fs::File::open(from).map_err(with_path(from))?;
+    let size = file.metadata().map_err(with_path(from))?.len();
+    let too_large = |_| {
+        format!(
+            "{} is over the 4 GiB an initrd's file can be",
+            from.display()
+        )
+    };
+    let size = u32::try_from(size).map_err(too_large)?;
+    let mut out = entries(nodes);
+    let ino = u32::try_from(nodes.len() + 1).expect("fewer than 4 billion files");
+    header(&mut out, ino, S_IFREG | 0o644, (0, 0), name, size);
+    let failed = |e| format!("writing the initrd: {e}");
+    to.write_all(&out).map_err(failed)?;
+    std::io::copy(&mut file, to).map_err(failed)?;
+    let fill = [0; 3];
+    to.write_all(&fill[..(size.next_multiple_of(4) - size) as usize])
+        .map_err(failed)?;
+    let mut last = Vec::new();
+    end(&mut last);
+    to.write_all(&last).map_err(failed)
+}
+
+fn end(out: &mut Vec<u8>) {
+    entry(out, 0, 0, (0, 0), "TRAILER!!!", &[]);
+}
+
+fn entries(nodes: &Nodes) -> Vec<u8> {
     let mut out = Vec::new();
     for (ino, (name, node)) in (1..).zip(nodes) {
         let (mode, rdev, data): (u32, (u32, u32), &[u8]) = match node {
@@ -94,7 +142,6 @@ pub fn archive(nodes: &Nodes) -> Vec<u8> {
         };
         entry(&mut out, ino, mode, rdev, name, data);
     }
-    entry(&mut out, 0, 0, (0, 0), "TRAILER!!!", &[]);
     out
 }
 

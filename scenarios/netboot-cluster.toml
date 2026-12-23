@@ -1,0 +1,104 @@
+title = "whoever follows docs/netboot-cluster.md turns on three blank machines and gets a cluster, touching none of them"
+notes = "The tutorial's own files, from examples/netboot-cluster, and its commands in its order. desk is the reader's machine, and router the network's DHCP server. m1, m2 and m3 have a blank disk and a TPM, and nothing on them: their firmware asks the network, gets iPXE from dnsmasq on desk and the installer from its HTTP server, and starts what's on the disk once there's something. The harness only turns them on; desk does the rest through starmole. It differs from the tutorial where a VM has to: the starmole network's keys are made for tests and it runs without the internet, the installer is built on the host, and questions are answered by flags."
+
+[vm]
+config = "scenarios/fixtures/netboot-cluster-desk"
+store = "wrath"
+cache = true
+wait_for = ["agent", "unit:multi-user.target", "unit:starmole.service"]
+peers = [
+  { name = "m1", tpm = true, blank_disks = ["10G"] },
+  { name = "m2", tpm = true, blank_disks = ["10G"] },
+  { name = "m3", tpm = true, blank_disks = ["10G"] },
+  { name = "router", config = "scenarios/fixtures/netboot-cluster-router" },
+]
+steps = [
+  { cache_build = "examples/netboot-cluster" },
+  { netboot_build = "scenarios/fixtures/netboot-cluster-installer" },
+  # The starmole network.
+  { run = '''
+k=/run/wrath-share/configs/netboot-cluster-desk/test-keys
+install -m 600 $k/identity.key $k/network.key /etc/starmole/
+systemctl restart starmole && until starmole status >/dev/null 2>&1; do sleep 1; done
+starmole net sign --name desk --tags admin --groups admins | starmole cert install -
+starmole net sign-issuer --any | starmole cert install -
+starmole reload
+starmole id
+''', stdout_contains = "node    b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a" },
+  # The repository, in the test's network.
+  { run = '''
+cp -r /run/wrath-share/configs/netboot-cluster /root/lab && cd /root/lab
+sed -i 's/8a408a64\.\.\./8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88/; s/b0329429\.\.\./b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a/' common.toml
+cat >> common.toml <<X
+
+[services.starmole.network]
+relays = []
+address_lookup = false
+port = 7777
+
+[[services.starmole.peers]]
+name = "desk"
+node = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"
+caps = []
+addrs = ["10.0.0.5:7777"]
+X
+sed -i '/^network = /d; s/^relays = \[\]$/id = "8a408a6478cb18405fabd01408c599e612f249914a57e6ebad3f68a86cc66e88"\nissuer = "b0329429ec04b5e2c14dfb7b042b7eb613475b18c73de1a06a4f0fea9e40709a"\nrelays = []/' common.toml
+wrath --source grapes=/run/system/grapes -C . check 2>&1
+''', stdout_contains = "no errors" },
+  # What the network boot serves.
+  { run = '''
+mkdir -p /srv/netboot && cp -r /run/wrath-share/netboot /srv/netboot/installer
+cp /wrath/store/*-ipxe-*/share/ipxe/snponly.efi /srv/netboot/
+starmole invite --uses 3 --prefix pending --tags pending --renew-until 7d --expires 1d > /root/pending.invite 2>/tmp/err || { cat /tmp/err; exit 1; }
+cat > /srv/netboot/autoexec.ipxe <<X
+#!ipxe
+dhcp
+set options starmole.invite=$(cat /root/pending.invite)
+chain http://10.0.0.5:8080/installer/boot.ipxe
+X
+cd /root/lab
+systemd-run -q --unit=netboot-dhcp -p WorkingDirectory=/root/lab /run/system/bin/dnsmasq --no-daemon --conf-file=/root/lab/dnsmasq.conf
+systemd-run -q --unit=netboot-http -E HOME=/root /run/system/bin/caddy file-server --root /srv/netboot --listen :8080
+until curl -sf http://10.0.0.5:8080/installer/boot.ipxe | grep -c options; do sleep 1; done
+systemctl is-active netboot-dhcp
+''', stdout_contains = "active" },
+  { boot_peer = "m1" },
+  { boot_peer = "m2" },
+  { boot_peer = "m3" },
+  { until = "[ $(starmole status --json | grep -o '\"pending-[0-9a-f]*\"' | sort -u | wc -l) = 3 ]" },
+  { until = "cd /root/lab; [ $(wrath -C . machines pending 2>&1 | grep -c 'seen.*uuid') = 3 ]" },
+  # In the order of their firmware UUIDs, as the reader would by their serial numbers.
+  { run = '''
+cd /root/lab; n=0
+for p in $(wrath -C . machines pending 2>/dev/null | sed -n 's/^\(pending-[0-9a-f]*\) .* uuid \([^ ,]*\).*/\2 \1/p' | sort | cut -d' ' -f2); do
+  n=$((n + 1))
+  wrath -C . --source grapes=/run/system/grapes machines accept $p --as n$n 2>&1 || exit 1
+  echo $p > /root/n$n.pending
+done
+cat machines.toml hardware/n3.toml
+wrath --source grapes=/run/system/grapes -C . check 2>&1
+''', stdout_contains = "no errors" },
+  { run = "cat /root/lab/machines.toml", stdout_contains = "n3 = { role = \"node\", hardware = \"n3\"" },
+  { run = '''
+cd /root/lab; printf 'correct horse battery staple' > /root/passphrase
+for n in n1 n2 n3; do
+  starmole invite --name $n --tags node > /root/$n.join 2>/tmp/err || { cat /tmp/err; exit 1; }
+  wrath -C . --source grapes=/run/system/grapes install --host $(cat /root/$n.pending) --join /root/$n.join --passphrase-file /root/passphrase --reboot -y > /tmp/install 2>&1 || { tail -n 30 /tmp/install; exit 1; }
+  tail -n 1 /tmp/install
+done
+''', stdout_contains = "which reboots into it" },
+  # Nobody chose what they boot: the disk has something now.
+  { until = "for n in n1 n2 n3; do timeout 10 starmole services $n --json 2>/dev/null | grep -q wrath || exit 1; done" },
+  { run = "for n in 1 2 3; do printf '{\"verb\":\"facts\"}\\n' | starmole open --stdio n$n/wrath | jq -r '.data.name // empty'; done", stdout_contains = "n1\nn2\nn3" },
+  { run = '''
+export HOME=/root; mkdir -p -m 700 /root/.ssh; cd /root/lab
+install -m 600 /run/wrath-share/configs/netboot-cluster-desk/operator.key /root/.ssh/id_ed25519
+cp /run/wrath-share/configs/netboot-cluster-desk/operator.pub /root/.ssh/id_ed25519.pub
+wrath cluster create lab n1 n2 n3 --keys-for /root/.ssh/id_ed25519.pub --yes 2>&1 | tail -n 5; echo "exit=${PIPESTATUS[0]}"
+''', stdout_contains = "exit=0" },
+  { until = "cd /root/lab; HOME=/root wrath cluster status lab 2>&1 | grep 'the cluster is well'" },
+  { run = "export HOME=/root; cd /root/lab; mkdir -p /root/.kube; wrath cluster kubeconfig lab > /root/.kube/config; kubectl get nodes --no-headers | grep -cw Ready", stdout_contains = "3" },
+  # The repository is enough to change them from here on, hardware and all.
+  { run = "cd /root/lab; wrath --source grapes=/run/system/grapes -C . plan --host n1 2>&1", stdout_contains = "no changes" },
+]
+timeout_secs = 5400

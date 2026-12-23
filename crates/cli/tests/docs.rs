@@ -4,21 +4,37 @@
 
 use std::path::Path;
 
-/// Each file of `examples/first-cluster` is in the tutorial, after a line with its name.
-#[test]
-fn the_first_cluster_tutorial_shows_the_files_its_scenario_runs() {
+/// Each of `files` in `examples/NAME` is on the page `docs/NAME.md`, after a line with its name.
+fn shows(name: &str, files: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
-    let page = read("docs/first-cluster.md");
-    for name in [
+    let page = read(&format!("docs/{name}.md"));
+    for file in files {
+        let text = read(&format!("examples/{name}/{file}"));
+        let shown = format!("\n# {file}\n{text}```\n");
+        assert!(page.contains(&shown), "docs/{name}.md has another {file}");
+    }
+}
+
+#[test]
+fn the_first_cluster_tutorial_shows_the_files_its_scenario_runs() {
+    let files = [
         "common.toml",
         "roles/node.toml",
         "machines.toml",
         "installer/system.toml",
         "web.yaml",
-    ] {
-        let file = read(&format!("examples/first-cluster/{name}"));
-        let shown = format!("\n# {name}\n{file}```\n");
-        assert!(page.contains(&shown), "the tutorial has another {name}");
-    }
+    ];
+    shows("first-cluster", &files);
+}
+
+#[test]
+fn the_network_boot_tutorial_shows_the_files_its_scenario_runs() {
+    let files = [
+        "common.toml",
+        "roles/node.toml",
+        "installer/system.toml",
+        "dnsmasq.conf",
+    ];
+    shows("netboot-cluster", &files);
 }

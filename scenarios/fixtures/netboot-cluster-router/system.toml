@@ -1,0 +1,37 @@
+# The network's own DHCP server, which knows nothing of network boots. Each machine gets the same
+# address on every boot, by the MAC address the test gives it.
+[system]
+hostname = "router"
+
+[networking.networks.lan]
+match = ["eth0"]
+dhcp = "no"
+required_for_online = false
+addresses = ["10.0.0.1/24"]
+
+[files."/etc/systemd/network/50-lan.network.d/dhcp-server.conf"]
+text = """
+[Network]
+DHCPServer=yes
+
+[DHCPServer]
+PoolOffset=100
+PoolSize=50
+EmitDNS=no
+EmitRouter=no
+
+[DHCPServerStaticLease]
+MACAddress=52:54:00:00:10:02
+Address=10.0.0.11
+
+[DHCPServerStaticLease]
+MACAddress=52:54:00:00:10:03
+Address=10.0.0.12
+
+[DHCPServerStaticLease]
+MACAddress=52:54:00:00:10:04
+Address=10.0.0.13
+"""
+
+[networking.firewall]
+allowed_udp_ports = [67]

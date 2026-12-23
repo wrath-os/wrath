@@ -33,20 +33,10 @@ pub fn image(
     work: &Path,
     out: &Path,
 ) -> Result<(), String> {
-    // Another command may be making an image in `work` too, so this waits for it.
-    let waits = work.with_extension("lock");
-    let turn = whole::draft::create(&waits).map_err(with_path(&waits))?;
-    turn.lock().map_err(with_path(&waits))?;
-    fresh(work)?;
+    let _turn = turn(work)?;
     let root = work.join("root");
     let esp = work.join("esp");
-    root_tree(lab, generation, &root)?;
-    if let Some(install) = install {
-        add_install(lab, install, &root)?;
-    }
-    if let Some(configuration) = configuration {
-        keep_configuration(configuration, &root)?;
-    }
+    whole_root(lab, generation, configuration, install, &root)?;
     esp_tree(lab, generation, options, &esp)?;
 
     let esp_image = work.join("esp.img");
@@ -55,6 +45,35 @@ pub fn image(
     let root_mib = size_mib(&root)? + ROOM_MIB;
     make_root(&root, root_mib, &root_image)?;
     join(&esp_image, &root_image, root_mib, out)
+}
+
+/// Empties `work` for making an image in, once no other command is making one there. The file
+/// returned keeps others waiting until it's dropped.
+pub(crate) fn turn(work: &Path) -> Result<fs::File, String> {
+    let waits = work.with_extension("lock");
+    let turn = whole::draft::create(&waits).map_err(with_path(&waits))?;
+    turn.lock().map_err(with_path(&waits))?;
+    fresh(work)?;
+    Ok(turn)
+}
+
+/// The root file system of an image that boots `generation`, with the rest it carries, as
+/// [`image`] takes them.
+pub(crate) fn whole_root(
+    lab: &Lab,
+    generation: &StorePath,
+    configuration: Option<&Path>,
+    install: Option<&StorePath>,
+    root: &Path,
+) -> Result<(), String> {
+    root_tree(lab, generation, root)?;
+    if let Some(install) = install {
+        add_install(lab, install, root)?;
+    }
+    if let Some(configuration) = configuration {
+        keep_configuration(configuration, root)?;
+    }
+    Ok(())
 }
 
 /// The root file system: every store path `generation` needs, the generation as generation 1
@@ -150,7 +169,11 @@ pub fn keep_configuration(configuration: &Path, root: &Path) -> Result<(), Strin
 /// Where a link in a generation points, as a path in the store on the host, and its name on the
 /// ESP: the store path and file, such as `<hash>-bzImage`, which is how wrath names them when it
 /// writes boot entries on the machine.
-fn boot_file(lab: &Lab, generation: &StorePath, name: &str) -> Result<(PathBuf, String), String> {
+pub(crate) fn boot_file(
+    lab: &Lab,
+    generation: &StorePath,
+    name: &str,
+) -> Result<(PathBuf, String), String> {
     let link = lab.on_host(generation).join(name);
     let target = fs::read_link(&link).map_err(with_path(&link))?;
     let inside = target
@@ -179,6 +202,16 @@ pub fn release_name(os_release: &str) -> String {
         .unwrap_or_else(|| "wrath".to_owned())
 }
 
+/// The kernel's command line that boots `generation`: its own options, `options` and its init.
+pub(crate) fn params(lab: &Lab, generation: &StorePath, options: &str) -> Result<String, String> {
+    let file = lab.on_host(generation).join("kernel-params");
+    let own = fs::read_to_string(&file).map_err(with_path(&file))?;
+    let init = format!("init={}/init", generation.inside());
+    let params = [own.trim(), options.trim(), &init];
+    let given = params.into_iter().filter(|part| !part.is_empty());
+    Ok(given.collect::<Vec<_>>().join(" "))
+}
+
 /// The ESP's files: systemd-boot as the firmware's default loader, and an entry starting the
 /// generation with `options` after its own kernel options, from a unified kernel image made from
 /// its systemd's stub, or from its kernel and initrd when that has none.
@@ -195,14 +228,7 @@ pub fn esp_tree(
     let loader = systemd.join("lib/systemd/boot/efi/systemd-bootx64.efi");
     copy(&loader, &esp.join("EFI/BOOT/BOOTX64.EFI"))?;
     let system = lab.on_host(generation);
-    let params_file = system.join("kernel-params");
-    let own = fs::read_to_string(&params_file).map_err(with_path(&params_file))?;
-    let params = [own.trim(), options.trim()]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let params = format!("{params} init={}/init", generation.inside());
+    let params = params(lab, generation, options)?;
     let release = fs::read_to_string(system.join("etc/os-release")).unwrap_or_default();
     let (kernel, kernel_name) = boot_file(lab, generation, "kernel")?;
     let (initrd, initrd_name) = boot_file(lab, generation, "initrd")?;
@@ -242,13 +268,13 @@ pub fn esp_tree(
     )
 }
 
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
+pub(crate) fn copy(from: &Path, to: &Path) -> Result<(), String> {
     whole::draft::copy(from, to)
         .map(drop)
         .map_err(with_path(from))
 }
 
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     whole::draft::write(path, text).map_err(with_path(path))
 }
 
