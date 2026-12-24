@@ -1,6 +1,6 @@
 # A cluster over the network
 
-Three blank machines become a Kubernetes cluster without a USB stick, a screen or a keyboard on any
+Blank machines become a Kubernetes cluster without a USB stick, a screen or a keyboard on any
 of them. You turn them on, they boot an installer over the network and turn up in a list on your own
 machine, and you do the rest from there. Nothing runs SSH.
 
@@ -8,21 +8,26 @@ It works like this:
 
 1. The machine's firmware asks the network for something to boot, and gets wrath's installer. That
    runs from memory and touches no disk.
-2. The installer joins your [starmole](https://github.com/starmole-dev/starmole) network, where it's
-   called `pending-` and a number, and waits. It lets you look at the machine and install it, and
-   nobody else.
+2. The installer joins your [starmole](https://github.com/starmole-dev/starmole) network, a private
+   one where every machine is known by its key. There it's called `pending-` and a number, and
+   waits. It lets you look at the machine and install it, and nobody else.
 3. You give it a name and a role, install it, and it reboots into its own system.
 4. One command makes a cluster of the machines.
 
-With one spare machine and a stick, [Your first cluster](first-cluster.md) is easier to start with.
-This one pays off when there are more machines, or when they're somewhere else. The files are
-also in [`examples/netboot-cluster`](https://github.com/wrath-os/wrath/tree/main/examples/netboot-cluster),
-and a test turns on three blank VMs and does what this page says, so if something here doesn't work
-for you, please [tell us](https://github.com/wrath-os/wrath/issues).
+If you have a stick and can walk up to the machines, [Your first cluster](first-cluster.md) is
+easier. This one pays off when there are more machines, or when they're somewhere else. The files
+are also in
+[`examples/netboot-cluster`](https://github.com/wrath-os/wrath/tree/main/examples/netboot-cluster),
+and a test turns on blank machines and does what this page says, in VMs so far, so if something here
+doesn't work on yours, please [tell us](https://github.com/wrath-os/wrath/issues).
 
 ## What you need
 
-- Three x86_64 machines with UEFI, a TPM 2.0, 4 GB of memory or more and a disk each **that can be
+Any number of machines, of any kind, VMs among them. They don't have to be alike. The page has three
+and calls them n1, n2 and n3. [How many machines, and
+which](first-cluster.md#how-many-machines-and-which) says what to do with fewer or more.
+
+- x86_64 machines with UEFI, a TPM 2.0, 4 GB of memory or more and a disk each **that can be
   erased**. In their firmware, turn on network boot (often "PXE" or "network stack") and turn off
   Secure Boot, which refuses the iPXE and the installer built here.
 - A wired network they and your own machine are on, with DHCP. This page has them in `10.0.0.0/24`.
@@ -53,9 +58,9 @@ starmole net init
 id = "8a408a64..."
 ```
 
-Then start starmole and make the desk an admin that may invite others.
-`systemctl --user enable --now starmole` does the first with the unit from starmole's release, or
-run `starmole daemon` in a terminal of its own:
+Then start starmole and make the desk an admin that may invite others. `systemctl --user enable
+--now starmole` does the first with the unit from starmole's release, or run `starmole daemon` in a
+terminal of its own:
 
 ```sh
 starmole net sign --name desk --tags admin --groups admins | starmole cert install -
@@ -67,7 +72,8 @@ You need two ids in a moment: the network's, and the desk's own, which `starmole
 
 ## Describe the machines
 
-Make a directory for the configuration, preferably a repository:
+Make a directory for the configuration, preferably a repository. Run the commands on the rest of
+this page in it:
 
 ```text
 lab/
@@ -78,8 +84,8 @@ lab/
 ```
 
 `common.toml` has what any machine of yours would: an encrypted disk that the TPM unlocks, an
-address by DHCP, and starmole. `id` is the network's id and `issuer` the desk's. The last lines let you
-do anything to the machine from the desk:
+address by DHCP, and starmole. `id` is the network's id and `issuer` the desk's. The last lines let
+you do anything to the machine from the desk:
 
 ```toml
 # common.toml
@@ -107,7 +113,8 @@ network = { id = "8a408a64...", issuer = "b0329429..." }
 allow = [{ from = "group:admins", verbs = ["*"] }]
 ```
 
-`roles/node.toml` is a machine of the cluster. All three are control planes that run your apps too:
+`roles/node.toml` is a machine of the cluster. All three are control planes here, the nodes
+that run the cluster itself, and `workloads` has them run your apps too:
 
 ```toml
 # roles/node.toml
@@ -175,8 +182,8 @@ wrath -C . update wrath
 
 ## Serve it
 
-Firmware can fetch a small program but not much more, so it gets
-[iPXE](https://ipxe.org), which fetches the rest over HTTP:
+Firmware can fetch a small program but not much more, so it gets [iPXE](https://ipxe.org), which
+fetches the rest over HTTP:
 
 ```sh
 wrath -C installer build ipxe -o ~/lab-private/ipxe
@@ -184,8 +191,8 @@ cp ~/lab-private/ipxe/share/ipxe/snponly.efi /srv/netboot/
 ```
 
 iPXE looks for a script called `autoexec.ipxe` next to itself. Yours says where the installer is and
-hands it an invite to your starmole network. The invite works for three machines and one day, and
-all it gives them is a place in the list of pending ones:
+hands it an invite to your starmole network. The invite works for as many machines as `--uses` says,
+for one day, and all it gives them is a place in the list of pending ones:
 
 ```sh
 starmole invite --uses 3 --prefix pending --tags pending --renew-until 7d --expires 1d \
@@ -246,10 +253,10 @@ wrath -C . machines accept pending-9d0e41ab27 --as n2
 wrath -C . machines accept pending-51c7f0e8aa --as n3
 ```
 
-That lists them in `machines.toml`, each with its role, its UUID and its TPM, and makes a hardware
-profile of each in `hardware/`, with the drivers and firmware it needs. If they're all the same
-model, you can write one profile and give `accept` its name with `--hardware`. This is the
-moment to commit.
+With more roles than one, `--role` says which. That lists them in `machines.toml`, each with its
+role, its UUID and its TPM, and makes a hardware profile of each in `hardware/`, with the drivers
+and firmware it needs. If they're all the same model, you can write one profile and give `accept`
+its name with `--hardware`. This is the moment to commit.
 
 ## Install them
 
@@ -267,8 +274,8 @@ wrath builds n1's system on the desk, or fetches it, and sends it over. It asks 
 touches the disk, and `--yes` skips that. A disk with partitions on it is refused unless you add
 `--wipe`. With `--reboot` the machine then starts its own system from the disk, and joins as n1.
 
-Do the same for n2 and n3, at the same time if you like. When they're all in, keep the passphrase
-somewhere safer and remove `~/lab-private`.
+Do the same for n2 and n3, each with its own invite and pending name, at the same time if you like.
+When they're all in, keep the passphrase somewhere safer and remove `~/lab-private`.
 
 `starmole status` shows n1, n2 and n3 when they're up. You can stop dnsmasq and the web server now.
 
@@ -277,16 +284,32 @@ somewhere safer and remove `~/lab-private`.
 ```sh
 wrath cluster create lab n1 n2 n3 --keys-for ~/.ssh/id_ed25519.pub
 wrath cluster status lab
-wrath cluster kubeconfig lab > ~/.kube/config   # replaces the one you have
+mkdir -p ~/.kube
+wrath cluster kubeconfig lab > ~/.kube/lab
+export KUBECONFIG=~/.kube/lab
 kubectl get nodes
 ```
 
 `create` shows what it found and asks before it does anything. It leaves a file called
 `lab-keys.age`, a copy of the cluster's keys that only your SSH key opens. Keep it safe: with a
-snapshot of the cluster, it's what brings it back if you lose all three machines.
+snapshot of the cluster, it's what brings it back if you lose every control plane.
 
 From here it's the same cluster as in [Your first cluster](first-cluster.md#run-something-on-it),
 which goes on with running an app, changing the machines and switching one off.
+
+## When something doesn't work
+
+Follow the machine's way in, and see how far it got:
+
+- **dnsmasq prints nothing as the machine starts:** the machine isn't asking, or the desk isn't
+  hearing it. Look at network boot in its firmware, and at the desk's firewall. If dnsmasq itself
+  won't start because an address is in use, another one is running on the desk.
+- **iPXE starts but stops:** it can't get something from the web server. From another machine, `curl
+  http://10.0.0.5:8080/installer/boot.ipxe` should print a script.
+- **The installer starts, but isn't in `wrath machines pending`:** see that the ids in
+  `installer/system.toml` are right, and that the invite hasn't expired or been used up. A network
+  card that needs firmware also ends here.
+- **The cluster isn't well:** `wrath cluster status lab` says what's wrong, and on which machine.
 
 ## Adding and replacing machines
 

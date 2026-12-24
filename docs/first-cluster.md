@@ -1,26 +1,52 @@
 # Your first cluster
 
-Three blank machines and a USB stick become a Kubernetes cluster with an app on it. You describe the
-machines once, install them from your laptop over SSH, and make them a cluster with one command.
-Then you change something and watch them take turns, and switch one off to see that the app doesn't
-mind.
+A few blank machines and a USB stick become a Kubernetes cluster with an app on it:
+
+1. You describe the machines in a few files on your laptop.
+2. You boot each machine from the stick and install it from the laptop, over SSH.
+3. One command makes a cluster of them.
+4. You run an app, change something on every machine, and switch one off to see that the app doesn't
+   mind.
+
+You need to know your way around a terminal and SSH. If Kubernetes is new to you, it's enough to
+know that it runs your apps on a group of machines, called nodes, and moves them when one is gone.
 
 It takes an hour or so, most of it waiting for machines to boot and copy. The files are also in
 [`examples/first-cluster`](https://github.com/wrath-os/wrath/tree/main/examples/first-cluster) in
-wrath's repository. A test installs three blank VMs from them with the commands on this page, so if
-something here doesn't work for you, please [tell us](https://github.com/wrath-os/wrath/issues).
+wrath's repository. A test follows this page from blank machines to a cluster, in VMs so far, so if
+something here doesn't work on yours, please [tell us](https://github.com/wrath-os/wrath/issues).
+
+## How many machines, and which
+
+Any you have: old PCs, small boxes, servers, VMs or a mix. They don't have to be alike, since wrath
+makes a hardware profile of each. The page calls them n1, n2 and n3, so put your own names and
+addresses in, and as many as you have:
+
+- **One** makes a small cluster of its own, which is fine to start with. It's gone while that
+  machine is off.
+- **Two** should be a control plane and a worker. With two control planes, losing either one stops
+  the cluster.
+- **Three** control planes, as here, are the fewest that go on when any one of them is gone.
+- **More than that:** keep three control planes and make the rest workers.
+
+A control plane runs the cluster itself, and a worker only your apps. For workers, copy
+`roles/node.toml` below to `roles/worker.toml`, and leave out `control_plane` and `workloads`.
 
 ## What you need
 
-- Three x86_64 machines with UEFI, a TPM 2.0, 4 GB of memory or more and a disk each **that can be
-  erased**. VMs do fine.
+- x86_64 machines with UEFI, 4 GB of memory or more and a disk each **that can be erased**. Turn off
+  Secure Boot in their firmware, or they refuse the stick. A TPM 2.0 unlocks the disk for you.
+  Without one, leave `[unlock]` out below, and type the passphrase each time the machine starts.
 - A wired network they and your laptop are on, with DHCP. This page has them in `10.0.0.0/24`.
-- A USB stick, or three to install them all at once.
+- A USB stick. You use it for one machine after the other. A VM can have the image attached as a
+  disk instead.
 - A Linux laptop with wrath (see [Getting started](getting-started.md)), `kubectl` and an SSH key.
-  The commands here say `wrath`, so put the one you built on your `PATH`.
+  The commands here say `wrath`, so put the one you built on your `PATH`. If you have no key yet,
+  `ssh-keygen -t ed25519` makes one.
 
-Give each machine a fixed address in your router, by its MAC address. The nodes of a cluster know
-each other by address, so theirs shouldn't change. Here they are `10.0.0.11`, `10.0.0.12` and
+Give each machine a fixed address in your router, by its MAC address, which the firmware shows, and
+the router too once the machine has been on the network. The nodes of a cluster know each other by
+address, so theirs shouldn't change. Here they are `10.0.0.11`, `10.0.0.12` and
 `10.0.0.13`, and the machines n1, n2 and n3. Put that in `~/.ssh/config`:
 
 ```text
@@ -37,7 +63,8 @@ Host n3
 
 ## Describe the machines
 
-Make a directory for the configuration, and a repository of it if you like. This is all of it:
+Make a directory for the configuration, and a repository of it if you like. Run the commands on the
+rest of this page in it. This is all of it:
 
 ```text
 lab/
@@ -49,7 +76,8 @@ lab/
 ```
 
 `common.toml` has what any machine of yours would: an encrypted disk that the TPM unlocks, an
-address by DHCP, and your SSH key. Put your own public key in it:
+address by DHCP, and your SSH key. Put your own public key in it, which `cat ~/.ssh/id_ed25519.pub`
+prints:
 
 ```toml
 # common.toml
@@ -76,9 +104,8 @@ enable = true
 text = "ssh-ed25519 AAAA... you@laptop\n"
 ```
 
-`roles/node.toml` is what a machine of the cluster is. All three are control planes, so the cluster
-goes on when any one of them is gone. With only three machines they should run your apps too, which
-is what `workloads` says:
+`roles/node.toml` is what a machine of the cluster is. All three are control planes here.
+With no workers they have to run your apps too, which is what `workloads` says:
 
 ```toml
 # roles/node.toml
@@ -93,8 +120,8 @@ workloads = true
 node_networks = ["10.0.0.0/24"]
 ```
 
-And `machines.toml` lists the machines, each with its role and a hardware profile, which you'll make
-in a moment:
+And `machines.toml` lists the machines, each with its role and a hardware profile: a file with the
+drivers and firmware it needs, which wrath writes for you further down.
 
 ```toml
 # machines.toml
@@ -128,8 +155,9 @@ enable = true
 text = "ssh-ed25519 AAAA... you@laptop\n"
 ```
 
-Pin what it's built from, build it, and write it to the stick. This erases the stick, so check the
-device twice:
+The first two commands pin what it's built from, in `installer/wrath.lock`. Then build it and write
+it to the stick, in place of `/dev/sdX`. This erases the stick, so check the device twice, with
+`lsblk`:
 
 ```sh
 wrath -C installer check
@@ -140,44 +168,53 @@ sudo dd if=installer.img of=/dev/sdX bs=4M status=progress conv=fsync
 
 ## Install them
 
-Boot the machines from the stick, and see that you reach them:
+Boot n1 from the stick. Most machines have a boot menu for that, often on F12 as they start. A
+minute or so later you should reach it:
 
 ```console
 $ ssh n1 hostname
 installer
 ```
 
-Each machine says what hardware it has, and wrath makes a profile of that, with the drivers and
-firmware it needs. Keep those with the configuration. Then pin wrath and its packages, so all three
-get the same ones:
+Have it say what hardware it has, and pin wrath and its packages, so all machines get the same
+ones:
 
 ```sh
 mkdir -p hardware
-for n in n1 n2 n3; do ssh $n wrath status --inventory --profile > hardware/$n.toml; done
+ssh n1 wrath status --inventory --profile > hardware/n1.toml
 wrath -C . check
 wrath -C . update wrath
 ```
 
-Then install them, one at a time. wrath shows which disk it will erase, asks for a passphrase for
-it, and asks once more before it touches anything:
+Then install it. wrath shows which disk it will erase, asks for a passphrase for it, and asks once
+more before it touches anything:
 
 ```sh
 wrath -C . install --host n1 --name n1
-wrath -C . install --host n2 --name n2
-wrath -C . install --host n3 --name n3
+ssh n1 poweroff
 ```
 
 The passphrase is for when the TPM can't unlock the disk, such as after a firmware update, so keep
 it. A disk with partitions on it is refused unless you add `--wipe`.
 
-Take the stick out and reboot each one. It starts from its own disk now, with an SSH host key of its
-own, so forget the stick's:
+Take the stick out and turn n1 on. It starts from its own disk now, with an SSH host key of its own,
+so forget the stick's:
 
-```sh
-for n in 1 2 3; do ssh-keygen -R 10.0.0.1$n; done
+```console
+$ ssh-keygen -R 10.0.0.11
+$ ssh n1 hostname
+n1
 ```
 
-`ssh n1 hostname` should say `n1`.
+Now do the same with the others. They need no `check` or `update`, since everything is pinned:
+
+```sh
+ssh n2 wrath status --inventory --profile > hardware/n2.toml
+wrath -C . install --host n2 --name n2
+ssh n2 poweroff
+# Take the stick out, and turn n2 on.
+ssh-keygen -R 10.0.0.12
+```
 
 ## Make the cluster
 
@@ -189,18 +226,21 @@ wrath cluster create lab n1 n2 n3 --keys-for ~/.ssh/id_ed25519.pub
 
 It shows what it found and asks before it does anything. A few minutes later you have a cluster, and
 a file called `lab-keys.age` with a copy of its keys, which only your SSH key opens. Keep it
-somewhere safe. With a snapshot of the cluster, it's what brings it back if you
-ever lose all three machines.
+somewhere safe. With a [snapshot](kubernetes.md#look-after-it) of the cluster, it's what brings it
+back if you ever lose every control plane.
 
 See how it's doing, and set up kubectl:
 
 ```sh
 wrath cluster status lab
-wrath cluster kubeconfig lab > ~/.kube/config   # replaces the one you have
+mkdir -p ~/.kube
+wrath cluster kubeconfig lab > ~/.kube/lab
+export KUBECONFIG=~/.kube/lab
 kubectl get nodes
 ```
 
-All three should be `Ready`. The kubeconfig works for 12 hours, and then you ask for another.
+All of them should be `Ready`. The kubeconfig is what kubectl signs in with. It works for 12 hours,
+and then you ask for another. `export` holds for that terminal, so run it again in a new one.
 [Kubernetes](kubernetes.md#use-it) has better ways to let people in for longer.
 
 ## Run something on it
@@ -256,13 +296,13 @@ kubectl rollout status deployment/web
 curl http://10.0.0.11:30080/hostname
 ```
 
-Try it a few times, and you get the names of both pods. It works with any of the three addresses,
+Try it a few times, and you get the names of both pods. It works with any node's address,
 whichever machines the pods are on.
 
 ## Change something
 
 From here on you change the machines by changing their configuration. Say each should take more
-pods. Add this to `roles/node.toml`:
+pods, the units Kubernetes runs apps in. Add this to `roles/node.toml`:
 
 ```toml
 [services.kubernetes.kubelet]
@@ -276,12 +316,14 @@ wrath -C . plan --host n1
 for n in n1 n2 n3; do wrath -C . apply --host $n --yes; done
 ```
 
-Each one restarts its kubelet once no other node is busy with an upgrade and the cluster is well, so
-it would be fine to start all three at once too. For an upgrade that needs a reboot, a node first
-moves its pods away. If a machine turns out worse than it was, `wrath rollback --host n1` takes
-it back.
+Each one restarts its kubelet, the program that runs its pods, once no other node is busy with an
+upgrade and the cluster is well, so it would be fine to start them all at once too. For an upgrade
+that needs a reboot, a node first moves its pods away. If a machine turns out worse than it was,
+`wrath rollback --host n1` takes it back.
 
 ## Switch one off
+
+This needs a machine the cluster can do without: one of three control planes, or a worker.
 
 Pull the plug on n3, or run `ssh n3 poweroff`, and keep asking for the page:
 
@@ -293,6 +335,17 @@ For up to a minute some requests can fail, if n3 had one of the pods. Then Kuber
 it's gone, and the rest go to the pod that's left. `wrath cluster status lab` says what's wrong.
 Switch n3 on again and it comes back by itself.
 
+## When something doesn't work
+
+- **The machine doesn't start from the stick:** see that Secure Boot is off, and pick the stick in
+  the boot menu, as a UEFI device if it's there twice.
+- **`ssh n1` finds nothing:** see in your router which address the machine got.
+- **`ssh n1` says `Permission denied`:** the key in `installer/system.toml`, or in `common.toml`
+  once it's installed, isn't yours. For the first, fix it and make the stick again.
+- **`ssh n1` says the host key changed:** that's expected after an install. Run the `ssh-keygen -R`
+  above.
+- **The cluster isn't well:** `wrath cluster status lab` says what's wrong, and on which machine.
+
 ## What it doesn't have yet
 
 - **Storage.** Pods can use a node's own disk, but nothing makes volumes for them. That takes a
@@ -301,8 +354,8 @@ Switch n3 on again and it comes back by itself.
 - **A way in from outside.** A node port is fine at home. Names and certificates take an ingress
   controller, and an address that moves between nodes takes a load balancer.
 - **An API that outlives n1.** The kubeconfig has n1's address, so kubectl stops when n1 is off,
-  though the cluster goes on. Set [`endpoint`](kubernetes.md#use-it) to a DNS name with all three
-  addresses to get around that.
+  though the cluster goes on. Set [`endpoint`](kubernetes.md#use-it) to a DNS name with every
+  control plane's address to get around that.
 
 We test Cilium for the network, and have no storage system or ingress controller we test yet.
 

@@ -26,15 +26,17 @@ printf 'correct horse battery staple' > /root/passphrase
 export HOME=/root
 for n in n1 n2 n3; do until ssh $n true 2>/dev/null; do sleep 1; done; ssh $n hostname; done
 ''', stdout_contains = "installer\ninstaller\ninstaller" },
-  # A hardware profile of each, which the configuration keeps, and then the disks.
+  # One machine after the other, as with one stick: its hardware profile, which the configuration
+  # keeps, and then its disk. What's pinned with n1 does for the others.
   { run = '''
 export HOME=/root; cd /root/lab; mkdir -p hardware
-for n in n1 n2 n3; do ssh $n wrath status --inventory --profile > hardware/$n.toml; done
+ssh n1 wrath status --inventory --profile > hardware/n1.toml
 cat hardware/n1.toml; wrath --source grapes=/run/system/grapes -C . check 2>&1
 ''', stdout_contains = "no errors" },
   { run = '''
 export HOME=/root; cd /root/lab
 for n in n1 n2 n3; do
+  [ -e hardware/$n.toml ] || ssh $n wrath status --inventory --profile > hardware/$n.toml
   wrath --source grapes=/run/system/grapes -C . install --host $n --name $n --passphrase-file /root/passphrase --test -y > /tmp/install 2>&1 || { tail -n 20 /tmp/install; exit 1; }
 done
 grep -c "names no hardware" /tmp/install; echo installed all
