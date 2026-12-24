@@ -42,6 +42,7 @@ pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
             format!("seen {} ago", ago(now.saturating_sub(seen)))
         });
         let what = Remote::through_starmole(&name).and_then(|remote| {
+            let remote = remote.quietly();
             let hardware = remote.hardware()?;
             let seen = match attest::which(&listed, &remote, &hardware, tpm2)? {
                 Seen::Unknown => String::new(),

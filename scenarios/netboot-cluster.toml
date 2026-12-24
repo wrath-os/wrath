@@ -84,7 +84,7 @@ cd /root/lab; printf 'correct horse battery staple' > /root/passphrase
 for n in n1 n2 n3; do
   starmole invite --name $n --tags node > /root/$n.join 2>/tmp/err || { cat /tmp/err; exit 1; }
   wrath -C . --source grapes=/run/system/grapes install --host $(cat /root/$n.pending) --join /root/$n.join --passphrase-file /root/passphrase --reboot -y > /tmp/install 2>&1 || { tail -n 30 /tmp/install; exit 1; }
-  tail -n 1 /tmp/install
+  grep -m 1 'recovery keys, each' /tmp/install && tail -n 1 /tmp/install
 done
 ''', stdout_contains = "which reboots into it" },
   # Nobody chose what they boot: the disk has something now.

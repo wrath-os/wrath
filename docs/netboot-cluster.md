@@ -282,10 +282,10 @@ When they're all in, keep the passphrase somewhere safer and remove `~/lab-priva
 ## Make the cluster
 
 ```sh
-wrath cluster create lab n1 n2 n3 --keys-for ~/.ssh/id_ed25519.pub
-wrath cluster status lab
+wrath -C . cluster create lab n1 n2 n3 --keys-for ~/.ssh/id_ed25519.pub
+wrath -C . cluster status lab
 mkdir -p ~/.kube
-wrath cluster kubeconfig lab > ~/.kube/lab
+wrath -C . cluster kubeconfig lab > ~/.kube/lab
 export KUBECONFIG=~/.kube/lab
 kubectl get nodes
 ```
@@ -309,7 +309,8 @@ Follow the machine's way in, and see how far it got:
 - **The installer starts, but isn't in `wrath machines pending`:** see that the ids in
   `installer/system.toml` are right, and that the invite hasn't expired or been used up. A network
   card that needs firmware also ends here.
-- **The cluster isn't well:** `wrath cluster status lab` says what's wrong, and on which machine.
+- **The cluster isn't well:** `wrath -C . cluster status lab` says what's wrong, and on which
+  machine.
 
 ## Adding and replacing machines
 

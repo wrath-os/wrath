@@ -166,7 +166,7 @@ impl Remote {
     /// anything on the way. `WRATH_SSH=none` leaves SSH out of it, for a service that has no key.
     pub fn unattended(name: &str) -> Result<Self, String> {
         let mut remote = if std::env::var("WRATH_SSH").is_ok_and(|ssh| ssh == "none") {
-            Self::through_starmole(name)?
+            Self::through_starmole(name)?.quietly()
         } else {
             Self::new(name)?.quietly()
         };
@@ -190,7 +190,7 @@ impl Remote {
         Ok(Self {
             name: name.to_owned(),
             way: Way::Starmole(starmole),
-            quiet: true,
+            quiet: false,
             unattended: false,
             agent: RefCell::new(None),
         })

@@ -221,7 +221,7 @@ ssh-keygen -R 10.0.0.12
 The machines are ready for a cluster but in none, so make one of them:
 
 ```sh
-wrath cluster create lab n1 n2 n3 --keys-for ~/.ssh/id_ed25519.pub
+wrath -C . cluster create lab n1 n2 n3 --keys-for ~/.ssh/id_ed25519.pub
 ```
 
 It shows what it found and asks before it does anything. A few minutes later you have a cluster, and
@@ -232,9 +232,9 @@ back if you ever lose every control plane.
 See how it's doing, and set up kubectl:
 
 ```sh
-wrath cluster status lab
+wrath -C . cluster status lab
 mkdir -p ~/.kube
-wrath cluster kubeconfig lab > ~/.kube/lab
+wrath -C . cluster kubeconfig lab > ~/.kube/lab
 export KUBECONFIG=~/.kube/lab
 kubectl get nodes
 ```
@@ -338,8 +338,8 @@ while sleep 1; do curl -m 2 http://10.0.0.11:30080/hostname; echo; done
 ```
 
 For up to a minute some requests can fail, if n3 had one of the pods. Then Kubernetes notices that
-it's gone, and the rest go to the pod that's left. `wrath cluster status lab` says what's wrong.
-Switch n3 on again and it comes back by itself.
+it's gone, and the rest go to the pod that's left. `wrath -C . cluster status lab` says what's
+wrong. Switch n3 on again and it comes back by itself.
 
 ## When something doesn't work
 
@@ -350,7 +350,8 @@ Switch n3 on again and it comes back by itself.
   once it's installed, isn't yours. For the first, fix it and make the stick again.
 - **`ssh n1` says the host key changed:** that's expected after an install. Run the `ssh-keygen -R`
   above.
-- **The cluster isn't well:** `wrath cluster status lab` says what's wrong, and on which machine.
+- **The cluster isn't well:** `wrath -C . cluster status lab` says what's wrong, and on which
+  machine.
 
 ## What it doesn't have yet
 

@@ -21,7 +21,9 @@ pub(crate) fn ask(names: &[String]) -> Vec<Answer> {
 }
 
 fn answer(name: &str) -> Result<Answers, String> {
-    let said = crate::host::Remote::through_starmole(name)?.kind("release")?;
+    let said = crate::host::Remote::through_starmole(name)?
+        .quietly()
+        .kind("release")?;
     if said.is_null() {
         return Ok(Answers::default());
     }
