@@ -3706,6 +3706,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrath-fleet"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wrath-whole",
+]
+
+[[package]]
 name = "wrath-inventory"
 version = "0.0.0"
 dependencies = [

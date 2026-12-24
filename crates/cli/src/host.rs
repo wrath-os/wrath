@@ -163,9 +163,13 @@ impl Remote {
     }
 
     /// `name`, one of many asked at once: reached as [`Remote::new`] does, but asking nobody
-    /// anything on the way.
+    /// anything on the way. `WRATH_SSH=none` leaves SSH out of it, for a service that has no key.
     pub fn unattended(name: &str) -> Result<Self, String> {
-        let mut remote = Self::new(name)?.quietly();
+        let mut remote = if std::env::var("WRATH_SSH").is_ok_and(|ssh| ssh == "none") {
+            Self::through_starmole(name)?
+        } else {
+            Self::new(name)?.quietly()
+        };
         remote.unattended = true;
         if let Way::Ssh(ssh) = &mut remote.way {
             let options = ["BatchMode=yes", "ConnectTimeout=5", "ServerAliveInterval=5"];

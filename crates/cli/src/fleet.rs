@@ -106,7 +106,7 @@ fn harmless(text: &str) -> String {
 }
 
 /// The machines to ask, each by its name and role: those `machines.toml` in `config` lists, or
-/// else those starmole knows, whose roles nobody says.
+/// else those starmole knows and this one, whose roles nobody says.
 fn to_ask(
     config: Option<&Path>,
     known: Result<&Value, &String>,
@@ -133,9 +133,11 @@ fn to_ask(
     let known = known.map_err(|why| {
         format!("there's no `machines.toml` to say which machines there are, and {why}")
     })?;
+    let here = this_machine();
     let names: BTreeSet<&str> = peers(known)
         .filter_map(|peer| peer["name"].as_str())
         .filter(|name| !name.starts_with(PENDING))
+        .chain(here.as_deref())
         .collect();
     let named = names
         .into_iter()
@@ -165,11 +167,16 @@ fn ask(name: &str) -> Result<Said, String> {
     })
 }
 
-/// What this machine says, when it's `name` and runs a system wrath built.
-fn here(name: &str) -> Option<Said> {
-    let given = crate::machine::Given::read(Path::new(crate::machine::MACHINE_FILE)).ok()?;
+/// This machine's name, when it runs a system wrath built.
+fn this_machine() -> Option<String> {
     crate::switching::running_model()?;
-    if crate::machine::name(&given)? != name {
+    let given = crate::machine::Given::read(Path::new(crate::machine::MACHINE_FILE)).ok()?;
+    crate::machine::name(&given)
+}
+
+/// What this machine says, when it's `name`.
+fn here(name: &str) -> Option<Said> {
+    if this_machine()? != name {
         return None;
     }
     let printed = Command::new(crate::host::RUNNING_WRATH)
@@ -229,6 +236,11 @@ fn how(said: &Said) -> How {
             return How::Unwell(short(&format!("{kind}: {why}")));
         }
     }
+    // One that goes first says what's wrong with a release, by checks of its own too.
+    let release = &said.kinds["release"];
+    if release["wrong"] == true {
+        return How::Unwell(short(release["message"].as_str().unwrap_or_default()));
+    }
     let upgrade = &status["upgrade"];
     let message = short(upgrade["message"].as_str().unwrap_or_default());
     let upgrade = upgrade["kind"].as_str().unwrap_or_default();
@@ -257,6 +269,8 @@ fn silent(name: &str, known: Option<&Value>, why: &str, now: u64) -> String {
     // What wrath asked first over SSH says nothing here.
     let asked = format!("{name}: `id -u` failed");
     let why = why.strip_prefix(&asked).unwrap_or(why);
+    let unreached = format!("{name} can't be reached through starmole: ");
+    let why = why.strip_prefix(&unreached).unwrap_or(why);
     let why = match why.trim_start_matches([':', ' ']) {
         // ssh ended without a word, as when the other side closes the connection.
         ended if ended.starts_with("(exit status") => "SSH was cut off".to_owned(),
@@ -358,8 +372,9 @@ fn clusters<'a>(
         let Some(name) = node["cluster"].as_str() else {
             continue;
         };
-        let cluster = clusters.entry(name.to_owned()).or_insert_with(|| Cluster {
-            name: short(name),
+        let name = short(name);
+        let cluster = clusters.entry(name.clone()).or_insert_with(|| Cluster {
+            name,
             ..Cluster::default()
         });
         cluster.nodes.push(machine.clone());
@@ -381,10 +396,26 @@ impl Cluster {
         self.unwell.is_empty() && self.up > 0 && self.up == self.members && self.leader.is_some()
     }
 
+    /// What its nodes say of it, in a line.
+    fn said(&self) -> String {
+        let mut said = if self.up == 0 {
+            "no control plane says how it is".to_owned()
+        } else {
+            let leader = self.leader.as_deref().unwrap_or("none");
+            let (up, members) = (self.up, self.members);
+            format!("{up} of {members} control planes up, {leader} leads")
+        };
+        for (node, why) in &self.unwell {
+            said += &format!("; {node}: {why}");
+        }
+        said
+    }
+
     fn as_data(&self) -> Value {
         json!({
             "name": self.name,
             "well": self.well(),
+            "message": self.said(),
             "nodes": self.nodes,
             "control_planes": self.members,
             "control_planes_up": self.up,
@@ -397,18 +428,7 @@ impl Cluster {
 impl std::fmt::Display for Cluster {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let well = if self.well() { "well" } else { "not well" };
-        write!(f, "cluster {}: {well}, ", self.name)?;
-        if self.up == 0 {
-            write!(f, "no control plane says how it is")?;
-        } else {
-            let leader = self.leader.as_deref().unwrap_or("none");
-            let (up, members) = (self.up, self.members);
-            write!(f, "{up} of {members} control planes up, {leader} leads")?;
-        }
-        for (node, why) in &self.unwell {
-            write!(f, "; {node}: {why}")?;
-        }
-        Ok(())
+        write!(f, "cluster {}: {well}, {}", self.name, self.said())
     }
 }
 
@@ -452,6 +472,8 @@ mod tests {
         // Someone went back to what runs, so that's settled.
         let settled = json!({ "generation": 4, "runs": 3, "at": "2026-12-24 10:00:00" });
         assert_eq!(how(with("boot_failed", settled), Value::Null), How::Well);
+        let bad = json!({ "release": { "wrong": true, "message": "release 4 failed" } });
+        assert_eq!(how(fine.clone(), bad), unwell("release 4 failed"));
         let node = json!({ "kubernetes": { "healthy": false, "message": "not ready" } });
         assert_eq!(how(fine.clone(), node), unwell("kubernetes: not ready"));
         let late = json!({ "etcd": { "healthy": null, "late": true, "message": "nothing heard" } });

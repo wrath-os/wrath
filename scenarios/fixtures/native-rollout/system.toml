@@ -10,3 +10,8 @@ addresses = ["10.91.0.4/24"]
 [updates]
 from = "path:/srv/m"
 after = ["t1", "t2", "t3"]
+
+# It keeps watch over all of them too.
+[services.fleet]
+enable = true
+every = "5s"

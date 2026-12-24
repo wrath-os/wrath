@@ -12,6 +12,7 @@ plan.changes[].tier: string
 plan.format: number
 plan.model: string
 plan.tier: string
+status.boot
 status.boot_failed
 status.boots_next
 status.failed_units

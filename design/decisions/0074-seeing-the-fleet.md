@@ -1,6 +1,6 @@
 # 0074: Seeing the fleet: one place that asks every machine
 
-Status: accepted, 2026-12-24. Step 1 is built.
+Status: accepted, 2026-12-24. Steps 1 and 2 are built.
 
 ## Context
 
@@ -43,7 +43,8 @@ reason beside it: it waits for `test-1`, it stopped because etcd isn't well, not
 
 ### A service that remembers
 
-`wrath-fleet` asks the same questions on a timer, keeps the answers in SQLite, and serves a page.
+`wrath-fleet` asks the same questions on a timer, by running `wrath machines --json`, keeps what
+changed in SQLite, and serves a page. `wrath fleet status` and `wrath fleet changes` say the same.
 It's a program of its own like `wrath-kube`, with a package and a module in grapes:
 
 ```toml
@@ -87,15 +88,19 @@ what `status` says. They can't change a machine. It holds no key that signs, and
 it: machines follow releases, take turns and stop on a bad one without it. If its disk is lost, the
 present is back within a minute and the history is gone.
 
+On its own machine it has more than it should. starmole lets only root and its operators open
+streams, so the service's user is an operator, which may also make invites or reload the daemon.
+That's still less than root. It goes away once starmole can let a user open streams and no more.
+
 Whoever may open the page sees every machine's line, also machines that wouldn't answer them
 directly. The module says so where `viewers` is set. Logs, plans and hardware stay with each
 machine's own page.
 
 ## Size
 
-`wrath machines` and the new fields are about 250 lines in the core. `wrath-fleet` is its own crate
-of about 1500, with SQLite, which the builder uses already. The questions and what counts as "well"
-are shared, so the command and the page never disagree.
+`wrath machines` and the new fields came to about 450 lines in the core. `wrath-fleet` is its own
+crate, about 500 lines before the page, with SQLite, which the builder uses already. Only the
+command knows the questions and what counts as "well", so it and the page never disagree.
 
 ## Order
 

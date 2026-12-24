@@ -20,6 +20,7 @@ don't know.
   "running": "8f3c...",
   "upgrade": { "at": "2026-11-27 03:12:09", "kind": "done", "message": "up to date with ..." },
   "failed_units": [],
+  "boot": "3c1e0c5a-...",
   "model": "8f3c...",
   "matches": true,
   "locked": true,
@@ -39,6 +40,7 @@ don't know.
 | `running` | The running system's model hash |
 | `upgrade` | The last automatic upgrade: `at`, `kind` (`done`, `waiting`, `failed`) and `message` |
 | `failed_units` | The systemd units that failed, or null when systemd doesn't say |
+| `boot` | An id each boot has its own of |
 | `model` | The configuration's model hash |
 | `matches` | Whether the running system is the configuration |
 | `locked` | Whether the lock pins every source |

@@ -512,6 +512,44 @@ allow = [{ from = "group:admins", verbs = ["status", "get"] }]
 `get` is what services say of themselves, which a cluster's line is made of. `--json` prints it all
 as data, each machine's `status --json` included.
 
+To know what happened while nobody looked, have one machine ask them every half minute and remember
+what changed:
+
+```toml
+# On the machine that keeps watch.
+[services.starmole]
+enable = true
+
+[services.fleet]
+enable = true
+```
+
+```console
+$ sudo wrath fleet changes
+2026-12-23 22:14  n3           runs release 1041, before that release 1040
+2026-12-23 22:15  n3           not well: etcd.service failed
+2026-12-23 22:15  cluster lab  not well: 2 of 3 control planes up, n1 leads
+2026-12-24 02:31  n2           went silent: release 1041
+2026-12-24 02:36  n2           answers again: it started again
+$ sudo wrath fleet status
+n1   release 1041  well, for 14 days
+n2   release 1041  well, for 6 hours
+n3   release 1041  not well: etcd.service failed, for 10 hours
+
+cluster lab: not well for 10 hours, 2 of 3 control planes up, n1 leads
+```
+
+`wrath fleet changes n2` shows one machine or cluster, and it's all kept for 90 days. The machine
+asks over starmole as itself, so the others have to let it, here by its name in starmole:
+
+```toml
+# common.toml
+[agent]
+allow = [{ from = "name:watch", verbs = ["status", "get"] }]
+```
+
+It holds no key and can change nothing on them.
+
 ## Upgrading from a repository
 
 Keep the configuration in a repository and say where machines running it upgrade from:

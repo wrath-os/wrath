@@ -450,6 +450,12 @@ pub fn trying() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Which boot this is: an id every boot has its own of.
+pub fn boot_id() -> Option<String> {
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    Some(id.trim().to_owned())
+}
+
 /// The units that failed, or `None` when systemd doesn't say.
 pub fn failed_units() -> Option<Vec<String>> {
     let listed = Command::new("systemctl")

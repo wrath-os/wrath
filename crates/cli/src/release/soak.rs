@@ -22,6 +22,10 @@ const HEALTH: &str = "updates health";
 pub(crate) struct Answers {
     /// The last thing found, for people.
     message: String,
+    /// Whether that's something wrong. It isn't called `healthy`, which the machine's own health
+    /// goes by, as this goes by that.
+    #[serde(default)]
+    wrong: bool,
     releases: Vec<Answer>,
     /// The release on its way to being good.
     soaking: Option<Soaking>,
@@ -174,6 +178,7 @@ impl Answers {
             return None;
         }
         let before = self.soaking.take();
+        self.wrong = matches!(state, State::Unwell(_) | State::NotBooted);
         match state {
             State::Well => {}
             State::Unwell(why) => {
@@ -237,6 +242,7 @@ pub(crate) fn failed(root: &Path, taken: Taken) -> Result<(), String> {
     let mut answers = Answers::read(root);
     answers.answer(taken, false, super::follow::now());
     answers.message = format!("switching to release {} failed here", taken.serial);
+    answers.wrong = true;
     answers.write(root)
 }
 

@@ -834,8 +834,8 @@ pub const JSON_FORMAT: u32 = 1;
 
 /// What `status --json` says about the machine whatever its configuration: the running
 /// generation and the release it came with, the one that boots next, a boot that failed, a system
-/// being tried, the running model's hash, how the last automatic upgrade went and the units that
-/// failed. `from` is where the generation that `of` picks came from.
+/// being tried, the running model's hash, how the last automatic upgrade went, the units that
+/// failed, and which boot this is. `from` is where the generation that `of` picks came from.
 fn machine_json(
     generations: &[Generation],
     of: fn(&[Generation]) -> Option<&Generation>,
@@ -852,6 +852,7 @@ fn machine_json(
         "running": here::running_model_hash(),
         "upgrade": crate::upgrade::last(Path::new("/")).map(|o| o.to_json()),
         "failed_units": here::failed_units(),
+        "boot": here::boot_id(),
     }) else {
         unreachable!("an object")
     };

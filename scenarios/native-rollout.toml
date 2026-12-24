@@ -64,8 +64,11 @@ for t in t1 t2 t3; do starmole ping -c 1 $t >/dev/null 2>&1 && echo reached $t; 
   { run = "/srv/tests; /srv/upgrade", stdout_contains = "release 1\n" },
   # One that breaks them stops there, and p1 is told what's wrong.
   { run = "/srv/release 2 ' broken'; /srv/tests; /srv/on t1 cat /etc/hello; /srv/upgrade", stdout_contains = "release 2 broken\nrelease 1\nrelease 2 waits: t1 says release 2 isn't good here yet: check site: the site is down; t2 says" },
+  { until = "wrath fleet status | grep -q '^t1  release 2  not well: release 2 .*the site is down'" },
+  { until = "wrath fleet status | grep -q '^p1  release 1  release 2 waits: t1 says'" },
   # One machine that can't be reached holds up nothing.
   { on = "t3", run = "systemctl stop starmole.service && echo off", stdout_contains = "off" },
+  { until = "wrath fleet changes t3 | tail -n 1 | grep -q 'went silent'" },
   { run = "/srv/release 3; /srv/tests; /srv/upgrade", stdout_contains = "release 3\n" },
   # With most of them gone there's nobody to go by, and p1 waits.
   { on = "t2", run = "systemctl stop starmole.service && echo off", stdout_contains = "off" },
@@ -86,5 +89,10 @@ wrath -C /tmp/fleet machines 2>&1
 ''', stdout_contains = "p1  node  release 6  well\nt1  node  release 6  well\nt2  node  release 6  not well: broken.service failed\nt3  node             silent, last seen " },
   { run = "wrath -C /tmp/fleet machines 2>&1", stdout_contains = "n9  node             never joined, and SSH fails: " },
   { run = "wrath machines 2>&1", stdout_contains = "t1  release 6  well\n" },
+  # t2 was away for a while, which is remembered with what it did since.
+  { until = "wrath fleet changes t2 | tail -n 1 | grep -q 'not well: broken.service failed'" },
+  { run = "wrath fleet changes t2 | cut -c 23-", stdout_contains = "went silent: release 3\nanswers again\n" },
+  # The service has no key for anything, and asking changes nothing when nothing changed.
+  { run = "wrath fleet status --json | jq -r '.error, (.machines[] | select(.name == \"t3\") | .how)'", stdout_contains = "null\nsilent" },
 ]
 timeout_secs = 2400
