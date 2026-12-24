@@ -112,6 +112,25 @@ the command knows the questions and what counts as "well", so it and the page ne
    and on again leaves two rows.
 3. The page and the block. Done when a viewer sees it through starmole and another caller doesn't.
 4. Telling someone about silence. Done when a machine is switched off and one message arrives.
+5. Being told as it happens: `watch` in the agent, below. Before acting from the page, where you
+   want to see a reboot or an upgrade go by.
+
+### Being told as it happens
+
+Asking every 30 seconds shows a change up to that much later, and silence after about a minute. It
+also asks every machine again when nothing happened. So the agent gets a verb, `watch`: the watcher
+opens one stream to each machine and gets what it says now, then a line whenever that changes, and a
+heartbeat between. A stream that breaks is a machine to ask again, and one that stays broken is
+silent, as now.
+
+It's still the watcher that calls. A machine needs no address to report to and decides who may
+`watch` it, and a watcher that restarts opens its streams a few at a time, where machines that
+report would all come back at once. A machine whose wrath doesn't know the verb is asked as before.
+The history and the page stay as they are.
+
+starmole lets a local user hold 32 connections to its daemon, and a stream is one for as long as it's
+open, so this needs a higher limit for the watcher alone, where `[daemon.open]` lets it in. Also not
+decided yet: what tells the agent something changed, and what a thousand idle streams cost.
 
 ## What comes after
 
