@@ -6651,7 +6651,9 @@ mod unfinished_tests {
         assert!(!discard_unfinished(&lab, &out, false).unwrap());
         assert!(output.exists() && build_dir.exists());
 
-        drop(building);
+        // A program another test is just starting may still have the file too, so closing it isn't
+        // enough.
+        building.unlock().unwrap();
         assert!(discard_unfinished(&lab, &out, false).unwrap());
         assert!(!output.exists() && !build_dir.exists());
 
