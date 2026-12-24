@@ -834,6 +834,18 @@ pub(crate) fn unknown(wanted: &[&str], ids: &BTreeSet<String>) -> Result<(), Str
     }
 }
 
+/// What `build` of `package` says, or an error when it panics: a thread that ended without a word
+/// would be waited for forever. The panic itself has been printed by then.
+fn caught(package: &Package, build: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).unwrap_or_else(|_| {
+        Err(format!(
+            "wrath itself failed while building `{}`, which is a bug in wrath; what it said is \
+             above",
+            package.id
+        ))
+    })
+}
+
 /// Builds `packages`, given in an order where each comes after what it needs, with `build`: each
 /// starts as soon as what it needs among them is built and there's `room`, and only one runs while
 /// programs wait for memory. `build` is told how many jobs it has. One that fails doesn't stop
@@ -891,7 +903,7 @@ fn carry_on(
                 running.insert(index, jobs);
                 let (sender, build) = (sender.clone(), &build);
                 scope.spawn(move || {
-                    let _ = sender.send((index, build(package, jobs)));
+                    let _ = sender.send((index, caught(package, || build(package, jobs))));
                 });
             }
             waiting = still;
@@ -1111,6 +1123,24 @@ mod tests {
             let built = carry_on(packages(), room(slots), failing(&[])).unwrap();
             assert_eq!(built.len(), 4);
         }
+    }
+
+    #[test]
+    fn a_build_that_panics_fails_and_the_others_go_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let built = Mutex::new(Vec::new());
+        let error = carry_on(chain_of_four(dir.path()), room(4), |package, _| {
+            assert_ne!(package.id, "zlib", "a bug");
+            built.lock().unwrap().push(package.id.clone());
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(
+            error.contains("1 failed, and 2 that need them weren't built")
+                && error.contains("wrath itself failed while building `zlib`"),
+            "{error}"
+        );
+        assert_eq!(built.into_inner().unwrap(), ["jq"]);
     }
 
     #[test]
