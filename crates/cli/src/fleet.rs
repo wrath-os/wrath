@@ -45,6 +45,8 @@ struct Line {
     role: String,
     runs: String,
     how: How,
+    /// Its tags in starmole.
+    tags: Value,
 }
 
 /// Prints how each machine that `machines.toml` in `config` lists is, or without one those
@@ -65,6 +67,14 @@ pub fn show(config: Option<&Path>, as_json: bool) -> Result<ExitCode, String> {
                 Ok(said) => how(said),
                 Err(why) => How::Silent(silent(&name, known.as_ref().ok(), why, now)),
             },
+            tags: known
+                .as_ref()
+                .ok()
+                .and_then(|known| peer(known, &name))
+                .map(|peer| peer["tags"].clone())
+                // A starmole before 0.3.4 says none.
+                .filter(Value::is_array)
+                .unwrap_or_else(|| json!([])),
             name,
             role,
         })
@@ -147,6 +157,13 @@ fn to_ask(
 
 fn peers(known: &Value) -> impl Iterator<Item = &Value> {
     known["peers"].as_array().into_iter().flatten()
+}
+
+/// The machine `name` as starmole knows it. One installed again may be there twice.
+fn peer<'a>(known: &'a Value, name: &str) -> Option<&'a Value> {
+    peers(known)
+        .filter(|peer| peer["name"] == name)
+        .max_by_key(|peer| (!peer["path"].is_null(), peer["last_seen"].as_u64()))
 }
 
 /// Asks the machine `name`, this one without leaving it.
@@ -279,11 +296,7 @@ fn silent(name: &str, known: Option<&Value>, why: &str, now: u64) -> String {
     let Some(known) = known else {
         return format!("silent: {why}");
     };
-    // A machine installed again may be there twice.
-    let peer = peers(known)
-        .filter(|peer| peer["name"] == name)
-        .max_by_key(|peer| (!peer["path"].is_null(), peer["last_seen"].as_u64()));
-    let Some(peer) = peer else {
+    let Some(peer) = peer(known, name) else {
         return format!("never joined, and SSH fails: {why}");
     };
     if !peer["path"].is_null() {
@@ -340,6 +353,7 @@ fn as_data((line, answer): (&Line, &Result<Said, String>)) -> Value {
     json!({
         "name": line.name,
         "role": Some(&line.role).filter(|role| !role.is_empty()),
+        "tags": line.tags,
         "how": how,
         "message": message,
         "status": said.and_then(|said| said.status.as_ref().ok()),
@@ -557,6 +571,7 @@ mod tests {
             role: role.into(),
             runs: runs.into(),
             how,
+            tags: Value::Null,
         };
         let lines = [
             line("n1", "node", "release 1042", How::Well),

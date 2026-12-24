@@ -550,6 +550,18 @@ allow = [{ from = "name:watch", verbs = ["status", "get"] }]
 
 It holds no key and can change nothing on them.
 
+There's a page with the same, the worst first, once you say who may see it:
+
+```toml
+[services.fleet]
+viewers = ["group:admins"]
+```
+
+It shows what runs where, each cluster and what happened lately, by tag or by what's wrong. It's a
+block in the starmole console, and `starmole open watch/wrath-fleet --port 8000` has it in any
+browser at `http://localhost:8000`. A viewer sees every machine's line, also of one that wouldn't
+answer them itself.
+
 ## Upgrading from a repository
 
 Keep the configuration in a repository and say where machines running it upgrade from:

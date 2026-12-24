@@ -1,6 +1,6 @@
 # 0074: Seeing the fleet: one place that asks every machine
 
-Status: accepted, 2026-12-24. Steps 1 and 2 are built.
+Status: accepted, 2026-12-24. Steps 1 to 3 are built.
 
 ## Context
 
@@ -62,8 +62,9 @@ allow = [{ from = "name:watch", verbs = ["status", "get:release", "get:kubernete
 
 - **It asks, machines don't report.** Machines need no new service, no address to report to and no
   credential, and each still decides what it tells. It takes the names from starmole, which also
-  knows when each was last seen, and asks every 30 seconds, 32 at a time. It only goes through
-  starmole, so it has no SSH key.
+  knows when each was last seen, and asks every 30 seconds, 16 at a time, since starmole lets a
+  user have 32 connections and each machine can take two. It only goes through starmole, so it has
+  no SSH key.
 - **It keeps changes, not samples:** a machine took a release, stopped being well, went silent, came
   back, started again. That's a row now and then for each machine, kept for 90 days. Metrics are for
   a metrics system.
@@ -99,8 +100,8 @@ machine's own page.
 ## Size
 
 `wrath machines` and the new fields came to about 450 lines in the core. `wrath-fleet` is its own
-crate, about 500 lines before the page, with SQLite, which the builder uses already. Only the
-command knows the questions and what counts as "well", so it and the page never disagree.
+crate, about 500 lines and as many for the page, with SQLite, which the builder uses already. Only
+the command knows the questions and what counts as "well", so it and the page never disagree.
 
 ## Order
 

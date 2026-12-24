@@ -749,8 +749,9 @@ fn say_how(how: &str) {
     }
 }
 
-/// How many machines are asked at once.
-const AT_ONCE: usize = 32;
+/// How many machines are asked at once. Each can take two connections to starmole for a moment, and
+/// its daemon lets a user other than root have 32.
+const AT_ONCE: usize = 16;
 
 /// What `ask` says of each of `names`, in their order: many at once, each with `patience` to
 /// answer. One that's stuck is left behind, and ends with this command.

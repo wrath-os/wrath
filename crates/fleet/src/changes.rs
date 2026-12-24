@@ -41,6 +41,12 @@ pub struct Known {
     /// How many times in a row it hasn't since.
     #[serde(default)]
     pub misses: u32,
+    /// A machine's tags in starmole.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The machines in a cluster.
+    #[serde(default)]
+    pub nodes: Vec<String>,
 }
 
 impl Known {
@@ -52,12 +58,33 @@ impl Known {
         self.how == "silent"
     }
 
-    fn role(&self) -> &str {
+    pub fn role(&self) -> &str {
         self.role.as_deref().unwrap_or_default()
     }
 
-    fn runs(&self) -> &str {
+    pub fn runs(&self) -> &str {
         self.runs.as_deref().unwrap_or_default()
+    }
+
+    /// What there is to say besides how it is and for how long.
+    pub fn why(&self) -> &str {
+        match self.how.as_str() {
+            "well" => "",
+            // Its message counts the time too, unless starmole reaches it.
+            "silent" if self.message.starts_with("silent") => "",
+            _ => &self.message,
+        }
+    }
+
+    /// How it is, as people read it, without for how long.
+    fn said(&self) -> String {
+        match self.how.as_str() {
+            "well" => "well".to_owned(),
+            "unwell" => format!("not well: {}", self.message),
+            "silent" if self.why().is_empty() => "silent".to_owned(),
+            "unknown" => format!("doesn't say: {}", self.message),
+            _ => self.message.clone(),
+        }
     }
 }
 
@@ -123,6 +150,10 @@ impl Asked {
             let text = value.as_str()?;
             Some(text.chars().take(LONGEST).map(plain).collect::<String>())
         };
+        let texts = |value: &Value| -> Vec<String> {
+            let listed = value.as_array().into_iter().flatten();
+            listed.filter_map(text).collect()
+        };
         let machines = machines.iter().map(|machine| {
             let status = &machine["status"];
             let runs = match (status["release"].as_u64(), status["generation"].as_u64()) {
@@ -136,6 +167,7 @@ impl Asked {
                 message: text(&machine["message"]).unwrap_or_default(),
                 runs,
                 boot: text(&status["boot"]),
+                tags: texts(&machine["tags"]),
                 ..Known::default()
             }
         });
@@ -146,6 +178,7 @@ impl Asked {
                 cluster: true,
                 how: if well { "well" } else { "unwell" }.into(),
                 message: text(&cluster["message"]).unwrap_or_default(),
+                nodes: texts(&cluster["nodes"]),
                 ..Known::default()
             }
         });
@@ -296,14 +329,6 @@ pub fn table(known: &[Known], at: i64) -> String {
     let (name, role, runs) = (width(|k| &k.name), width(Known::role), width(Known::runs));
     let mut table = String::new();
     for known in &machines {
-        let how = match known.how.as_str() {
-            "well" => "well".to_owned(),
-            "unwell" => format!("not well: {}", known.message),
-            // Its message counts the time too, unless starmole reaches it.
-            "silent" if known.message.starts_with("silent") => "silent".to_owned(),
-            "unknown" => format!("doesn't say: {}", known.message),
-            _ => known.message.clone(),
-        };
         let columns = [
             (known.name.as_str(), name),
             (known.role(), role),
@@ -314,7 +339,7 @@ pub fn table(known: &[Known], at: i64) -> String {
                 table += &format!("{text:width$}  ");
             }
         }
-        table += &format!("{how}, for {}\n", lasted(at - known.since));
+        table += &format!("{}, for {}\n", known.said(), lasted(at - known.since));
     }
     if !machines.is_empty() && !clusters.is_empty() {
         table.push('\n');
@@ -333,7 +358,7 @@ pub fn table(known: &[Known], at: i64) -> String {
     table
 }
 
-fn lasted(seconds: i64) -> String {
+pub fn lasted(seconds: i64) -> String {
     match seconds {
         ..60 => "less than a minute".into(),
         60..7200 => format!("{} min", seconds / 60),

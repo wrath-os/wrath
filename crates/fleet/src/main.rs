@@ -9,6 +9,7 @@
 
 mod changes;
 mod history;
+mod page;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ use crate::history::History;
 /// The version of what `--json` prints, as wrath counts it: fields may be added within one.
 const FORMAT: u32 = 1;
 
-/// After how many minutes without asking `status` says so.
+/// After how many minutes without asking they're said to be old.
 const STALE: i64 = 5;
 
 #[derive(Parser)]
@@ -66,6 +67,9 @@ enum Verb {
         #[arg(long)]
         json: bool,
     },
+    /// Answer a browser on the connection systemd opened, as the page's socket does
+    #[command(hide = true)]
+    Page,
 }
 
 /// What was found the last time the machines were asked.
@@ -102,6 +106,13 @@ fn main() -> ExitCode {
         Verb::Ask { wrath } => ask(&cli.history, &cli.now, wrath),
         Verb::Status { json } => status(&cli.now, *json),
         Verb::Changes { name, last, json } => changes(&cli.history, name.as_deref(), *last, *json),
+        Verb::Page => page::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+            &cli.history,
+            &cli.now,
+            seconds_now(),
+        ),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -175,6 +186,22 @@ fn asked(wrath: &Path) -> Result<Vec<u8>, String> {
     Err(why.trim_start_matches("error: ").to_owned())
 }
 
+/// Why `now` may not be how they are at `at`, when that is so.
+fn stale(now: &Now, at: i64) -> Option<String> {
+    let minutes = (at - now.at) / 60;
+    if let Some(why) = &now.error {
+        Some(format!(
+            "the machines couldn't be asked, so this is from before: {why}"
+        ))
+    } else if minutes >= STALE {
+        Some(format!(
+            "they were last asked {minutes} minutes ago; `systemctl status wrath-fleet` may say why"
+        ))
+    } else {
+        None
+    }
+}
+
 fn status(now: &Path, as_json: bool) -> Result<(), String> {
     let now = Now::read(now)?.ok_or(
         "nobody has asked the machines since this one started; `wrath-fleet.timer` does it",
@@ -188,15 +215,8 @@ fn status(now: &Path, as_json: bool) -> Result<(), String> {
             "clusters": now.known.iter().filter(|known| known.cluster).collect::<Vec<_>>(),
         }));
     }
-    let minutes = (seconds_now() - now.at) / 60;
-    if let Some(why) = &now.error {
-        say(&format!(
-            "the machines couldn't be asked, so this is from before: {why}\n"
-        ));
-    } else if minutes >= STALE {
-        say(&format!(
-            "they were last asked {minutes} minutes ago; `systemctl status wrath-fleet` may say why\n"
-        ));
+    if let Some(why) = stale(&now, seconds_now()) {
+        say(&format!("{why}\n"));
     }
     say(changes::table(&now.known, seconds_now()).trim_end());
     Ok(())

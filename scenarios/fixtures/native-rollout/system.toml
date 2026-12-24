@@ -15,3 +15,4 @@ after = ["t1", "t2", "t3"]
 [services.fleet]
 enable = true
 every = "5s"
+viewers = ["name:t1"]

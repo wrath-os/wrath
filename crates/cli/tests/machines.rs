@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 const STARMOLE: &str = r#"
 case $1 in
 status)
-    echo '{"peers": [{"name": "n1", "path": null, "last_seen": null},
+    echo '{"peers": [{"name": "n1", "tags": ["gpu"], "path": null, "last_seen": null},
         {"name": "pending-1", "path": null, "last_seen": null}]}' ;;
 *)
     echo "no path to $2" >&2
@@ -40,6 +40,7 @@ fn every_machine_starmole_knows_has_a_line_and_data() {
     let data: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
     assert_eq!(data["machines"][0]["name"], "n1");
     assert_eq!(data["machines"][0]["how"], "silent");
+    assert_eq!(data["machines"][0]["tags"], serde_json::json!(["gpu"]));
     assert_eq!(data["machines"].as_array().map(Vec::len), Some(1));
     assert_eq!(data["clusters"], serde_json::json!([]));
 }
