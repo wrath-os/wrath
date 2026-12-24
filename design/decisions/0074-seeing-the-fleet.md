@@ -1,6 +1,6 @@
 # 0074: Seeing the fleet: one place that asks every machine
 
-Status: accepted, 2026-12-24. Steps 1 to 3 are built.
+Status: accepted, 2026-12-24. Steps 1 to 4 are built.
 
 ## Context
 
@@ -73,8 +73,12 @@ allow = [{ from = "name:watch", verbs = ["status", "get:release", "get:kubernete
   what happened lately. A machine's page has its own history.
 - **Where you see it:** it's a block in the starmole console, and `starmole open watch/wrath-fleet
   --port 8000` gives the same page in any browser, since the console isn't released.
-- **It tells someone** when a machine goes silent or isn't well for a while, through the same places
-  `notify.to` lists. That's the one thing no machine can say about itself.
+- **It tells someone** when a machine goes silent or isn't well for a while, through the same
+  places `notify.to` lists. That's the one thing no machine can say about itself. It says so once,
+  ten minutes in, with what else is still wrong, and once when it's over. Forty machines going
+  silent together are one message, which says when it may be the watcher's own network. A webhook
+  that can't be reached is tried again for an hour or so. Nobody is told that the watcher itself
+  is off, which takes something outside the fleet.
 
 ### What the machines have to say
 
@@ -89,9 +93,8 @@ what `status` says. They can't change a machine. It holds no key that signs, and
 it: machines follow releases, take turns and stop on a bad one without it. If its disk is lost, the
 present is back within a minute and the history is gone.
 
-On its own machine it has more than it should. starmole lets only root and its operators open
-streams, so the service's user is an operator, which may also make invites or reload the daemon.
-That's still less than root. It goes away once starmole can let a user open streams and no more.
+On its own machine, starmole lets its user open the machines' `wrath` service and nothing else
+(`[daemon.open]`, from starmole 0.4.2).
 
 Whoever may open the page sees every machine's line, also machines that wouldn't answer them
 directly. The module says so where `viewers` is set. Logs, plans and hardware stay with each
@@ -128,9 +131,13 @@ It's still the watcher that calls. A machine needs no address to report to and d
 report would all come back at once. A machine whose wrath doesn't know the verb is asked as before.
 The history and the page stay as they are.
 
-starmole lets a local user hold 32 connections to its daemon, and a stream is one for as long as it's
-open, so this needs a higher limit for the watcher alone, where `[daemon.open]` lets it in. Also not
-decided yet: what tells the agent something changed, and what a thousand idle streams cost.
+That works up to about 25 machines as starmole is: a local user may hold 32 connections to its
+daemon, and a stream is one for as long as it's open. A bigger fleet needs a higher limit for the
+watcher alone, where `[daemon.open]` lets it in, and one process for all the streams instead of one
+each. Neither costs much else, since starmole keeps its connection to a machine it has asked anyway.
+A stream ends at once when a machine stops or reboots, and within half a minute when it loses power,
+so the heartbeat only has to notice an agent that hangs, and once a minute will do. Not decided yet:
+what tells the agent something changed.
 
 ## What comes after
 

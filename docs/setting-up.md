@@ -562,6 +562,18 @@ block in the starmole console, and `starmole open watch/wrath-fleet --port 8000`
 browser at `http://localhost:8000`. A viewer sees every machine's line, also of one that wouldn't
 answer them itself.
 
+The places in `notify.to` (above) hear when a machine or cluster has been silent or not well for
+10 minutes, as `machines_unwell`, and once it's over, as `machines_well`:
+
+```toml
+[services.fleet.tell]
+after = "10min"
+tags = ["server"]      # optional: leave out machines that come and go, such as laptops
+```
+
+The JSON has a `text` that says it in a sentence, and `unwell` lists everything that was told of and
+is still wrong. A machine that never answered isn't told of.
+
 ## Upgrading from a repository
 
 Keep the configuration in a repository and say where machines running it upgrade from:

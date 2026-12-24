@@ -16,3 +16,12 @@ after = ["t1", "t2", "t3"]
 enable = true
 every = "5s"
 viewers = ["name:t1"]
+tell.after = "10s"
+
+[notify.to.log]
+kind = "command"
+command = ["/etc/told.sh"]
+
+[files."/etc/told.sh"]
+text = "#!/bin/sh\njq -r '.event + \": \" + .text' >> /var/lib/told\n"
+mode = 0o755

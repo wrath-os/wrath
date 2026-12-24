@@ -642,7 +642,7 @@ mod tests {
         ];
         let happened = [change("a1", false, "back"), change("a1", true, "unwell")];
         let mut history = History::open(&db).unwrap();
-        history.keep(&known, &happened, 100).unwrap();
+        history.keep(&known, &happened, false, 100).unwrap();
         let found = Now {
             at: 1000,
             known,

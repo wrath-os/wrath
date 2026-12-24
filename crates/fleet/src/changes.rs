@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::tell::Trouble;
+
 /// How many times in a row a machine has to be silent before it counts, as one that restarts
 /// starmole or is slow once isn't gone.
 const MISSES: u32 = 2;
@@ -47,6 +49,9 @@ pub struct Known {
     /// The machines in a cluster.
     #[serde(default)]
     pub nodes: Vec<String>,
+    /// What's wrong with it, while something is.
+    #[serde(default)]
+    pub trouble: Option<Trouble>,
 }
 
 impl Known {
@@ -291,6 +296,7 @@ fn next(was: Option<Known>, mut found: Known, at: i64, changes: &mut Vec<Change>
         };
     }
     found.seen = Some(at);
+    found.trouble.clone_from(&was.trouble);
     let restarted = matches!((&was.boot, &found.boot), (Some(was), Some(now)) if was != now);
     if was.silent() {
         let message = if restarted { "it started again" } else { "" };

@@ -95,16 +95,22 @@ impl History {
     }
 
     /// Adds `changes`, with how everything is after them in `known`, and lets go of what's old.
-    /// When nothing happened it writes nothing.
-    pub fn keep(&mut self, known: &[Known], changes: &[Change], at: i64) -> Result<(), String> {
+    /// When nothing happened it writes nothing, unless who was told of what is `news`.
+    pub fn keep(
+        &mut self,
+        known: &[Known],
+        changes: &[Change],
+        news: bool,
+        at: i64,
+    ) -> Result<(), String> {
+        if changes.is_empty() && !news {
+            return Ok(());
+        }
         self.write(known, changes, at)
             .map_err(|e| format!("the history: {e}"))
     }
 
     fn write(&mut self, known: &[Known], changes: &[Change], at: i64) -> rusqlite::Result<()> {
-        if changes.is_empty() {
-            return Ok(());
-        }
         let writing = self.0.transaction()?;
         for change in changes {
             writing.execute(
@@ -186,7 +192,7 @@ mod tests {
         let mut history = History::open(&file).unwrap();
         assert!(history.known().unwrap().is_empty());
         let happened = [change("n1", 100), change("n2", 200)];
-        history.keep(&known, &happened, 200).unwrap();
+        history.keep(&known, &happened, false, 200).unwrap();
         drop(history);
 
         let mut history = History::open(&file).unwrap();
@@ -202,7 +208,9 @@ mod tests {
         assert_eq!(names(&read, Some("n1"), 50), ["n1"]);
 
         let later = 150 + KEPT;
-        history.keep(&known, &[change("n3", later)], later).unwrap();
+        history
+            .keep(&known, &[change("n3", later)], false, later)
+            .unwrap();
         assert_eq!(names(&history, None, 50), ["n2", "n3"]);
     }
 
