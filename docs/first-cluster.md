@@ -243,6 +243,12 @@ All of them should be `Ready`. The kubeconfig is what kubectl signs in with. It 
 and then you ask for another. `export` holds for that terminal, so run it again in a new one.
 [Kubernetes](kubernetes.md#use-it) has better ways to let people in for longer.
 
+To see how the machines themselves are, and the cluster with them, ask them all at once:
+
+```sh
+wrath -C . machines
+```
+
 ## Run something on it
 
 `web.yaml` is a small web server, twice, on two different machines, with a port that every node

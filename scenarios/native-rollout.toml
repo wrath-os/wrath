@@ -76,5 +76,15 @@ for t in t1 t2 t3; do starmole ping -c 1 $t >/dev/null 2>&1 && echo reached $t; 
   { on = "t2", run = "systemctl start starmole.service && echo on", stdout_contains = "on" },
   { run = "/srv/release 6; /srv/tests; /srv/upgrade", stdout_contains = "release 5\nrelease 6 waits: it's good on the machines that go first, and this one takes it in " },
   { run = "date -s '+6 hours' >/dev/null; /srv/upgrade", stdout_contains = "release 6\n" },
+  # All of them in one look: p1 itself, one that is well, one with a failed unit, one that is off and
+  # one that never joined.
+  { on = "t2", run = "systemd-run --quiet --unit=broken false; until systemctl is-failed -q broken; do sleep 1; done; echo failed", stdout_contains = "failed" },
+  { run = '''
+mkdir -p /tmp/fleet/roles && printf '[system]\nhostname = "node"\n' > /tmp/fleet/roles/node.toml
+for m in p1 t1 t2 t3 n9; do echo "$m = { role = \"node\" }"; done > /tmp/fleet/machines.toml
+wrath -C /tmp/fleet machines 2>&1
+''', stdout_contains = "p1  node  release 6  well\nt1  node  release 6  well\nt2  node  release 6  not well: broken.service failed\nt3  node             silent, last seen " },
+  { run = "wrath -C /tmp/fleet machines 2>&1", stdout_contains = "n9  node             never joined, and SSH fails: " },
+  { run = "wrath machines 2>&1", stdout_contains = "t1  release 6  well\n" },
 ]
 timeout_secs = 2400

@@ -7,7 +7,7 @@ use wrath_build::whole;
 
 /// Where a machine keeps the role and values it was given.
 pub(crate) const MACHINE_FILE: &str = "/var/lib/wrath/machine.toml";
-const MACHINES: &str = "machines.toml";
+pub(crate) const MACHINES: &str = "machines.toml";
 const ROLE: &str = "role";
 const NAME: &str = "name";
 const HARDWARE: &str = wrath_eval::HARDWARE;

@@ -11,6 +11,7 @@ don't know.
 {
   "format": 1,
   "generation": 12,
+  "release": null,
   "boots_next": 12,
   "boot_failed": null,
   "from": { "url": "github:you/machines//laptop", "rev": "3f2a9c1", "date": "2026-11-26" },
@@ -18,6 +19,7 @@ don't know.
   "trying_boot": null,
   "running": "8f3c...",
   "upgrade": { "at": "2026-11-27 03:12:09", "kind": "done", "message": "up to date with ..." },
+  "failed_units": [],
   "model": "8f3c...",
   "matches": true,
   "locked": true,
@@ -28,13 +30,15 @@ don't know.
 | Field | What it says |
 |---|---|
 | `generation` | The generation that runs, or null on a machine with none yet |
+| `release` | The release that generation came with, on a machine that follows releases, or null |
 | `boots_next` | The generation the next boot starts |
 | `boot_failed` | A generation that didn't boot (below), or null |
-| `from` | Where its configuration came from: `url`, `rev` and `date`, or `dir` for a checkout |
+| `from` | Where its configuration came from: `url`, `rev` and `date`, or `dir` for a checkout, and `release` when one pins it |
 | `trying` | Whether a system is being tried with `wrath try` |
 | `trying_boot` | A generation tried with `wrath try --boot`, or null: its `generation`, and `state`, `waiting` for the next boot, `running`, or `over` when another runs |
 | `running` | The running system's model hash |
 | `upgrade` | The last automatic upgrade: `at`, `kind` (`done`, `waiting`, `failed`) and `message` |
+| `failed_units` | The systemd units that failed, or null when systemd doesn't say |
 | `model` | The configuration's model hash |
 | `matches` | Whether the running system is the configuration |
 | `locked` | Whether the lock pins every source |

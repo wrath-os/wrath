@@ -50,6 +50,9 @@ for n in 1 2 3; do ssh-keygen -R 10.0.0.1$n >/dev/null 2>&1; until ssh n$n true 
 ''', stdout_contains = "n1\nn2\nn3" },
   { run = "export HOME=/root; cd /root/lab; wrath cluster create lab n1 n2 n3 --keys-for /root/.ssh/id_ed25519.pub --yes 2>&1 | tail -n 5; echo \"exit=${PIPESTATUS[0]}\"; ls", stdout_contains = "exit=0" },
   { until = "cd /root/lab; HOME=/root wrath cluster status lab 2>&1 | grep 'the cluster is well'" },
+  # Every machine asked over SSH, as the desk has no starmole.
+  { until = "HOME=/root wrath -C /root/lab machines 2>&1 | grep -q 'cluster lab: well, 3 of 3 control planes up'" },
+  { run = "export HOME=/root; cd /root/lab; wrath -C . machines 2>&1", stdout_contains = "n1  " },
   { run = "export HOME=/root; cd /root/lab; mkdir -p /root/.kube; wrath cluster kubeconfig lab > /root/.kube/config; kubectl get nodes --no-headers | grep -cw Ready", stdout_contains = "3" },
   # The app, with CoreDNS from the nodes' own store in place of the image it would pull.
   { run = '''

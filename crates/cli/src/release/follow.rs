@@ -451,6 +451,7 @@ fn choose(chosen: Chosen) {
         url: chosen.from.clone(),
         rev: Some(chosen.commit.clone()),
         date: None,
+        release: Some(chosen.serial),
     });
     let _ = CHOSEN.set(chosen);
 }

@@ -84,6 +84,7 @@ fn read(file: &Path) -> Option<Value> {
     if every.is_some_and(|every| age.as_secs() > every.saturating_mul(3)) {
         let ago = crate::generations::duration(age.as_secs());
         fields.insert("healthy".into(), Value::Null);
+        fields.insert("late".into(), json!(true));
         fields.insert("message".into(), json!(format!("nothing heard for {ago}")));
     }
     Some(status)
@@ -134,6 +135,7 @@ mod tests {
         assert_eq!(short(&"å".repeat(300)).chars().count(), MAX_MESSAGE);
         assert_eq!(said["kubernetes"]["message"], "3 of 3 vote");
         assert_eq!(said["late"]["healthy"], Value::Null);
+        assert_eq!(said["late"]["late"], true);
         assert_eq!(said["late"]["message"], "nothing heard for 10 minutes");
     }
 }

@@ -286,6 +286,7 @@ mod tests {
             url: follows.into(),
             rev: None,
             date: None,
+            release: None,
         };
         let checkout = ConfigFrom::Dir("/home/john/machines/framework".into());
 

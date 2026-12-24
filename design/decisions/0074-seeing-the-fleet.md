@@ -1,6 +1,6 @@
 # 0074: Seeing the fleet: one place that asks every machine
 
-Status: accepted, 2026-12-24. Nothing is built yet.
+Status: accepted, 2026-12-24. Step 1 is built.
 
 ## Context
 
@@ -28,15 +28,15 @@ gpu-1   gpu    release 1042  needs a reboot
 gpu-2   gpu    silent, last seen 3 hours ago
 gpu-3   gpu    never joined
 
-cluster lab: well, 3 of 3 vote, n1 leads
+cluster lab: well, 3 of 3 control planes up, n1 leads
 ```
 
 It goes over the machines in `machines.toml`, in the file's order, through starmole or SSH as
 `--host` does, as you. Without a configuration it asks the ones starmole knows. They're asked at
 once, so one that's off costs a few seconds however many there are. `--json` gives the same as data.
 
-A cluster's line comes from what its nodes say of it (`get:kubernetes`), so it needs no kubeconfig and
-is there when the API server isn't. `wrath status` stays about one machine.
+A cluster's line comes from what its nodes say of it (`get:kubernetes`), so it needs no kubeconfig
+and is there when the API server isn't. `wrath status` stays about one machine.
 
 What a machine should run and what it does run are kept apart, and a difference always has its
 reason beside it: it waits for `test-1`, it stopped because etcd isn't well, nothing answers.
@@ -111,8 +111,8 @@ are shared, so the command and the page never disagree.
 
 Central control builds on this without giving the centre power over the machines. What lasts (a new
 machine, a bigger cluster, an approved release) is a change the page prepares and a person signs.
-What happens once (a reboot, another try) is passed on as the person asking, and the machine decides.
-Each part gets a decision of its own, accepting machines and acting from the page first:
+What happens once (a reboot, another try) is passed on as the person asking, and the machine
+decides. Each part gets a decision of its own, accepting machines and acting from the page first:
 
 - **Acting from the page.** The page sends you to the machine's own page for one machine. For many
   (`follow`, `reboot`), your own machine has to be the one asking, so each machine goes on deciding

@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -34,7 +34,7 @@ const REACHED_AGAIN: Duration = Duration::from_secs(120);
 const RUNNING_MODEL: &str = "/run/system/etc/wrath/model.json";
 
 /// The running system's wrath, which serves the agent over SSH.
-const RUNNING_WRATH: &str = "/run/system/bin/wrath";
+pub const RUNNING_WRATH: &str = "/run/system/bin/wrath";
 
 /// A machine, reached through its wrath agent the first time something asks it.
 pub struct Remote {
@@ -43,6 +43,9 @@ pub struct Remote {
     /// Leaves out what copying and switching say as they go, as watching does, which says one
     /// line of its own.
     quiet: bool,
+    /// Nobody answers for this machine alone, as when many are asked at once: nothing asks for a
+    /// password or about a host key, and one that's off isn't waited for long.
+    unattended: bool,
     /// The stream to the machine's agent, once it's open.
     agent: RefCell<Option<Reached>>,
 }
@@ -154,8 +157,23 @@ impl Remote {
             name: name.to_owned(),
             way,
             quiet: false,
+            unattended: false,
             agent: RefCell::new(None),
         })
+    }
+
+    /// `name`, one of many asked at once: reached as [`Remote::new`] does, but asking nobody
+    /// anything on the way.
+    pub fn unattended(name: &str) -> Result<Self, String> {
+        let mut remote = Self::new(name)?.quietly();
+        remote.unattended = true;
+        if let Way::Ssh(ssh) = &mut remote.way {
+            let options = ["BatchMode=yes", "ConnectTimeout=5", "ServerAliveInterval=5"];
+            for option in options {
+                ssh.command.extend(["-o".to_owned(), option.to_owned()]);
+            }
+        }
+        Ok(remote)
     }
 
     /// `name`, reached only through starmole: a pending machine has no SSH to fall back on.
@@ -169,6 +187,7 @@ impl Remote {
             name: name.to_owned(),
             way: Way::Starmole(starmole),
             quiet: true,
+            unattended: false,
             agent: RefCell::new(None),
         })
     }
@@ -192,6 +211,12 @@ impl Remote {
 
     /// A new stream to the machine's agent, as the machine is reached.
     fn open(&self) -> Result<Reached, String> {
+        // What goes wrong with one of many is said in its own line.
+        let errors = if self.unattended {
+            Stdio::null()
+        } else {
+            Stdio::inherit()
+        };
         match &self.way {
             Way::Starmole(starmole) => {
                 let mut command = Command::new(&starmole[0]);
@@ -200,10 +225,11 @@ impl Remote {
                     "--stdio",
                     &format!("{}/wrath", self.name),
                 ]);
+                command.stderr(errors);
                 open_agent(command, &self.name, None)
             }
             Way::Ssh(ssh) => {
-                let sudo = ssh.sudo(&self.name)?;
+                let sudo = ssh.sudo(&self.name, self.unattended)?;
                 let (start, password) = match &sudo {
                     Sudo::Root => ("", None),
                     Sudo::NoPassword => ("sudo -n ", None),
@@ -212,6 +238,7 @@ impl Remote {
                 };
                 let mut command = ssh.command(&self.name);
                 command.arg(format!("{start}{RUNNING_WRATH} agent --front root"));
+                command.stderr(errors);
                 open_agent(command, &self.name, password)
             }
         }
@@ -319,6 +346,43 @@ impl Remote {
     pub fn quietly(mut self) -> Self {
         self.quiet = true;
         self
+    }
+
+    /// What the machine's `status --json` prints. One whose configuration can't be read prints it
+    /// and fails, which is as good.
+    pub fn status(&self) -> Result<Value, String> {
+        let mut printed = String::new();
+        let ended = {
+            let mut agent = self.agent()?;
+            agent.client.most = MOST_OF_A_KIND;
+            agent.client.call(&json!({ "verb": "status" }), |said| {
+                if let Said::Out(line) = said {
+                    printed += &line;
+                    printed.push('\n');
+                }
+            })?
+        };
+        match serde_json::from_str(&printed) {
+            Ok(status) => Ok(status),
+            Err(e) => {
+                self.ended("status", ended)?;
+                Err(format!("{}: its status can't be read: {e}", self.name))
+            }
+        }
+    }
+
+    /// Everything the services of the machine's modules say of themselves that this caller may
+    /// read, by kind: null when it may read none, or the machine's wrath knows none.
+    pub fn kinds(&self) -> Result<Value, String> {
+        let mut data = Value::Null;
+        let mut agent = self.agent()?;
+        agent.client.most = MOST_OF_A_KIND;
+        agent.client.call(&json!({ "verb": "get" }), |said| {
+            if let Said::Data(value) = said {
+                data = value;
+            }
+        })?;
+        Ok(data)
     }
 
     /// What the machine says of itself as `kind`, null when it says nothing. One that never stops
@@ -582,8 +646,9 @@ impl Ssh {
     }
 
     /// How root's agent starts on `name`, found out the first time: as the login when it's
-    /// root's, else through sudo, asking for its password when sudo wants one.
-    fn sudo(&self, name: &str) -> Result<Sudo, String> {
+    /// root's, else through sudo, asking for its password when sudo wants one, unless it's
+    /// `unattended`.
+    fn sudo(&self, name: &str, unattended: bool) -> Result<Sudo, String> {
         if let Some(sudo) = self.sudo.borrow().clone() {
             return Ok(sudo);
         }
@@ -600,6 +665,8 @@ impl Ssh {
             .is_ok_and(|o| o.status.success())
         {
             Sudo::NoPassword
+        } else if unattended {
+            return Err(format!("sudo on {name} asks for a password"));
         } else {
             let host = name.rsplit('@').next().unwrap_or(name);
             let password = read_password(&format!("sudo password on {host}: "))?;
@@ -678,6 +745,43 @@ fn say_how(how: &str) {
     }
 }
 
+/// How many machines are asked at once.
+const AT_ONCE: usize = 32;
+
+/// What `ask` says of each of `names`, in their order: many at once, each with `patience` to
+/// answer. One that's stuck is left behind, and ends with this command.
+pub fn ask_each<T: Send + 'static>(
+    names: &[String],
+    patience: Duration,
+    ask: fn(&str) -> Result<T, String>,
+) -> Vec<Result<T, String>> {
+    let next = AtomicUsize::new(0);
+    let asker = || {
+        let mut said = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(name) = names.get(at).cloned() else {
+                return said;
+            };
+            let (send, answer) = mpsc::channel();
+            std::thread::spawn(move || send.send(ask(&name)));
+            let late = |_| Err("it took too long".to_owned());
+            said.push((at, answer.recv_timeout(patience).unwrap_or_else(late)));
+        }
+    };
+    let mut said: Vec<_> = std::thread::scope(|scope| {
+        let askers: Vec<_> = (0..names.len().min(AT_ONCE))
+            .map(|_| scope.spawn(asker))
+            .collect();
+        askers
+            .into_iter()
+            .flat_map(|asker| asker.join().expect("asking doesn't panic"))
+            .collect()
+    });
+    said.sort_by_key(|(at, _)| *at);
+    said.into_iter().map(|(_, answer)| answer).collect()
+}
+
 /// The local starmole, as `WRATH_STARMOLE` says, or else `starmole`.
 pub fn starmole() -> Vec<String> {
     command_from("WRATH_STARMOLE", "starmole")
@@ -751,6 +855,8 @@ fn open_agent(mut command: Command, name: &str, password: Option<&str>) -> Resul
         opened: Some(opened),
         operations: false,
     };
+    // Nothing is known yet of who answers.
+    reached.client.most = MOST_OF_A_KIND;
     let mut protocol = None;
     let mut operations = false;
     let ended = reached.client.call(&json!({ "verb": "hello" }), |said| {
@@ -761,6 +867,7 @@ fn open_agent(mut command: Command, name: &str, password: Option<&str>) -> Resul
                 .is_some_and(|verbs| verbs.iter().any(|verb| verb == "operation"));
         }
     });
+    reached.client.most = u64::MAX;
     reached.operations = operations;
     match (ended, protocol) {
         (Ok(ended), Some(protocol)) if ended.exit == 0 && protocol == crate::agent::PROTOCOL => {
@@ -1231,6 +1338,7 @@ mod tests {
                 sudo: RefCell::new(None),
             }),
             quiet: true,
+            unattended: false,
             agent: RefCell::new(None),
         };
         remote.reach().unwrap();

@@ -2,14 +2,13 @@
 //! `updates.soak` do. They're asked over starmole, by the agent's `get:release`. With
 //! `updates.over`, each machine that waited takes it at a place of its own in that time.
 
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
 use super::soak::{Answers, Found, minutes};
 
-/// How long all of them together get to answer.
+/// How long each of them gets to answer.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// What a machine answered, or why it didn't.
@@ -17,25 +16,8 @@ pub(crate) type Answer = (String, Result<Answers, String>);
 
 /// Asks the machines `names`, all at once.
 pub(crate) fn ask(names: &[String]) -> Vec<Answer> {
-    let asked: Vec<_> = names
-        .iter()
-        .map(|name| {
-            let (send, said) = mpsc::channel();
-            let asks = name.clone();
-            // One that's stuck is left behind, and ends with this command.
-            std::thread::spawn(move || send.send(answer(&asks)));
-            (name.clone(), said)
-        })
-        .collect();
-    let ends = Instant::now() + PATIENCE;
-    asked
-        .into_iter()
-        .map(|(name, said)| {
-            let left = ends.saturating_duration_since(Instant::now());
-            let late = |_| Err("it took too long".to_owned());
-            (name, said.recv_timeout(left).unwrap_or_else(late))
-        })
-        .collect()
+    let said = crate::host::ask_each(names, PATIENCE, answer);
+    names.iter().cloned().zip(said).collect()
 }
 
 fn answer(name: &str) -> Result<Answers, String> {

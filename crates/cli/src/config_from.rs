@@ -19,6 +19,8 @@ pub enum ConfigFrom {
         url: String,
         rev: Option<String>,
         date: Option<String>,
+        /// The release that pins the commit, on a machine that follows releases.
+        release: Option<u64>,
     },
 }
 
@@ -77,6 +79,7 @@ pub fn fetch(url: &str) -> Result<PathBuf, String> {
         url: url.to_owned(),
         rev,
         date,
+        release: None,
     });
     Ok(config)
 }
@@ -208,7 +211,26 @@ impl ConfigFrom {
     pub fn to_json(&self) -> Value {
         match self {
             Self::Dir(dir) => json!({ "dir": dir }),
-            Self::Url { url, rev, date } => json!({ "url": url, "rev": rev, "date": date }),
+            Self::Url {
+                url,
+                rev,
+                date,
+                release,
+            } => {
+                let mut from = json!({ "url": url, "rev": rev, "date": date });
+                if let Some(release) = release {
+                    from["release"] = json!(release);
+                }
+                from
+            }
+        }
+    }
+
+    /// The release that pins it, when one does.
+    pub fn release(&self) -> Option<u64> {
+        match self {
+            Self::Url { release, .. } => *release,
+            Self::Dir(_) => None,
         }
     }
 
@@ -241,6 +263,7 @@ impl ConfigFrom {
                 url,
                 rev: text("rev"),
                 date: text("date"),
+                release: value["release"].as_u64(),
             }),
             (None, Some(dir)) => Some(Self::Dir(dir.into())),
             (None, None) => None,
@@ -252,7 +275,7 @@ impl std::fmt::Display for ConfigFrom {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Dir(dir) => write!(f, "{}", dir.display()),
-            Self::Url { url, rev, date } => {
+            Self::Url { url, rev, date, .. } => {
                 write!(f, "{url}")?;
                 if let Some(rev) = rev {
                     write!(f, " at {}", &rev[..rev.len().min(12)])?;
@@ -356,6 +379,7 @@ mod tests {
             url: "github:johnae/machines//framework".into(),
             rev: Some("0123456789abcdef0123".into()),
             date: Some("2026-11-16".into()),
+            release: Some(1042),
         };
         assert_eq!(ConfigFrom::from_json(&from.to_json()), Some(from.clone()));
         assert_eq!(ConfigFrom::from_arg(&from.to_arg()), Some(from.clone()));
@@ -414,6 +438,7 @@ mod tests {
             url: "github:you/machines//box".into(),
             rev: None,
             date: None,
+            release: None,
         };
         let said = none_in(etc, Some(&url));
         assert!(said.contains("from github:you/machines//box"), "{said}");

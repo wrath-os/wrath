@@ -833,9 +833,9 @@ pub(crate) fn full_effect(tier: Tier) -> Option<&'static str> {
 pub const JSON_FORMAT: u32 = 1;
 
 /// What `status --json` says about the machine whatever its configuration: the running
-/// generation, the one that boots next, a boot that failed, a system being tried, the running
-/// model's hash and how the last automatic upgrade went. `from` is where the generation that
-/// `of` picks came from.
+/// generation and the release it came with, the one that boots next, a boot that failed, a system
+/// being tried, the running model's hash, how the last automatic upgrade went and the units that
+/// failed. `from` is where the generation that `of` picks came from.
 fn machine_json(
     generations: &[Generation],
     of: fn(&[Generation]) -> Option<&Generation>,
@@ -843,6 +843,7 @@ fn machine_json(
     let serde_json::Value::Object(fields) = serde_json::json!({
         "format": JSON_FORMAT,
         "generation": running_of(generations).map(|g| g.number),
+        "release": running_of(generations).and_then(|g| g.from.as_ref()?.release()),
         "boots_next": boots_next(generations),
         "boot_failed": crate::boot_failed::get(Path::new("/"), generations).map(|f| f.to_json()),
         "from": of(generations).and_then(|g| g.from.as_ref()).map(ConfigFrom::to_json),
@@ -850,6 +851,7 @@ fn machine_json(
         "trying_boot": crate::boot_trial::state(Path::new("/"), generations).map(|t| t.to_json()),
         "running": here::running_model_hash(),
         "upgrade": crate::upgrade::last(Path::new("/")).map(|o| o.to_json()),
+        "failed_units": here::failed_units(),
     }) else {
         unreachable!("an object")
     };

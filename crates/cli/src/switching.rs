@@ -450,6 +450,22 @@ pub fn trying() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The units that failed, or `None` when systemd doesn't say.
+pub fn failed_units() -> Option<Vec<String>> {
+    let listed = Command::new("systemctl")
+        .args(["list-units", "--failed", "--no-pager", "--output=json"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let listed: serde_json::Value = serde_json::from_slice(&listed.stdout).ok()?;
+    let units = listed.as_array()?.iter();
+    Some(
+        units
+            .filter_map(|unit| unit["unit"].as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
 /// Makes the system being tried the current generation and the boot default. Returns its number.
 pub fn keep_trial() -> Result<u32, String> {
     if !trying() {

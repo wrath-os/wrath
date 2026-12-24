@@ -7,4 +7,4 @@ soak = "10s"
 run = "if grep -q broken /etc/hello; then echo the site is down; exit 1; fi"
 
 [agent]
-allow = [{ from = "tag:prod", verbs = ["get:release"] }]
+allow = [{ from = "tag:prod", verbs = ["status", "get:release"] }]

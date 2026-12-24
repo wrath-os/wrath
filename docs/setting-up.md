@@ -484,6 +484,34 @@ another machine.
 `--host NAME` reaches a machine through starmole when it can, and otherwise with `ssh NAME`. Set
 `WRATH_SSH` to give ssh options of your own, as `WRATH_SSH="ssh -F ~/lab/ssh_config"`.
 
+### Seeing how they all are
+
+`wrath machines` asks every machine in `machines.toml` at once:
+
+```console
+$ wrath -C . machines
+n1     node  release 1042  well
+n2     node  release 1041  release 1042 waits: test-1 has 40 minutes left
+n3     node  release 1041  not well: etcd.service failed
+gpu-1  gpu                 silent, last seen 3h ago
+
+cluster lab: well, 3 of 3 control planes up, n1 leads
+```
+
+It reaches them as `--host` does: through starmole when your machine is on the same network as
+they are, or else with SSH, as root or through a sudo that asks for no password. Without a
+`machines.toml` it asks the machines starmole knows. Through starmole, each decides what you may
+see:
+
+```toml
+# common.toml
+[agent]
+allow = [{ from = "group:admins", verbs = ["status", "get"] }]
+```
+
+`get` is what services say of themselves, which a cluster's line is made of. `--json` prints it all
+as data, each machine's `status --json` included.
+
 ## Upgrading from a repository
 
 Keep the configuration in a repository and say where machines running it upgrade from:

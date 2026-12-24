@@ -38,6 +38,7 @@ mod editor;
 mod environment;
 mod facts;
 mod fetch;
+mod fleet;
 mod generations;
 mod guard;
 mod hardware;
@@ -500,10 +501,14 @@ enum Command {
         #[command(subcommand)]
         command: cache::CacheCommand,
     },
-    /// The machines `machines.toml` lists, and the ones waiting to be
+    /// Say how each machine is and what it runs, or accept, reset and remove them
+    ///
+    /// On its own it asks every machine `machines.toml` lists, or without one those starmole knows,
+    /// all at once, and says how the clusters they make are.
+    #[command(args_conflicts_with_subcommands = true)]
     Machines {
         #[command(subcommand)]
-        command: MachinesCommand,
+        command: Option<MachinesCommand>,
     },
     /// Commands for working on wrath itself
     Dev {
@@ -1578,9 +1583,19 @@ fn run() -> ExitCode {
         }),
         // The machine signing in proves it with what it has, and needs no configuration.
         Command::Machines {
-            command: MachinesCommand::SignIn { prove: true, .. },
+            command: Some(MachinesCommand::SignIn { prove: true, .. }),
         } => sign_in::prove_here(),
-        Command::Machines { command } => config().and_then(|config| match command {
+        // Without a configuration, starmole says which machines there are.
+        Command::Machines { command: None } => {
+            let given = cli.config.is_some();
+            match config() {
+                Err(e) if given => Err(e),
+                config => fleet::show(config.ok().as_deref(), json),
+            }
+        }
+        Command::Machines {
+            command: Some(command),
+        } => config().and_then(|config| match command {
             MachinesCommand::Pending => machines::pending(&config, &tpm2),
             MachinesCommand::Accept { machine, name } => {
                 let roles: Vec<String> = all_roles(&config)?.into_iter().flatten().collect();

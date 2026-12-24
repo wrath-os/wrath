@@ -5,7 +5,7 @@
 //! then installs it.
 
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -20,21 +20,14 @@ const MACHINES: &str = "machines.toml";
 
 /// The start of the names starmole gives machines that joined with an enrolment invite made with
 /// `--prefix pending`.
-const PENDING: &str = "pending-";
+pub(crate) const PENDING: &str = "pending-";
 /// The tag an enrolment invite made with `--tags pending` gives each machine.
 const PENDING_TAG: &str = "pending";
 
 /// Lists the pending machines the local starmole knows, each with its hardware in a line and the
 /// machine in `machines.toml` it is: proved by its TPM, or only looking like it by its UUID.
 pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
-    let starmole = crate::host::starmole();
-    let status = wrath_build::process::output(
-        Command::new(&starmole[0])
-            .args(&starmole[1..])
-            .args(["status", "--json"]),
-        "`starmole status` failed",
-    )?;
-    let pending = pending_names(&String::from_utf8_lossy(&status))?;
+    let pending = pending_names(&known()?);
     if pending.is_empty() {
         println!(
             "no pending machines; a machine shows here once it joins with an invite made with \
@@ -43,9 +36,7 @@ pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     let listed = machine::all_listed(config);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
+    let now = now();
     for (name, seen) in pending {
         let seen = seen.map_or("never seen".to_owned(), |seen| {
             format!("seen {} ago", ago(now.saturating_sub(seen)))
@@ -399,9 +390,7 @@ pub fn listed_for(config: &Path, remote: &Remote, tpm2: Tpm2) -> Result<Option<S
 /// The machines `starmole status --json` lists as pending, each with when it was last seen: named
 /// `pending-` and with the tag `pending`, the way an enrolment invite makes them. A starmole
 /// before 0.3.4 says no tags, and then the name alone has to do.
-fn pending_names(status: &str) -> Result<Vec<(String, Option<u64>)>, String> {
-    let status: Value = serde_json::from_str(status)
-        .map_err(|e| format!("`starmole status --json` isn't JSON: {e}"))?;
+fn pending_names(status: &Value) -> Vec<(String, Option<u64>)> {
     let peers = status["peers"].as_array().into_iter().flatten();
     let mut pending: Vec<(String, Option<u64>)> = peers
         .filter_map(|peer| {
@@ -418,7 +407,20 @@ fn pending_names(status: &str) -> Result<Vec<(String, Option<u64>)>, String> {
         .collect();
     pending.sort();
     pending.dedup_by(|a, b| a.0 == b.0);
-    Ok(pending)
+    pending
+}
+
+/// What the local starmole says of the machines it knows: `status --json`.
+pub(crate) fn known() -> Result<Value, String> {
+    let starmole = crate::host::starmole();
+    let status = wrath_build::process::output(
+        Command::new(&starmole[0])
+            .args(&starmole[1..])
+            .args(["status", "--json"])
+            .stdin(Stdio::null()),
+        "`starmole status` failed",
+    )?;
+    serde_json::from_slice(&status).map_err(|e| format!("`starmole status --json` isn't JSON: {e}"))
 }
 
 /// The firmware UUID in a hardware inventory. Boards that leave it unset say all zeros or all
@@ -461,8 +463,15 @@ fn describe(hardware: &Value) -> String {
     words.join(" ")
 }
 
+/// The time, in seconds since 1970, as starmole says when it last saw a machine.
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// A duration in seconds, roughly, as a person says it.
-fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
@@ -531,13 +540,12 @@ mod tests {
             { "name": "pending-3f9a12bc04", "node": "3f", "last_seen": 20 },
         ]});
         assert_eq!(
-            pending_names(&status.to_string()),
-            Ok(vec![
+            pending_names(&status),
+            vec![
                 ("pending-0a1b2c3d4e".to_owned(), None),
                 ("pending-3f9a12bc04".to_owned(), Some(20)),
-            ])
+            ]
         );
-        assert!(pending_names("not json").is_err());
         // Where starmole says tags, a pending machine has the tag too.
         let status = json!({ "peers": [
             { "name": "pending-3f9a12bc04", "tags": ["pending"], "last_seen": 20 },
@@ -545,8 +553,8 @@ mod tests {
             { "name": "pending-0a1b2c3d4e", "tags": [], "last_seen": 20 },
         ]});
         assert_eq!(
-            pending_names(&status.to_string()),
-            Ok(vec![("pending-3f9a12bc04".to_owned(), Some(20))])
+            pending_names(&status),
+            vec![("pending-3f9a12bc04".to_owned(), Some(20))]
         );
     }
 

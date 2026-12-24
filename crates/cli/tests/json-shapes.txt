@@ -14,12 +14,14 @@ plan.model: string
 plan.tier: string
 status.boot_failed
 status.boots_next
+status.failed_units
 status.format
 status.from
 status.generation
 status.locked
 status.matches
 status.model
+status.release
 status.replaced_home_files
 status.running
 status.trying

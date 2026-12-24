@@ -468,7 +468,9 @@ wrath cache serve [OPTIONS] <CACHE>
 
 ## `wrath machines`
 
-The machines `machines.toml` lists, and the ones waiting to be
+Say how each machine is and what it runs, or accept, reset and remove them
+
+On its own it asks every machine `machines.toml` lists, or without one those starmole knows, all at once, and says how the clusters they make are.
 
 ```text
 wrath machines <COMMAND>

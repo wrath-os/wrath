@@ -199,7 +199,8 @@ With `[unlock]`, install enrolls the TPM, and the initrd can be unlocked over SS
 
 `wrath install --host NAME` installs another machine booted from a live system with the agent:
 the system is built where the command runs and sent with the machine's keys, decrypted there, and
-the live system lays out its disks (0070). A fleet's machines start pending: an installer joins
+the live system lays out its disks (0070). `wrath machines` on its own asks every machine how it is,
+with a line for each and one for each cluster (0074). A fleet's machines start pending: an installer joins
 starmole with an enrolment invite as `pending-ID`. `wrath machines pending` lists them with
 their hardware, `wrath machines accept pending-ID --as NAME --role ROLE` writes the machine's
 entry in `machines.toml` with its firmware UUID and the digest of its TPM's endorsement key, once
