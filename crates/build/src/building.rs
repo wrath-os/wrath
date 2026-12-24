@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use crate::chain::{self, Built, Package, Prepared, Sources};
 use crate::fixup;
+use crate::room::Room;
 use crate::sandbox::{self, Limits, Status, Step, View};
 use crate::seed;
 use crate::store::{Lab, StorePath, with_path};
@@ -535,17 +536,9 @@ pub(crate) fn build_some(
         .filter(|package| !built.paths.contains_key(&package.id))
         .collect();
     let loaded = chain::in_order(loaded, |id| built.paths.contains_key(id))?;
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let shared = Mutex::new((built, sources));
-    let packages = carry_on(loaded, slots(cores), |package, running| {
-        build_shared(
-            lab,
-            repository,
-            package,
-            &seed,
-            &shared,
-            cores / running.max(1),
-        )
+    let packages = carry_on(loaded, Room::here(), |package, jobs| {
+        build_shared(lab, repository, package, &seed, &shared, jobs)
     })?;
     let (built, _) = shared
         .into_inner()
@@ -723,16 +716,6 @@ fn levels(ordered: Vec<Package>) -> Result<Vec<Vec<Package>>, String> {
     Ok(levels)
 }
 
-/// How many packages build at once on a machine with `cores`: `WRATH_BUILDS` when it's set, or
-/// one for every eight cores. Each build is told to run as many jobs as it has cores to share.
-fn slots(cores: usize) -> usize {
-    std::env::var("WRATH_BUILDS")
-        .ok()
-        .and_then(|text| text.parse().ok())
-        .unwrap_or(cores / 8)
-        .max(1)
-}
-
 /// How often a build held back for memory is tried again.
 const MEMORY_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -852,14 +835,14 @@ pub(crate) fn unknown(wanted: &[&str], ids: &BTreeSet<String>) -> Result<(), Str
 }
 
 /// Builds `packages`, given in an order where each comes after what it needs, with `build`: each
-/// starts as soon as what it needs among them is built, up to `slots` at once and only one while
-/// programs wait for memory. `build` is told how many are running with it. One that fails doesn't
-/// stop the others: what doesn't need it is still built, so a run shows every failure at once, and
-/// what needs it is skipped. The error lists the failures, in the order given, and how many
-/// packages waited on them.
+/// starts as soon as what it needs among them is built and there's `room`, and only one runs while
+/// programs wait for memory. `build` is told how many jobs it has. One that fails doesn't stop
+/// the others: what doesn't need it is still built, so a run shows every failure at once, and what
+/// needs it is skipped. The error lists the failures, in the order given, and how many packages
+/// waited on them.
 fn carry_on(
     packages: Vec<Package>,
-    slots: usize,
+    room: Room,
     build: impl Fn(&Package, usize) -> Result<(), String> + Sync,
 ) -> Result<Vec<Package>, String> {
     let ids: BTreeSet<&str> = packages.iter().map(|package| package.id.as_str()).collect();
@@ -878,35 +861,48 @@ fn carry_on(
     let mut skipped = 0;
     std::thread::scope(|scope| {
         let (sender, results) = std::sync::mpsc::channel();
-        let mut running = 0;
+        // The builds that are running, each with how many jobs it has.
+        let mut running: BTreeMap<usize, usize> = BTreeMap::new();
         loop {
             let mut still = Vec::with_capacity(waiting.len());
+            let mut ready = waiting
+                .iter()
+                .filter(|&&index| needs[index].is_subset(&built))
+                .count();
             for index in waiting {
                 let package = &packages[index];
                 if needs[index].iter().any(|dep| broken.contains(dep)) {
                     broken.insert(package.id.clone());
                     skipped += 1;
-                } else if needs[index].is_subset(&built)
-                    && (running == 0 || running < slots && !short_of_memory())
-                {
-                    running += 1;
-                    let (sender, build) = (sender.clone(), &build);
-                    scope.spawn(move || {
-                        let _ = sender.send((index, build(package, running)));
-                    });
-                } else {
-                    still.push(index);
+                    continue;
                 }
+                let jobs = if needs[index].is_subset(&built) {
+                    let taken: Vec<usize> = running.values().copied().collect();
+                    room.jobs(&taken, ready)
+                        .filter(|_| taken.is_empty() || !short_of_memory())
+                } else {
+                    None
+                };
+                let Some(jobs) = jobs else {
+                    still.push(index);
+                    continue;
+                };
+                ready -= 1;
+                running.insert(index, jobs);
+                let (sender, build) = (sender.clone(), &build);
+                scope.spawn(move || {
+                    let _ = sender.send((index, build(package, jobs)));
+                });
             }
             waiting = still;
-            if running == 0 {
+            if running.is_empty() {
                 break;
             }
             // Now and then memory is looked at again, when it's what held a build back.
             let Ok((index, result)) = results.recv_timeout(MEMORY_POLL) else {
                 continue;
             };
-            running -= 1;
+            running.remove(&index);
             match result {
                 Ok(()) => {
                     built.insert(packages[index].id.clone());
@@ -1026,6 +1022,11 @@ mod tests {
         assert_eq!(found, ["ruby-4.0/lib/gems/bigdecimal/ext/mkmf.log"]);
     }
 
+    /// A machine with 32 cores and plenty of memory, for so many builds at once.
+    fn room(builds: usize) -> Room {
+        Room::new(32, 124 << 30, Some(builds))
+    }
+
     /// Packages `zlib`, `curl` (needing zlib), `jq` and `git` (needing curl), in that order.
     fn chain_of_four(dir: &Path) -> Vec<Package> {
         fs::create_dir_all(dir.join("recipes")).unwrap();
@@ -1077,7 +1078,7 @@ mod tests {
     fn a_failed_package_stops_only_what_needs_it() {
         let dir = tempfile::tempdir().unwrap();
         let tried = Mutex::new(Vec::new());
-        let error = carry_on(chain_of_four(dir.path()), 1, |package, _| {
+        let error = carry_on(chain_of_four(dir.path()), room(1), |package, _| {
             tried.lock().unwrap().push(package.id.clone());
             match package.id.as_str() {
                 "zlib" => Err("`zlib` failed".to_owned()),
@@ -1103,11 +1104,11 @@ mod tests {
         };
         for slots in [1, 4] {
             let packages = || chain_of_four(dir.path());
-            let error = carry_on(packages(), slots, failing(&["jq", "git"])).unwrap_err();
+            let error = carry_on(packages(), room(slots), failing(&["jq", "git"])).unwrap_err();
             assert_eq!(error, "2 failed:\n`jq` failed\n`git` failed");
-            let error = carry_on(packages(), slots, failing(&["git"])).unwrap_err();
+            let error = carry_on(packages(), room(slots), failing(&["git"])).unwrap_err();
             assert_eq!(error, "`git` failed");
-            let built = carry_on(packages(), slots, failing(&[])).unwrap();
+            let built = carry_on(packages(), room(slots), failing(&[])).unwrap();
             assert_eq!(built.len(), 4);
         }
     }
@@ -1115,12 +1116,14 @@ mod tests {
     #[test]
     fn packages_failing_for_one_reason_say_it_once() {
         let dir = tempfile::tempdir().unwrap();
-        let error = carry_on(chain_of_four(dir.path()), 1, |package, _| {
-            match package.id.as_str() {
+        let error = carry_on(
+            chain_of_four(dir.path()),
+            room(1),
+            |package, _| match package.id.as_str() {
                 "zlib" | "jq" => Err("no seed".to_owned()),
                 _ => Ok(()),
-            }
-        })
+            },
+        )
         .unwrap_err();
         assert_eq!(
             error,
@@ -1134,12 +1137,10 @@ mod tests {
     fn a_package_starts_once_what_it_needs_is_built_beside_others() {
         let dir = tempfile::tempdir().unwrap();
         let events = Mutex::new(Vec::new());
-        let most = Mutex::new(0);
-        let built = carry_on(chain_of_four(dir.path()), 4, |package, running| {
+        let jobs_of = Mutex::new(BTreeMap::new());
+        let built = carry_on(chain_of_four(dir.path()), room(4), |package, jobs| {
             events.lock().unwrap().push(format!("start {}", package.id));
-            let mut most = most.lock().unwrap();
-            *most = (*most).max(running);
-            drop(most);
+            jobs_of.lock().unwrap().insert(package.id.clone(), jobs);
             std::thread::sleep(std::time::Duration::from_millis(50));
             events.lock().unwrap().push(format!("end {}", package.id));
             Ok(())
@@ -1155,7 +1156,9 @@ mod tests {
                 "{events:?}"
             );
         }
-        assert!(most.into_inner().unwrap() >= 2, "{events:?}");
+        // zlib and jq start together and share the cores.
+        let jobs_of = jobs_of.into_inner().unwrap();
+        assert_eq!((jobs_of["zlib"], jobs_of["jq"]), (16, 16));
     }
 
     #[test]

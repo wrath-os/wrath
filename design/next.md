@@ -224,8 +224,8 @@ they still want, most asked first:
 
 - **A binary cache** (all four). Unchanged, and now the thing between this and anyone else's
   machine. The keys it needs are in place.
-- **Scheduling.** A fixed number of builds with a fixed `NPROC` each; no jobserver, no memory or
-  pressure gating, no longest path first (section 2's recommendation, not built).
+- **Scheduling.** Builds share the machine by its cores and its memory, 2 GiB a job, and none start while
+  programs wait for memory. Still no jobserver and no longest path first (section 2).
 - **`replaces` and the other escape hatches** (section 6 and 7). Patching openssl for everything
   still means forking grapes.
 - **Variants are copy-paste.** gtk4-gir repeats gtk4's recipe to flip one option and builds GTK

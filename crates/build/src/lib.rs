@@ -25,6 +25,7 @@ pub mod progress;
 pub mod records;
 pub mod repro;
 pub mod requires;
+pub(crate) mod room;
 pub mod running;
 pub mod runpath;
 #[expect(
