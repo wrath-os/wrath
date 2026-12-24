@@ -993,10 +993,13 @@ fn run() -> ExitCode {
                 | Command::Status { .. }
                 | Command::History { .. }
                 | Command::Search { .. }
+                | Command::Machines { command: None }
                 | Command::Update { list: true, .. }
         )
     {
-        style::error("--json works with plan, status, history, search and update --list so far");
+        style::error(
+            "--json works with plan, status, history, search, machines and update --list so far",
+        );
         return ExitCode::FAILURE;
     }
     let root = find_root(cli.root, std::env::var_os("WRATH_ROOT").map(PathBuf::from));
