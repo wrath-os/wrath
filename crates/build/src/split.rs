@@ -8,12 +8,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Component, Path, PathBuf};
 
 use memchr::memmem;
 
-use crate::fixup::{files_under, path_byte};
+use crate::contents::{self, Edit};
+use crate::fixup::{files_under, path_byte, replace_contents};
 use crate::store::{Lab, StorePath, with_path};
 
 const HASH_LENGTH: usize = 40;
@@ -117,7 +118,7 @@ fn class_of(relative: &str, file: &Path) -> Result<Class, String> {
     {
         return Ok(class);
     }
-    let bytes = fs::read(file).map_err(with_path(file))?;
+    let bytes = contents::of(file)?;
     let script = !bytes.starts_with(ELF_MAGIC)
         && [&b"GNU ld script"[..], b"GROUP (", b"INPUT ("]
             .iter()
@@ -168,11 +169,17 @@ impl Plan {
     }
 }
 
-/// Points every reference at the output holding what it names, with `wanted` saying which output
-/// the rest of a reference after the package means.
-fn rewrite_with(bytes: &mut [u8], plan: &Plan, wanted: impl Fn(&str) -> Class) {
-    let found: Vec<usize> = memmem::find_iter(bytes, STORE).collect();
-    for at in found {
+/// The edits that point every reference at the output holding what it names, with `wanted` saying
+/// which output the rest of a reference after the package means.
+fn retargeted(bytes: &[u8], plan: &Plan, wanted: impl Fn(&str) -> Class) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    let mut point = |at: usize, to: &str| {
+        edits.push(Edit {
+            at,
+            bytes: to.into(),
+        });
+    };
+    for at in memmem::find_iter(bytes, STORE) {
         let start = at + STORE.len();
         // The entry: its hash, and the name after it when it has one.
         let length = bytes[start..]
@@ -196,7 +203,7 @@ fn rewrite_with(bytes: &mut [u8], plan: &Plan, wanted: impl Fn(&str) -> Class) {
         if let Some(output) = plan.output(hash, wanted(rest))
             && output.hash().len() == length
         {
-            bytes[start..start + length].copy_from_slice(output.hash().as_bytes());
+            point(start, output.hash());
             continue;
         }
         // A package's own path cut apart, whose hash alone points it at an output.
@@ -204,10 +211,11 @@ fn rewrite_with(bytes: &mut [u8], plan: &Plan, wanted: impl Fn(&str) -> Class) {
             if let Some((_, rest)) = crate::content::uncut(&bytes[start..], package)
                 && let Some(output) = plan.output(package, wanted(&rest))
             {
-                bytes[start..start + HASH_LENGTH].copy_from_slice(output.digest().as_bytes());
+                point(start, output.digest());
             }
         }
     }
+    edits
 }
 
 /// `target` of a relative link at `relative`, resolved within the package, or `None` if it leaves.
@@ -429,7 +437,8 @@ impl Placement {
         let from = self.class[relative];
         if target.is_absolute() {
             let mut bytes = target.to_string_lossy().into_owned().into_bytes();
-            rewrite_with(&mut bytes, plan, |rest| self.wanted(from, rest));
+            let edits = retargeted(&bytes, plan, |rest| self.wanted(from, rest));
+            contents::apply(&mut bytes, &edits);
             return PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
         }
         let Some(resolved) = resolve(relative, target) else {
@@ -491,7 +500,7 @@ pub fn split_package(
                 names.insert(format!("/{resolved}"));
             }
         } else if meta.is_file() {
-            own_references(&fs::read(file).map_err(with_path(file))?, own, &mut names);
+            own_references(&contents::of(file)?, own, &mut names);
         }
         if !names.is_empty() {
             references.insert(relative.clone(), names);
@@ -544,27 +553,21 @@ pub fn split_package(
             symlink(new, &destination).map_err(with_path(&destination))?;
             continue;
         }
-        let mut bytes = fs::read(file).map_err(with_path(file))?;
-        rewrite_with(&mut bytes, &plan, |rest| placement.wanted(class, rest));
+        let edits = retargeted(&contents::of(file)?, &plan, |rest| {
+            placement.wanted(class, rest)
+        });
+        if output != package {
+            place(&destination)?;
+            crate::whole::draft::copy(file, &destination).map_err(with_path(&destination))?;
+            fs::remove_file(file).map_err(with_path(file))?;
+        }
+        contents::edit(&destination, &edits)?;
         if relative.ends_with(".pc") {
-            bytes = pc_dirs(&bytes, |class| {
+            let bytes = fs::read(&destination).map_err(with_path(&destination))?;
+            let bytes = pc_dirs(&bytes, |class| {
                 plan.output(own, class).map(StorePath::inside)
             });
-        }
-        if output == package {
-            fs::set_permissions(
-                file,
-                fs::Permissions::from_mode(meta.permissions().mode() | 0o200),
-            )
-            .map_err(with_path(file))?;
-            crate::whole::draft::write(file, &bytes).map_err(with_path(file))?;
-            fs::set_permissions(file, meta.permissions()).map_err(with_path(file))?;
-        } else {
-            fs::remove_file(file).map_err(with_path(file))?;
-            place(&destination)?;
-            crate::whole::draft::write(&destination, &bytes).map_err(with_path(&destination))?;
-            fs::set_permissions(&destination, meta.permissions())
-                .map_err(with_path(&destination))?;
+            replace_contents(&destination, &bytes)?;
         }
     }
 

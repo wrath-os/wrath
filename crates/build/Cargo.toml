@@ -15,6 +15,7 @@ wrath-starlark.workspace = true
 base64 = "0.22"
 libc = "0.2"
 memchr = "2"
+memmap2 = "0.9"
 rustix = { version = "1.1", features = ["fs", "process", "termios", "thread"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde.workspace = true

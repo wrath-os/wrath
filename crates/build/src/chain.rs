@@ -4187,7 +4187,7 @@ fn scan(
                 found,
             );
         } else {
-            let bytes = fs::read(&path).map_err(with_path(&path))?;
+            let bytes = crate::contents::of(&path)?;
             note(&bytes, finder, relative, found);
         }
     }

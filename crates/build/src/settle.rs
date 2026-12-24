@@ -20,7 +20,10 @@ use crate::store::{Lab, StorePath, with_path};
 /// A digest of this module's code, which changes whenever what it does to a package might.
 pub(crate) fn rules() -> &'static str {
     static RULES: OnceLock<String> = OnceLock::new();
-    RULES.get_or_init(|| crate::store::hex(&Sha256::digest(include_str!("settle.rs"))))
+    RULES.get_or_init(|| {
+        let digest = crate::store::hex(&Sha256::digest(include_str!("settle.rs")));
+        crate::unchanged::before(digest)
+    })
 }
 
 /// Where a package keeps the store paths of its `runtime_deps`.
@@ -84,7 +87,7 @@ pub(crate) fn linked_by_path(dir: &Path) -> Result<Option<(PathBuf, String)>, St
         if !is_elf {
             continue;
         }
-        let bytes = fs::read(&file).map_err(with_path(&file))?;
+        let bytes = crate::contents::of(&file)?;
         let Some((needed, _)) = runpath::needed_and_run_path(&bytes) else {
             continue;
         };

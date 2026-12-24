@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use crate::chain::{
     Built, Package, Prepared, content_addressed, logs_dir, references_of, remember_outputs,
 };
+use crate::contents;
 use crate::runpath;
 use crate::split;
 use crate::store::{HASH_LENGTH, Lab, STORE_DIR, StorePath, with_path};
@@ -111,7 +112,7 @@ pub(crate) fn fix_shebang(
     seed: &str,
     leaks: &mut Leaks,
 ) -> Result<bool, String> {
-    let bytes = fs::read(file).map_err(with_path(file))?;
+    let bytes = contents::of(file)?;
     if !bytes.starts_with(b"#!") {
         return Ok(false);
     }
@@ -252,8 +253,8 @@ pub(crate) fn fix_up(
             fixups.shebangs += 1;
         }
         if let Some(wrapper) = wrapper {
-            let bytes = fs::read(&file).map_err(with_path(&file))?;
-            if let Some(bytes) = without_build_tool(&bytes, &wrapper.inside()) {
+            let without = without_build_tool(&contents::of(&file)?, &wrapper.inside());
+            if let Some(bytes) = without {
                 replace_contents(&file, &bytes)?;
                 fixups.build_tool += 1;
             }
@@ -264,7 +265,7 @@ pub(crate) fn fix_up(
         &prepared.out.temporary(),
         &out,
         &files_under(&out)?,
-        replace_contents,
+        contents::edit,
     )?;
     Ok(())
 }
@@ -279,6 +280,7 @@ pub fn rules() -> &'static str {
             include_str!("runpath.rs"),
             include_str!("split.rs"),
             include_str!("content.rs"),
+            include_str!("contents.rs"),
             include_str!("settle.rs"),
         ];
         let mut hasher = Sha256::new();
@@ -286,7 +288,7 @@ pub fn rules() -> &'static str {
             hasher.update((text.len() as u64).to_le_bytes());
             hasher.update(text.as_bytes());
         }
-        crate::store::hex(&hasher.finalize())
+        crate::unchanged::before(crate::store::hex(&hasher.finalize()))
     })
 }
 

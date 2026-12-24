@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use memchr::memmem;
 
+use crate::contents::{self, Edit};
 use crate::store::{Lab, StorePath, with_path};
 
 const DT_NEEDED: u64 = 1;
@@ -151,9 +152,9 @@ fn keep<'a>(
         .collect()
 }
 
-/// The new contents, if the run path gets shorter. An old-style run path is also where the
-/// libraries the file loads look, and the ones they load in turn, so a directory stays when it
-/// holds a library anything along the way needs or names. Every library in the package's own
+/// The run path to write over the old one, if it gets shorter. An old-style run path is also where
+/// the libraries the file loads look, and the ones they load in turn, so a directory stays when
+/// it holds a library anything along the way needs or names. Every library in the package's own
 /// directories counts as loaded, since a program can load one by a name it reads at run time, as
 /// Firefox does its own. `$ORIGIN` is `origin`, the file's own directory, and `loads` says what a
 /// library in a directory needs and names.
@@ -163,7 +164,7 @@ fn shrink(
     origin: &str,
     provides: &mut impl FnMut(&str) -> BTreeSet<String>,
     loads: &mut impl FnMut(&str, &str) -> BTreeSet<String>,
-) -> Option<(Vec<u8>, Shrunk)> {
+) -> Option<(Edit, Shrunk)> {
     let dynamic = parse(bytes)?;
     let mut wanted = named_libraries(bytes);
     wanted.extend(dynamic.needed.iter().cloned());
@@ -193,17 +194,18 @@ fn shrink(
     if kept.len() == before {
         return None;
     }
-    let new = kept.join(":");
-    let mut out = bytes.to_vec();
-    let slot = &mut out[dynamic.runpath_at..dynamic.runpath_at + dynamic.runpath.len()];
-    slot.fill(0);
-    slot[..new.len()].copy_from_slice(new.as_bytes());
+    let mut new = kept.join(":").into_bytes();
+    new.resize(dynamic.runpath.len(), 0);
+    let edit = Edit {
+        at: dynamic.runpath_at,
+        bytes: new,
+    };
     let shrunk = Shrunk {
         files: 1,
         entries_before: before,
         entries_after: kept.len(),
     };
-    Some((out, shrunk))
+    Some((edit, shrunk))
 }
 
 /// The libraries an ELF file needs, with its run path.
@@ -251,7 +253,7 @@ fn libraries_in(dir: Option<PathBuf>) -> BTreeSet<String> {
 
 /// The libraries the library `name` in `dir` needs and names.
 fn loaded_by(dir: Option<PathBuf>, name: &str) -> BTreeSet<String> {
-    let Some(Ok(bytes)) = dir.map(|dir| fs::read(dir.join(name))) else {
+    let Some(Ok(bytes)) = dir.map(|dir| contents::of(&dir.join(name))) else {
         return BTreeSet::new();
     };
     let mut names = named_libraries(&bytes);
@@ -265,12 +267,12 @@ fn loaded_by(dir: Option<PathBuf>, name: &str) -> BTreeSet<String> {
 
 /// Shrinks the run path of every ELF file in `files`, which all belong to `out`, the package as
 /// its files name it, and are under `root` on the host.
-pub fn shrink_files(
+pub(crate) fn shrink_files(
     lab: &Lab,
     out: &StorePath,
     root: &Path,
     files: &[PathBuf],
-    write: impl Fn(&Path, &[u8]) -> Result<(), String>,
+    write: impl Fn(&Path, &[Edit]) -> Result<(), String>,
 ) -> Result<Shrunk, String> {
     let own = format!("{}/", out.inside());
     let mut cache = BTreeMap::new();
@@ -293,7 +295,7 @@ pub fn shrink_files(
         if !meta.is_file() {
             continue;
         }
-        let bytes = fs::read(file).map_err(with_path(file))?;
+        let bytes = contents::of(file)?;
         let parent = file.parent().and_then(|dir| dir.strip_prefix(root).ok());
         let origin = match parent {
             Some(dir) if !dir.as_os_str().is_empty() => {
@@ -301,8 +303,10 @@ pub fn shrink_files(
             }
             _ => out.inside(),
         };
-        if let Some((new, shrunk)) = shrink(&bytes, &own, &origin, &mut provides, &mut loads) {
-            write(file, &new)?;
+        let shorter = shrink(&bytes, &own, &origin, &mut provides, &mut loads);
+        drop(bytes);
+        if let Some((edit, shrunk)) = shorter {
+            write(file, &[edit])?;
             total.add(shrunk);
         }
     }
@@ -388,6 +392,12 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
+    fn edited(bytes: &[u8], edits: &[Edit]) -> Vec<u8> {
+        let mut bytes = bytes.to_vec();
+        contents::apply(&mut bytes, edits);
+        bytes
+    }
+
     fn runpath_of(bytes: &[u8], at: usize) -> String {
         string_at(bytes, at).unwrap()
     }
@@ -405,11 +415,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runpath_of(&new, at),
+            runpath_of(&edited(&bytes, &[new]), at),
             "/wrath/store/a/lib:/wrath/store/b/lib"
         );
         assert_eq!((shrunk.entries_before, shrunk.entries_after), (3, 2));
-        assert_eq!(new.len(), bytes.len());
     }
 
     #[test]
@@ -425,7 +434,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runpath_of(&new, at),
+            runpath_of(&edited(&bytes, &[new]), at),
             "/wrath/store/a/lib:/wrath/store/b/lib"
         );
         // A new-style one is the file's alone.
@@ -438,7 +447,10 @@ mod tests {
             &mut loads,
         )
         .unwrap();
-        assert_eq!(runpath_of(&new, at), "/wrath/store/a/lib");
+        assert_eq!(
+            runpath_of(&edited(&bytes, &[new]), at),
+            "/wrath/store/a/lib"
+        );
     }
 
     #[test]
@@ -454,7 +466,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runpath_of(&new, at),
+            runpath_of(&edited(&bytes, &[new]), at),
             "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib"
         );
     }
@@ -472,7 +484,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runpath_of(&new, at),
+            runpath_of(&edited(&bytes, &[new]), at),
             "$ORIGIN:/wrath/store/a/lib:/wrath/store/b/lib"
         );
     }
@@ -502,8 +514,8 @@ mod tests {
             &StorePath::from_hash("self"),
             &root,
             &[app.join("app")],
-            |_, bytes| {
-                written.borrow_mut().push(bytes.to_vec());
+            |_, edits| {
+                written.borrow_mut().push(edited(&program, edits));
                 Ok(())
             },
         )
@@ -526,7 +538,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runpath_of(&new, at),
+            runpath_of(&edited(&bytes, &[new]), at),
             "$ORIGIN/../lib:/wrath/store/self/lib/private"
         );
     }
@@ -557,7 +569,7 @@ mod tests {
             &mut loads,
         )
         .unwrap();
-        assert_eq!(runpath_of(&new, at), "");
+        assert_eq!(runpath_of(&edited(&bytes, &[new]), at), "");
     }
 
     #[test]

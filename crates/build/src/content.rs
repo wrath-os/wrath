@@ -16,7 +16,8 @@ use memchr::memmem;
 use sha2::{Digest, Sha256};
 
 use crate::chain;
-use crate::fixup::{files_under, path_byte, replace_contents};
+use crate::contents::{self, Contents, Edit};
+use crate::fixup::{files_under, path_byte};
 use crate::store::{HASH_LENGTH, Lab, StorePath, hex, with_path};
 
 /// Replaces every `from` with `to`, and returns where they were.
@@ -33,16 +34,52 @@ fn digest_of(path: &str) -> Option<&str> {
     path.get(..HASH_LENGTH).filter(|_| path.len() > HASH_LENGTH)
 }
 
-/// Replaces every `own` with `new`, then every hash of `own` left, where a compiler cut the name
-/// after it apart: the name is the same in both, so the hash alone is what changes. Returns
-/// where each was.
-fn replace_own(bytes: &mut [u8], own: &str, new: &str) -> (Vec<usize>, Vec<usize>) {
-    let whole = replace(bytes, own.as_bytes(), new.as_bytes());
-    let bare = match (digest_of(own), digest_of(new)) {
-        (Some(from), Some(to)) => replace(bytes, from.as_bytes(), to.as_bytes()),
-        _ => Vec::new(),
-    };
-    (whole, bare)
+/// The edits that make `new` of every `own` in `bytes`, and of every hash of `own` left, where a
+/// compiler cut the name after it apart: the name is the same in both, so the hash alone is what
+/// changes.
+fn renames(bytes: &[u8], own: &str, new: &str) -> Vec<Edit> {
+    let (whole, cut) = occurrences(bytes, own);
+    assert_eq!(own.len(), new.len(), "a path is renamed in place");
+    let digest = digest_of(new).unwrap_or_default();
+    let whole = whole.into_iter().map(|at| (at, new));
+    let cut = cut.into_iter().map(|at| (at, digest));
+    whole
+        .chain(cut)
+        .map(|(at, to)| Edit {
+            at,
+            bytes: to.into(),
+        })
+        .collect()
+}
+
+/// Hashes `bytes` with every `own` in it, and every hash of `own` cut apart, as zeros, and where
+/// they were.
+fn hash_masked(hasher: &mut Sha256, bytes: &[u8], own: &str) {
+    let (whole, cut) = occurrences(bytes, own);
+    let mut masked: Vec<(usize, usize)> = whole.iter().map(|&at| (at, own.len())).collect();
+    masked.extend(cut.iter().map(|&at| (at, HASH_LENGTH)));
+    masked.sort_unstable();
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    let mut done = 0;
+    for (at, length) in masked {
+        let (start, end) = (at.max(done), done.max(at + length));
+        hasher.update(&bytes[done..start]);
+        hasher.update(vec![b'0'; end - start]);
+        done = end;
+    }
+    hasher.update(&bytes[done..]);
+    add(hasher, &offsets(&whole));
+    // Only where there are any, so a package without them keeps its address.
+    if !cut.is_empty() {
+        add(hasher, b"cut");
+        add(hasher, &offsets(&cut));
+    }
+}
+
+/// Hashes `bytes` after their length, so where one part ends and the next starts counts.
+fn add(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
 }
 
 /// The places a package's own path was masked. Without them in the hash, a file holding the path
@@ -83,37 +120,28 @@ fn content_hash(root: &Path, own: &str) -> Result<StorePath, String> {
     let zeros = "0".repeat(own.len());
     let name = own.get(HASH_LENGTH + 1..);
     let mut hasher = Sha256::new();
-    let mut add = |bytes: &[u8]| {
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    };
-    add(name.unwrap_or_default().as_bytes());
+    add(&mut hasher, name.unwrap_or_default().as_bytes());
     for file in sorted_entries(root)? {
         let mut name = relative(root, &file)?.into_bytes();
         let in_name = replace(&mut name, own.as_bytes(), zeros.as_bytes());
-        add(&name);
-        add(&offsets(&in_name));
+        add(&mut hasher, &name);
+        add(&mut hasher, &offsets(&in_name));
         let meta = fs::symlink_metadata(&file).map_err(with_path(&file))?;
-        let (kind, mut bytes): (&[u8], Vec<u8>) = if meta.is_symlink() {
+        let (kind, bytes): (&[u8], Contents) = if meta.is_symlink() {
             let target = fs::read_link(&file).map_err(with_path(&file))?;
-            (b"link", target.to_string_lossy().into_owned().into_bytes())
+            let target = target.to_string_lossy().into_owned().into_bytes();
+            (b"link", Contents::Read(target))
         } else if meta.is_dir() {
-            (b"dir", Vec::new())
+            (b"dir", Contents::Read(Vec::new()))
         } else {
-            (b"file", fs::read(&file).map_err(with_path(&file))?)
+            (b"file", contents::of(&file)?)
         };
         if !meta.is_symlink() {
-            add(&(meta.permissions().mode() & 0o777).to_le_bytes());
+            let mode = meta.permissions().mode() & 0o777;
+            add(&mut hasher, &mode.to_le_bytes());
         }
-        let (in_file, cut) = replace_own(&mut bytes, own, &zeros);
-        add(kind);
-        add(&bytes);
-        add(&offsets(&in_file));
-        // Only where there are any, so a package without them keeps its address.
-        if !cut.is_empty() {
-            add(b"cut");
-            add(&offsets(&cut));
-        }
+        add(&mut hasher, kind);
+        hash_masked(&mut hasher, &bytes, own);
     }
     let address = StorePath::from_hash(&hex(&hasher.finalize())[..HASH_LENGTH]);
     Ok(match name {
@@ -181,7 +209,7 @@ pub(crate) fn cut_paths(bytes: &[u8], own: &str) -> Vec<String> {
 pub fn cut_names(root: &Path, own: &str) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     for file in regular_files(root)? {
-        let bytes = fs::read(&file).map_err(with_path(&file))?;
+        let bytes = contents::of(&file)?;
         let (_, cut) = occurrences(&bytes, own);
         if cut.iter().any(|&at| uncut(&bytes[at..], own).is_none()) {
             found.push(file);
@@ -199,7 +227,7 @@ pub fn split_pieces(root: &Path, own: &str) -> Result<Vec<PathBuf>, String> {
     let windows: Vec<&[u8]> = digest.windows(8).collect();
     let mut found = Vec::new();
     for file in regular_files(root)? {
-        let bytes = fs::read(&file).map_err(with_path(&file))?;
+        let bytes = contents::of(&file)?;
         let (whole, cut) = occurrences(&bytes, own);
         let inside = |at: usize| {
             whole
@@ -229,7 +257,7 @@ pub fn packed_mentions(root: &Path, own: &str) -> Result<Vec<PathBuf>, String> {
         if Packing::of(&magic[..read]).is_none() {
             continue;
         }
-        let bytes = fs::read(&file).map_err(with_path(&file))?;
+        let bytes = contents::of(&file)?;
         if unpacked(&bytes).is_some_and(|text| memmem::find(&text, digest).is_some()) {
             found.push(file);
         }
@@ -307,17 +335,17 @@ pub(crate) fn rewrite_contents(root: &Path, own: &str, new: &str) -> Result<(), 
         if meta.is_symlink() {
             let target = fs::read_link(&file).map_err(with_path(&file))?;
             let mut text = target.to_string_lossy().into_owned().into_bytes();
-            if replace_own(&mut text, own, new) != (Vec::new(), Vec::new()) {
-                fs::remove_file(&file).map_err(with_path(&file))?;
-                symlink(String::from_utf8_lossy(&text).as_ref(), &file)
-                    .map_err(with_path(&file))?;
+            let edits = renames(&text, own, new);
+            if edits.is_empty() {
+                continue;
             }
+            contents::apply(&mut text, &edits);
+            fs::remove_file(&file).map_err(with_path(&file))?;
+            symlink(String::from_utf8_lossy(&text).as_ref(), &file).map_err(with_path(&file))?;
             continue;
         }
-        let mut bytes = fs::read(&file).map_err(with_path(&file))?;
-        if replace_own(&mut bytes, own, new) != (Vec::new(), Vec::new()) {
-            replace_contents(&file, &bytes)?;
-        }
+        let edits = renames(&contents::of(&file)?, own, new);
+        contents::edit(&file, &edits)?;
     }
     Ok(())
 }
