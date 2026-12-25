@@ -2,6 +2,7 @@
 //! where it builds: the store and its records, which are the tool's (0036).
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -143,6 +144,19 @@ pub fn work() -> PathBuf {
     PLACES
         .get()
         .map_or_else(|| PathBuf::from("build/work"), |places| places.work.clone())
+}
+
+/// What makes `tar`, archiving the directory `config` as `.`, leave out where this command builds.
+pub fn without_work(config: &Path) -> Option<OsString> {
+    leaving_out(&work(), config)
+}
+
+fn leaving_out(work: &Path, config: &Path) -> Option<OsString> {
+    let (work, config) = (work.canonicalize().ok()?, config.canonicalize().ok()?);
+    let inside = work.strip_prefix(config).ok()?;
+    let mut exclude = OsString::from("--exclude=./");
+    exclude.push(inside);
+    Some(exclude)
 }
 
 /// Where grapes comes from for one command.
@@ -664,6 +678,25 @@ mod tests {
         assert_eq!(in_store(here), here);
         assert_eq!(machine_work(Path::new("/home/me/wrath")), None);
         assert!(machine_work(Path::new("/wrath/store/x-wrath/share/wrath")).is_some());
+    }
+
+    #[test]
+    fn tar_leaves_out_the_store_beside_a_configuration_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let work = config.join("build/work");
+        fs::create_dir_all(work.join("store")).unwrap();
+        fs::write(config.join("build/notes"), "").unwrap();
+        let listed = std::process::Command::new("sh")
+            .args(["-c", r#"tar "$1" -cf - -C "$2" . | tar -t | sort"#, "sh"])
+            .arg(leaving_out(&work, &config).unwrap())
+            .arg(&config)
+            .output()
+            .unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        assert_eq!(listed, "./\n./build/\n./build/notes\n");
+        assert_eq!(leaving_out(&work, &dir.path().join("elsewhere")), None);
+        assert_eq!(leaving_out(dir.path(), &config), None);
     }
 
     #[test]

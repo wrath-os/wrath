@@ -1116,11 +1116,14 @@ pub fn install(
     Ok(ExitCode::SUCCESS)
 }
 
-/// The configuration at `config` as a compressed archive, without what version control keeps.
+/// The configuration at `config` as a compressed archive, without what version control keeps or
+/// this command's own store, which is beside it when wrath runs there.
 fn pack_config(config: &Path) -> Result<Vec<u8>, String> {
     process::output(
         Command::new("tar")
-            .args(["--exclude=./.jj", "--exclude=./.git", "-czf", "-", "-C"])
+            .args(["--exclude=./.jj", "--exclude=./.git"])
+            .args(crate::places::without_work(config))
+            .args(["-czf", "-", "-C"])
             .arg(config)
             .arg("."),
         &format!("cannot pack {}", config.display()),

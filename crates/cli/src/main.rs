@@ -2038,6 +2038,23 @@ fn with_hardware(
     }
 }
 
+/// Copies the configuration at `config` to the directory `copy`, without the store this command may
+/// have in it.
+fn copy_config(config: &Path, copy: &Path) -> Result<(), String> {
+    let failed = format!("cannot copy {} to {}", config.display(), copy.display());
+    let packed = wrath_build::process::output(
+        std::process::Command::new("tar")
+            .args(places::without_work(config))
+            .args(["-cf", "-", "-C"])
+            .arg(config)
+            .arg("."),
+        &failed,
+    )?;
+    tar::Archive::new(packed.as_slice())
+        .unpack(copy)
+        .map_err(|e| format!("{failed}: {e}"))
+}
+
 /// A copy of `config` with the hardware profile `name` for this machine, made from what grapes has
 /// for its parts, for install to build with and copy to the machine. `listed` is when its entry in
 /// `machines.toml` names the profile already.
@@ -2048,18 +2065,7 @@ fn with_made_profile(
     inventory: &dyn Fn() -> Result<serde_json::Value, String>,
 ) -> Result<PathBuf, String> {
     let copy = std::env::temp_dir().join(format!("wrath-install-{}", std::process::id()));
-    let copied = std::process::Command::new("cp")
-        .arg("-rT")
-        .arg(config)
-        .arg(&copy)
-        .status();
-    if !copied.is_ok_and(|status| status.success()) {
-        return Err(format!(
-            "cannot copy {} to {}",
-            config.display(),
-            copy.display()
-        ));
-    }
+    copy_config(config, &copy)?;
     let file = copy.join(format!("hardware/{name}.toml"));
     if !file.exists() {
         let profile = hardware::profile(&inventory()?, &places::grapes()?)?;
@@ -3543,6 +3549,19 @@ pub(crate) fn fake_program(path: &Path, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_configuration_is_copied_with_everything_it_has() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::create_dir_all(from.path().join("roles")).unwrap();
+        fs::write(from.path().join("roles/node.toml"), "a = 1\n").unwrap();
+        std::os::unix::fs::symlink("roles/node.toml", from.path().join("system.toml")).unwrap();
+        let copy = to.path().join("copy");
+        copy_config(from.path(), &copy).unwrap();
+        let link = fs::read_link(copy.join("system.toml")).unwrap();
+        assert_eq!(link, Path::new("roles/node.toml"));
+        assert_eq!(fs::read_to_string(copy.join(link)).unwrap(), "a = 1\n");
+    }
 
     #[test]
     fn handing_over_leaves_out_the_configuration_given() {
