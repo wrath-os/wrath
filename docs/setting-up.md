@@ -572,7 +572,8 @@ tags = ["server"]      # optional: leave out machines that come and go, such as 
 ```
 
 The JSON has a `text` that says it in a sentence, and `unwell` lists everything that was told of and
-is still wrong. A machine that never answered isn't told of.
+is still wrong. In `text`, an `@` or a `<` from a machine can't notify anyone in a chat, and in
+`unwell` everything is as the machine said it. A machine that never answered isn't told of.
 
 ## Upgrading from a repository
 

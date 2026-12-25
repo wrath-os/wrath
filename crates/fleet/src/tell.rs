@@ -135,11 +135,20 @@ fn event(text: &str, at: i64, new: &[&Known], still: &[&Known], over: &[&Known])
     let still = still.iter().map(|known| as_data(known, false));
     let well: Vec<&str> = over.iter().map(|known| known.name.as_str()).collect();
     json!({
-        "text": text,
+        "text": harmless(text),
         "told": at,
         "unwell": new.chain(still).collect::<Vec<_>>(),
         "well": well,
     })
+}
+
+/// `text` with nothing in it that a chat takes as more than text. Machines have a say in it, and
+/// one could write `@all` or Slack's `<!channel>`. An `@` keeps its look, with a space of no width
+/// after it, since names of units have one too.
+fn harmless(text: &str) -> String {
+    text.replace('@', "@\u{200b}")
+        .replace('<', "‹")
+        .replace('>', "›")
 }
 
 /// Those someone was told of and that are still wrong, without the ones at the places `new`.
@@ -348,6 +357,19 @@ mod tests {
         );
         assert_eq!(event["unwell"][0]["name"], "n1");
         assert_ne!(event, unasked("no starmole", &one, 9000));
+    }
+
+    #[test]
+    fn what_a_machine_says_reaches_nobody_by_name_in_a_chat() {
+        let mut one = [known("n1", "unwell", 0)];
+        one[0].message = "@all <!channel> getty@tty1.service failed".into();
+        told(&mut one, 0);
+        let event = news(&mut one, 600, &RULES).unwell.unwrap();
+        assert_eq!(
+            event["text"],
+            "n1 isn't well: @\u{200b}all ‹!channel› getty@\u{200b}tty1.service failed, for 10 min"
+        );
+        assert_eq!(event["unwell"][0]["message"], one[0].message);
     }
 
     #[test]
