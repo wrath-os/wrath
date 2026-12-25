@@ -6,12 +6,12 @@
 
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use wrath_build::whole;
 
-use crate::attest::{self, Seen, Tpm2};
+use crate::attest::{self, Claim, Seen, Tpm2};
 use crate::host::Remote;
 use crate::machine::{self, Listed};
 use crate::reset::{Kind, Request};
@@ -23,6 +23,10 @@ const MACHINES: &str = "machines.toml";
 pub(crate) const PENDING: &str = "pending-";
 /// The tag an enrolment invite made with `--tags pending` gives each machine.
 const PENDING_TAG: &str = "pending";
+
+/// How long each pending machine gets to answer. Its TPM makes two keys meanwhile, which takes some
+/// of them many seconds.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Lists the pending machines the local starmole knows, each with its hardware in a line and the
 /// machine in `machines.toml` it is: proved by its TPM, or only looking like it by its UUID.
@@ -37,14 +41,19 @@ pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
     }
     let listed = machine::all_listed(config);
     let now = now();
-    for (name, seen) in pending {
+    let names: Vec<String> = pending.iter().map(|(name, _)| name.clone()).collect();
+    let answers = crate::host::ask_each(&names, PATIENCE, ask);
+    for ((name, seen), answer) in pending.into_iter().zip(answers) {
         let seen = seen.map_or("never seen".to_owned(), |seen| {
             format!("seen {} ago", ago(now.saturating_sub(seen)))
         });
-        let what = Remote::through_starmole(&name).and_then(|remote| {
-            let remote = remote.quietly();
-            let hardware = remote.hardware()?;
-            let seen = match attest::which(&listed, &remote, &hardware, tpm2)? {
+        let what = answer.and_then(|(hardware, claim)| {
+            let proves = || {
+                let claim = claim.as_ref().expect("a digest is claimed");
+                attest::proves(&Remote::through_starmole(&name)?.quietly(), claim, tpm2)
+            };
+            let digest = claim.as_ref().map(|claim| claim.digest.as_str());
+            let seen = match attest::seen(&listed, digest, uuid(&hardware), proves)? {
                 Seen::Unknown => String::new(),
                 seen => format!(", {seen}"),
             };
@@ -54,6 +63,12 @@ pub fn pending(config: &Path, tpm2: Tpm2) -> Result<ExitCode, String> {
         println!("{name}  {seen}  {what}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The hardware the pending machine `name` reports, and what it claims of its TPM.
+fn ask(name: &str) -> Result<(Value, Option<Claim>), String> {
+    let remote = Remote::through_starmole(name)?.quietly();
+    Ok((remote.hardware()?, attest::claim(&remote)))
 }
 
 /// How a machine being accepted gets its hardware profile.

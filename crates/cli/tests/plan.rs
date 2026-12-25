@@ -484,6 +484,12 @@ fn check_covers_every_role_unless_one_is_given() {
 }
 
 #[test]
+fn what_only_needs_the_recipes_needs_no_role() {
+    let said = wrath(&["search", "-C", "fixtures/configs/roles", "jq"]);
+    assert!(said.status.success(), "{said:?}");
+}
+
+#[test]
 fn dev_model_prints_the_resolved_model_as_json() {
     let text = stdout(&wrath(&[
         "dev",

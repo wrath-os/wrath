@@ -2230,7 +2230,13 @@ fn package_context_with(
         return Ok((Model::default(), None));
     }
     let config = config_dir(given)?;
-    let model = model(&config, modules).ok_or("the configuration has errors")?;
+    // Every role has the same recipes, by the one lock, so when nobody says which, any will do.
+    let role = match role(&config) {
+        Some(role) => Some(role.to_owned()),
+        None => all_roles(&config)?.into_iter().next().flatten(),
+    };
+    let model =
+        model_as(&config, modules, role.as_deref()).ok_or("the configuration has errors")?;
     Ok((model, is_project(&config).then_some(config)))
 }
 
