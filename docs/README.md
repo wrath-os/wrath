@@ -62,7 +62,7 @@ The packages and modules live in their own repository,
 
 ## Where it is
 
-It's early. It runs on x86_64, about 550 packages build (enough for a niri desktop, development
+It's early. It runs on x86_64, almost 700 packages build (enough for a niri desktop, development
 tools, servers and the usual command line things), and it's running on my Framework desktop,
 installed from a USB stick onto encrypted disks that unlock with the TPM. That machine follows its
 configuration from a private repository and upgrades itself, wrath included.

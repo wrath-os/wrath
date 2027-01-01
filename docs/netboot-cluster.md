@@ -43,7 +43,9 @@ network you trust.
 
 ## Make the starmole network
 
-starmole connects machines by their keys and decides who may do what. If you have a network already,
+starmole connects machines by their keys and decides who may do what. It's what lets a
+blank machine find you, and lets in you and nobody else, with no address to look up or password to
+set. If you have a network already,
 use it, and skip to the ids below. Otherwise make one on the desk:
 
 ```sh

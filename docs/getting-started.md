@@ -8,7 +8,7 @@ waiting for wrath to compile and the first packages to download.
 
 A Linux machine on x86_64 with KVM, and these on it:
 
-- Rust, to build wrath itself
+- Rust 1.89 or later, to build wrath itself
 - bubblewrap, curl, git, tar, xz and util-linux, which the builder uses to fetch and build in a
   sandbox
 - dosfstools, mtools and e2fsprogs, to make the disk image

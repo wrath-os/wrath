@@ -37,12 +37,15 @@ A control plane runs the cluster itself, and a worker only your apps. For worker
 - x86_64 machines with UEFI, 4 GB of memory or more and a disk each **that can be erased**. Turn off
   Secure Boot in their firmware, or they refuse the stick. A TPM 2.0 unlocks the disk for you.
   Without one, leave `[unlock]` out below, and type the passphrase each time the machine starts.
+  With Secure Boot off, someone holding the machine can get the key from its TPM. That's fine for
+  trying this at home, and [Disks and encryption](disks.md#secure-boot) has how to close it.
 - A wired network they and your laptop are on, with DHCP. This page has them in `10.0.0.0/24`.
 - A USB stick. You use it for one machine after the other. A VM can have the image attached as a
   disk instead.
 - A Linux laptop with wrath (see [Getting started](getting-started.md)), `kubectl` and an SSH key.
-  The commands here say `wrath`, so put the one you built on your `PATH`. If you have no key yet,
-  `ssh-keygen -t ed25519` makes one.
+  The commands here say `wrath`, so link the one you built into a directory on your `PATH`, as with
+  `ln -s "$PWD/target/release/wrath" ~/.local/bin/`. Don't copy it, or it builds into the directory
+  you run it in. If you have no key yet, `ssh-keygen -t ed25519` makes one.
 
 Give each machine a fixed address in your router, by its MAC address, which the firmware shows, and
 the router too once the machine has been on the network. The nodes of a cluster know each other by
@@ -120,6 +123,18 @@ workloads = true
 node_networks = ["10.0.0.0/24"]
 ```
 
+kubectl will talk to the address of n1, and stop when n1 is off, though the cluster goes on. To
+avoid that, if you can make DNS names on your network, make one with the address of every control
+plane. It could be `lab.home.arpa`, with `10.0.0.11`, `10.0.0.12` and `10.0.0.13`. Add it at the end
+of `roles/node.toml`:
+
+```toml
+endpoint = "lab.home.arpa"
+```
+
+The certificates then have that name, and kubectl tries the next address when one doesn't answer.
+You can also add it later, with `wrath apply` and a new kubeconfig.
+
 And `machines.toml` lists the machines, each with its role and a hardware profile: a file with the
 drivers and firmware it needs, which wrath writes for you further down.
 
@@ -195,7 +210,9 @@ ssh n1 poweroff
 ```
 
 The passphrase is for when the TPM can't unlock the disk, such as after a firmware update, so keep
-it. A disk with partitions on it is refused unless you add `--wipe`.
+it. Install also prints a recovery key, shown once, which opens the disk when you've lost the
+passphrase. Keep that too, somewhere other than the laptop. A disk with partitions on it is refused
+unless you add `--wipe`.
 
 Take the stick out and turn n1 on. It starts from its own disk now, with an SSH host key of its own,
 so forget the stick's:
@@ -360,9 +377,9 @@ wrong. Switch n3 on again and it comes back by itself.
   node too, so check what yours needs.
 - **A way in from outside.** A node port is fine at home. Names and certificates take an ingress
   controller, and an address that moves between nodes takes a load balancer.
-- **An API that outlives n1.** The kubeconfig has n1's address, so kubectl stops when n1 is off,
-  though the cluster goes on. Set [`endpoint`](kubernetes.md#use-it) to a DNS name with every
-  control plane's address to get around that.
+- **One address for the API.** Without [`endpoint`](#describe-the-machines), kubectl stops when n1
+  is off. With it, kubectl goes through the addresses the name has. An address that moves to a
+  control plane that's up takes something of your own, such as keepalived or a load balancer.
 
 We test Cilium for the network, and have no storage system or ingress controller we test yet.
 

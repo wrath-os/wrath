@@ -82,8 +82,16 @@ wrath cluster kubeconfig prod > ~/.kube/config
 
 The kubeconfig has an admin's certificate in your name that ends in 12 hours (`--hours` gives it up
 to a week), so nobody has an admin's keys lying around, and the cluster's audit log says who did
-what. Set `endpoint` to a name that leads to the control planes if you have one; otherwise it has
-the address of the machine that made it.
+what. By default it has the address of the machine that made it, and stops working when that one is
+off. Give the control planes a name of their own to avoid that, in DNS with the address of each:
+
+```toml
+[services.kubernetes]
+endpoint = "prod.example.net"         # or with a port, such as a load balancer's
+```
+
+The API's certificate then has that name too. Apply it to the control planes and get a new
+kubeconfig.
 
 To let people in without making them admins, say who they are and which of the cluster's roles they
 have, on the control planes:

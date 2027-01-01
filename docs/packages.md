@@ -3,7 +3,7 @@
 Every package wrath installs is built from source, from a recipe in
 [grapes](https://github.com/wrath-os/grapes), the set of recipes and modules wrath systems are
 made of. Your lock pins grapes as a source of its own, named `grapes`, so the version it pins
-decides every package's version. Around 380 recipes build today, which covers a desktop,
+decides every package's version. There are almost 700 today, which covers a desktop, servers,
 development tools and the usual command line things.
 
 A configuration doesn't need to declare grapes. Its lock pins it the first time a command reads

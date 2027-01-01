@@ -1,8 +1,9 @@
 # Installing
 
-There are two ways onto a machine right now: boot a USB stick with wrath on it and install onto
-the machine's disks, or run it in a VM. Both start with a configuration describing the machine,
-its disks included. Without one, the installer asks a few questions and writes one.
+A machine gets wrath from an installer, booted from a USB stick or [over the
+network](netboot-cluster.md), and you install from its own screen or from another machine. All of it
+starts with a configuration describing the machine, its disks included. Without one, the installer
+asks a few questions and writes one. To only try wrath, run it [in a VM](#in-a-vm).
 
 Fair warning: installing onto disks is tested in VMs, encrypted disks, TPM unlock and all, and
 on one real machine so far, my Framework desktop. Expect rough edges, and don't point it at a
@@ -140,8 +141,8 @@ text = "ssh-ed25519 AAAA... you@laptop\n"
 ## From an image of the machine
 
 An image of one machine's configuration carries the configuration and the system, built,
-which suits a machine with no network, or no cache to fetch from. The first build compiles
-everything from source and takes roughly an hour on a fast machine:
+which suits a machine with no network, or no cache to fetch from. The first build fetches
+what the caches have, a few minutes on a fast connection, and builds the rest:
 
 ```sh
 ./target/release/wrath -C ~/framework build --image --with-configuration -o framework.img
