@@ -4,6 +4,7 @@ description = "Writing files so that what has a name is whole on the disk, throu
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]

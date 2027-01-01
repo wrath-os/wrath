@@ -4,6 +4,7 @@ description = "The store, the sandbox, the seed and the action graph systems are
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lib]

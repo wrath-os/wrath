@@ -84,3 +84,7 @@ releases you can download, aarch64, and a lot of packages.
 wrath is inspired by a lot of tools and the people behind them, and I've learned something from
 every one of them. [Starlark](https://github.com/facebook/starlark-rust) (the Rust
 implementation) runs the modules. Thank you all.
+
+## License
+
+[Apache-2.0](../LICENSE). The packages in grapes keep the licenses their authors gave them.

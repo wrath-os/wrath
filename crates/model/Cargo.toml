@@ -4,6 +4,7 @@ description = "The resolved model of a machine: canonical, hashed and diffable"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -4,6 +4,7 @@ description = "What a Kubernetes node does to get into a cluster, stay in it and
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]
