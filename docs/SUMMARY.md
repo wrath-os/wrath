@@ -25,6 +25,7 @@
 # Understanding it
 
 - [How it works](how-it-works.md)
+- [Status and security](status.md)
 
 # Reference
 
