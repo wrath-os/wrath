@@ -503,8 +503,8 @@ fn check(dir: &Path) -> Result<(), String> {
     match api.cmp(&HOST_API) {
         std::cmp::Ordering::Equal => Ok(()),
         std::cmp::Ordering::Less => Err(format!(
-            "{named} is older than this wrath: {versions}; update it, as with `jj git fetch` \
-             and `jj new main@origin` in a checkout"
+            "{named} is older than this wrath: {versions}; run `wrath update grapes`, or \
+             update it yourself if it's a checkout"
         )),
         std::cmp::Ordering::Greater => Err(format!(
             "{named} is newer than this wrath: {versions}; update wrath, or use a version of \
@@ -1051,7 +1051,7 @@ mod tests {
         set(dir.path(), &format!("api = {}\n", HOST_API - 1));
         let error = check(dir.path()).unwrap_err();
         assert!(error.contains("older than this wrath"), "{error}");
-        assert!(error.contains("update it"), "{error}");
+        assert!(error.contains("`wrath update grapes`"), "{error}");
         set(dir.path(), &format!("api = {HOST_API}\n"));
         assert!(check(dir.path()).is_ok());
         set(dir.path(), "name = \"grapes\"\n");

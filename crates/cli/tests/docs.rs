@@ -1,4 +1,5 @@
-//! What the docs show from `examples/` is what's there, which a scenario runs.
+//! What the docs show from `examples/` is what's there, which a scenario runs, and what they build
+//! from the repository can be built.
 
 #![allow(clippy::disallowed_methods, reason = "tests lose no power")]
 
@@ -37,4 +38,20 @@ fn the_network_boot_tutorial_shows_the_files_its_scenario_runs() {
         "dnsmasq.conf",
     ];
     shows("netboot-cluster", &files);
+}
+
+/// The docs build the installer straight from the repository, where nothing can move its lock.
+#[test]
+fn the_installer_pins_the_grapes_wrath_does() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let grapes = |path: &str| {
+        let lock = std::fs::read_to_string(root.join(path)).unwrap();
+        let lock: toml_edit::DocumentMut = lock.parse().unwrap();
+        lock["sources"]["grapes"].to_string()
+    };
+    assert_eq!(
+        grapes("installer/wrath.lock"),
+        grapes("wrath.lock"),
+        "`wrath -C installer update grapes` moves the installer's"
+    );
 }
