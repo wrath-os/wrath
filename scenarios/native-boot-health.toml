@@ -15,7 +15,7 @@ steps = [
   { run = "wrath apply --boot -y $(cat /run/wrath-share/system) >/dev/null 2>&1; ls /boot/loader/entries", stdout_contains = "wrath-1.conf\nwrath-2+1.conf" },
   { reboot = true },
   # Its check fails, so it reboots, out of tries; generation 1 boots, and is made current.
-  { until = "test -e /wrath/system/boot-failed.json" },
+  { until = "test -e /wrath/system/boot-failed.json && test -e /wrath/system/notice.d/boot" },
   { run = "readlink /wrath/system/current; ls /boot/loader/entries; jq -c '{generation, tries, runs}' /wrath/system/boot-failed.json", stdout_contains = "generations/1\nwrath-1.conf\nwrath-2+0-1.conf\n{\"generation\":2,\"tries\":1,\"runs\":1}" },
   { run = "journalctl -b -1 -u wrath-boot-health --no-pager | grep -o 'boot health check failed: unit never-works.service'", stdout_contains = "boot health check failed: unit never-works.service" },
   { run = "cat /wrath/system/notice.d/boot", stdout_contains = "wrath: generation 2 didn't boot after 1 try, so generation 1 runs and was made current" },

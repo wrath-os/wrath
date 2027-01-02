@@ -8,7 +8,7 @@ wait_for = ["agent", "unit:multi-user.target"]
 steps = [
   { run = "mkdir -p /srv/m && cp -r /run/wrath-share/configs/native-guards /srv/m/box && cp -rL /run/system/grapes /srv/grapes && chmod -R u+w /srv/grapes && mv /srv/m/box/guarded.star /srv/m/box/guarded /srv/grapes/modules/ && echo go > /srv/say && mkdir -p /run/systemd/system/wrath-upgrade.service.d && printf '[Service]\\nEnvironment=WRATH_GRAPES=/srv/grapes\\nRestartSec=3\\n' > /run/systemd/system/wrath-upgrade.service.d/test.conf && systemctl daemon-reload && echo ready", stdout_contains = "ready" },
   # Starting the service for the first time disrupts nothing.
-  { run = "wrath --source grapes=/srv/grapes apply --automatic 2>&1 | tail -n 3; systemctl is-active guarded.service; test -e /srv/log || echo not asked", stdout_contains = "active\nnot asked" },
+  { run = "wrath --source grapes=/srv/grapes apply --automatic 2>&1 | tail -n 3; systemctl is-active guarded.service | sed 's/^/it is /'; test -e /srv/log || echo not asked", stdout_contains = "it is active\nnot asked" },
   # A change to it has the guard run around the switch, and one to something else doesn't.
   { run = "printf '\\n[guarded]\\nword = \"two\"\\n' >> /srv/m/box/system.toml; wrath --source grapes=/srv/grapes apply -y >/dev/null 2>&1; systemctl show -P Description guarded.service; cat /srv/log", stdout_contains = "Guarded, two\nbefore guarded.service\nafter" },
   { run = "printf '\\n[files.\"/etc/hello\"]\\ntext = \"hi\\\\n\"\\n' >> /srv/m/box/system.toml; wrath --source grapes=/srv/grapes apply -y >/dev/null 2>&1; cat /etc/hello; wc -l < /srv/log", stdout_contains = "hi\n2" },
