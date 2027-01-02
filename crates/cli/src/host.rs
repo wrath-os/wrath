@@ -94,6 +94,10 @@ impl Reached {
     fn watch(&self) -> Option<Watch> {
         let pid = self.opened.as_ref().filter(|_| self.operations)?.id();
         let heard = self.client.heard();
+        // A stream opened before others had their turn has been quiet since, which says nothing.
+        if let Ok(mut heard) = heard.lock() {
+            *heard = Instant::now();
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         std::thread::spawn(move || {
@@ -1193,6 +1197,21 @@ mod tests {
         assert!(remote.unfinished().unwrap().is_none());
         remote.reach().unwrap();
         assert_eq!(remote.roll_back_or_keep("keep", None), Ok(()));
+    }
+
+    /// A machine waits for its turn with its stream open, as when a cluster's nodes join one at
+    /// a time, and the quiet before its own call isn't the agent's.
+    #[test]
+    fn a_stream_that_waited_its_turn_isnt_taken_for_a_lost_one() {
+        let (_root, remote) = reached(0);
+        let mut reached = remote.agent.take().unwrap();
+        let waited = Instant::now().checked_sub(SILENCE * 3).unwrap();
+        *reached.client.heard().lock().unwrap() = waited;
+        reached.opened = Some(Command::new("sleep").arg("60").spawn().unwrap());
+        let _watch = reached.watch();
+        std::thread::sleep(Duration::from_millis(1500));
+        let ended = reached.opened.as_mut().unwrap().try_wait().unwrap();
+        assert!(ended.is_none(), "{ended:?}");
     }
 
     #[test]
